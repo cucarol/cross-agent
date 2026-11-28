@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createInterface } from "node:readline";
+import { takeTurn } from "./turns.ts";
 import type { Session } from "./types.ts";
 
 const codexHome = process.env.CODEX_HOME ?? join(homedir(), ".codex");
@@ -144,40 +145,6 @@ async function untilIdleAfter(rolloutPath: string, since: number): Promise<void>
   for (;;) {
     await sleep(3000);
     if (rolloutState(rolloutPath) === "idle" && statSync(plainPath(rolloutPath)).mtimeMs > since) return;
-  }
-}
-
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
-
-// A headless run takes whatever is queued for its thread when its turn ends, records it, then
-// exits and aborts that turn. So cross-agent's own runs on one thread go one at a time, in the
-// order they were sent, and a message sent during a run waits for it instead of being queued.
-async function takeTurn(threadId: string, onWait: () => void): Promise<() => void> {
-  const dir = join(homedir(), ".cross-agent", "codex", threadId);
-  mkdirSync(dir, { recursive: true });
-  const mine = `${Date.now().toString().padStart(15, "0")}-${process.pid}`;
-  writeFileSync(join(dir, mine), "");
-  const release = () => rmSync(join(dir, mine), { force: true });
-  let waited = false;
-  for (;;) {
-    let ahead = false;
-    for (const f of readdirSync(dir)) {
-      if (f >= mine) continue;
-      // A run that died leaves its ticket behind.
-      if (alive(+f.split("-")[1])) ahead = true;
-      else rmSync(join(dir, f), { force: true });
-    }
-    if (!ahead) return release;
-    if (!waited) onWait();
-    waited = true;
-    await sleep(1000);
   }
 }
 

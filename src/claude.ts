@@ -1,8 +1,11 @@
+import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { existsSync, readdirSync, readFileSync } from "node:fs";
+import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
 import { connect } from "node:net";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { delimiter, join } from "node:path";
+import { createInterface } from "node:readline";
+import { takeTurn } from "./turns.ts";
 import type { Outgoing, SendResult, Session } from "./types.ts";
 
 const claudeHome = process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude");
@@ -29,64 +32,139 @@ function alive(pid: number): boolean {
   }
 }
 
-function allRecords(): (Record & { alive: boolean })[] {
+// Records of sessions whose process is still running.
+function liveRecords(): Record[] {
   if (!existsSync(sessionsDir)) return [];
-  const out: (Record & { alive: boolean })[] = [];
+  const out: Record[] = [];
   for (const f of readdirSync(sessionsDir)) {
     if (!/^\d+\.json$/.test(f)) continue;
     try {
       const r = JSON.parse(readFileSync(join(sessionsDir, f), "utf8")) as Record;
-      if (r.sessionId) out.push({ ...r, alive: alive(r.pid) });
+      if (r.sessionId && alive(r.pid)) out.push(r);
     } catch {}
   }
   return out;
 }
 
+// Running sessions that have an inbox.
 export function readRecords(): Record[] {
-  return allRecords().filter((r) => r.alive && r.messagingSocketPath);
+  return liveRecords().filter((r) => r.messagingSocketPath);
 }
 
 export function readRecord(sessionId: string): Record | undefined {
   return readRecords().find((r) => r.sessionId === sessionId);
 }
 
-function transcriptFile(sessionId: string): string | undefined {
-  const projects = join(claudeHome, "projects");
-  if (!existsSync(projects)) return undefined;
-  for (const p of readdirSync(projects)) {
-    const file = join(projects, p, `${sessionId}.jsonl`);
-    if (existsSync(file)) return file;
-  }
-  return undefined;
-}
-
-function transcriptTitle(sessionId: string): string | undefined {
-  const file = transcriptFile(sessionId);
-  if (!file) return undefined;
-  let title: string | undefined;
-  for (const line of readFileSync(file, "utf8").split("\n")) {
-    if (!line.includes('"custom-title"')) continue;
+// Transcripts grow to gigabytes, so only their first 256 KB and last 1 MB are read.
+function transcriptInfo(file: string): { title?: string; cwd?: string; permissionMode?: string } {
+  const size = statSync(file).size;
+  const fd = openSync(file, "r");
+  const read = (start: number, len: number) => {
+    const buf = Buffer.alloc(len);
+    readSync(fd, buf, 0, len, start);
+    return buf.toString("utf8").split("\n");
+  };
+  const headLen = Math.min(size, 256 * 1024);
+  const tailLen = Math.min(size - headLen, 1024 * 1024);
+  const lines = [...read(0, headLen), ...(tailLen > 0 ? read(size - tailLen, tailLen) : [])];
+  closeSync(fd);
+  const info: { title?: string; cwd?: string; permissionMode?: string } = {};
+  for (const line of lines) {
+    if (!line.startsWith("{")) continue;
+    let j: any;
     try {
-      const j = JSON.parse(line);
-      if (j.type === "custom-title" && j.customTitle) title = j.customTitle;
-    } catch {}
+      j = JSON.parse(line);
+    } catch {
+      continue;
+    }
+    if (j.type === "custom-title" && j.customTitle) info.title = j.customTitle;
+    if (typeof j.cwd === "string") info.cwd = j.cwd;
+    if (j.type === "user" && typeof j.permissionMode === "string") info.permissionMode = j.permissionMode;
   }
-  return title;
+  return info;
 }
 
-export function listClaude(): Session[] {
-  return allRecords().map(({ alive: _alive, ...record }) => ({ r: { ...record, alive: _alive }, record })).map(({ r, record }) => {
-    const t = r.statusUpdatedAt ?? r.updatedAt ?? r.startedAt;
-    return {
-      id: r.sessionId,
-      host: "claude-code",
-      name: r.name || transcriptTitle(r.sessionId) || "(untitled)",
-      folder: r.cwd,
-      state: !r.alive || !r.messagingSocketPath ? "gone" : r.status === "idle" || r.status === "busy" ? r.status : "alive",
-      lastActive: t ? new Date(t).toISOString() : null,
-      native: record,
-    };
-  });
+type Transcript = { sessionId: string; file: string; mtime: number };
+
+function transcripts(): Transcript[] {
+  const projects = join(claudeHome, "projects");
+  if (!existsSync(projects)) return [];
+  const out: Transcript[] = [];
+  for (const p of readdirSync(projects)) {
+    let names: string[];
+    try {
+      names = readdirSync(join(projects, p));
+    } catch {
+      continue;
+    }
+    for (const n of names) {
+      const m = /^([0-9a-f-]{36})\.jsonl$/.exec(n);
+      if (!m) continue;
+      const file = join(projects, p, n);
+      out.push({ sessionId: m[1], file, mtime: statSync(file).mtimeMs });
+    }
+  }
+  // One session can have a transcript in two project folders (a folder reached by two paths); the newest one counts.
+  const seen = new Set<string>();
+  return out.sort((x, y) => y.mtime - x.mtime).filter((t) => !seen.has(t.sessionId) && !!seen.add(t.sessionId));
+}
+
+function runningSession(r: Record, title: () => string | undefined): Session {
+  const t = r.statusUpdatedAt ?? r.updatedAt ?? r.startedAt;
+  return {
+    id: r.sessionId,
+    host: "claude-code",
+    name: r.name || title() || "(untitled)",
+    folder: r.cwd,
+    state: !r.messagingSocketPath ? "alive" : r.status === "idle" || r.status === "busy" ? r.status : "alive",
+    lastActive: t ? new Date(t).toISOString() : null,
+    native: r,
+  };
+}
+
+// A session whose process has stopped has no inbox, but `claude -p --resume` can run its next turn.
+function stoppedSession(t: Transcript, info: ReturnType<typeof transcriptInfo>): Session {
+  return {
+    id: t.sessionId,
+    host: "claude-code",
+    name: info.title || "(untitled)",
+    folder: info.cwd ?? "",
+    state: "idle",
+    lastActive: new Date(t.mtime).toISOString(),
+    native: { transcript: t.file, ...info },
+  };
+}
+
+const titleOf = (all: Transcript[], id: string) => () => {
+  const t = all.find((x) => x.sessionId === id);
+  return t && transcriptInfo(t.file).title;
+};
+
+// Running sessions, then the `limit` most recently active stopped ones.
+export function listClaude(limit: number, inFolder: (f: string) => boolean): Session[] {
+  const running = liveRecords();
+  const all = transcripts();
+  const out = running.filter((r) => inFolder(r.cwd)).map((r) => runningSession(r, titleOf(all, r.sessionId)));
+  const ids = new Set(running.map((r) => r.sessionId));
+  let stopped = 0;
+  for (const t of all) {
+    if (stopped >= limit) break;
+    if (ids.has(t.sessionId)) continue;
+    const info = transcriptInfo(t.file);
+    if (!inFolder(info.cwd ?? "")) continue;
+    out.push(stoppedSession(t, info));
+    stopped++;
+  }
+  return out;
+}
+
+export function findClaude(prefix: string): Session[] {
+  const running = liveRecords();
+  const all = transcripts();
+  const out = running.filter((r) => r.sessionId.startsWith(prefix)).map((r) => runningSession(r, titleOf(all, r.sessionId)));
+  const ids = new Set(running.map((r) => r.sessionId));
+  for (const t of all) if (t.sessionId.startsWith(prefix) && !ids.has(t.sessionId)) out.push(stoppedSession(t, transcriptInfo(t.file)));
+  return out;
 }
 
 // The key file is named after the pipe as Claude Code canonicalises it: lower-case, sha256.
@@ -123,7 +201,7 @@ function udsAddress(socket: string): string {
 
 export async function sendClaude(o: Outgoing): Promise<SendResult> {
   const r = readRecord(o.to.id);
-  if (!r) throw new Error(`Claude Code session ${o.to.id} is not running, so it has no inbox. Run: cross-agent list`);
+  if (!r) throw new Error(`Claude Code session ${o.to.id} has no inbox right now, so the message was not delivered. Run: cross-agent list`);
   const line = JSON.stringify({
     msgV: 1,
     msg_id: randomUUID(),
@@ -157,4 +235,68 @@ export async function sendClaude(o: Outgoing): Promise<SendResult> {
       ? "the session is busy: it reads the message between tool calls or after its turn"
       : "the session was idle: it starts a turn on the message",
   };
+}
+
+// The npm package's `claude` is a .cmd shim around a bundled claude.exe; running the exe needs no shell.
+export function claudeExe(): string | undefined {
+  for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+    const exe = join(dir, "claude.exe");
+    if (dir && existsSync(exe)) return exe;
+  }
+  const bundled = process.env.APPDATA && join(process.env.APPDATA, "npm", "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe");
+  return bundled && existsSync(bundled) ? bundled : undefined;
+}
+
+// The headless run starts from a session's process, which marks itself as running in Claude Code.
+function headlessEnv(): NodeJS.ProcessEnv {
+  const env = { ...process.env };
+  for (const k of ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_MESSAGING_SOCKET"]) delete env[k];
+  return env;
+}
+
+// `claude auth status` prints JSON and exits 1 when not logged in.
+export function claudeLoggedIn(exe: string): boolean {
+  const r = spawnSync(exe, ["auth", "status"], { encoding: "utf8", windowsHide: true, timeout: 30_000, env: headlessEnv() });
+  try {
+    return JSON.parse(r.stdout).loggedIn === true;
+  } catch {
+    return false;
+  }
+}
+
+export type ClaudeJob = { sessionId: string; text: string; cwd: string; permissionMode?: string; statusFile: string };
+
+// Runs detached from the sender: the message becomes the session's next turn, in its own folder
+// and with its last permission mode, as `codex exec resume` does for a Codex thread.
+export async function deliverClaudeHeadless(job: ClaudeJob, status: (s: object) => void, log: (s: string) => void): Promise<void> {
+  const exe = claudeExe();
+  if (!exe) throw new Error("the Claude CLI is not installed");
+  const mode =
+    job.permissionMode === "bypassPermissions" ? ["--dangerously-skip-permissions"] : job.permissionMode ? ["--permission-mode", job.permissionMode] : [];
+  const release = await takeTurn(job.sessionId, () =>
+    status({ state: "waiting", detail: "an earlier message to this session is still running; this one runs right after it" }),
+  );
+  const child = spawn(exe, ["-p", "--resume", job.sessionId, "--output-format", "stream-json", "--verbose", ...mode], {
+    cwd: job.cwd,
+    windowsHide: true,
+    stdio: ["pipe", "pipe", "pipe"],
+    env: headlessEnv(),
+  });
+  child.stdin.end(job.text);
+  let err = "";
+  let result = "";
+  child.stderr.on("data", (d) => (err += d));
+  createInterface({ input: child.stdout }).on("line", (line) => {
+    if (line.includes('"type":"system"')) status({ state: "started", detail: "the session was not running; it runs the message now, headless" });
+    if (line.includes('"type":"result"')) result = line;
+  });
+  const code: number = await new Promise((r) => child.on("exit", (c) => r(c ?? 1)));
+  release();
+  log(`claude -p --resume exited ${code}`);
+  if (code === 0) return;
+  let why = err.trim().split("\n").pop();
+  try {
+    why = JSON.parse(result).result || why;
+  } catch {}
+  throw new Error(why || `claude -p --resume exited ${code}`);
 }

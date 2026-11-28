@@ -192,3 +192,40 @@ test("the SessionStart hook records where cross-agent is, under either host's va
     assert.deepEqual(readEntry(), { script: bin });
   }
 });
+
+// A stopped session's transcript: Claude Code keeps one per session under ~/.claude/projects.
+function writeTranscript(project, sessionId, lines) {
+  const dir = join(home, ".claude", "projects", project);
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, `${sessionId}.jsonl`), lines.map((l) => JSON.stringify(l)).join("\n") + "\n");
+}
+
+test("lists a stopped Claude Code session from its transcript, once", async () => {
+  const sessionId = randomUUID();
+  const lines = [
+    { type: "user", sessionId, cwd: join(home, "project"), permissionMode: "default", message: { role: "user", content: "hi" } },
+    { type: "custom-title", customTitle: "Old title", sessionId },
+    { type: "custom-title", customTitle: "Stopped session", sessionId },
+  ];
+  writeTranscript("A-project", sessionId, lines);
+  writeTranscript("B-project", sessionId, lines);
+  const found = JSON.parse((await run(["list", "--json"])).stdout).filter((x) => x.id === sessionId);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].host, "claude-code");
+  assert.equal(found[0].state, "idle");
+  assert.equal(found[0].name, "Stopped session");
+  assert.equal(found[0].folder, join(home, "project"));
+  assert.equal(found[0].native.permissionMode, "default");
+
+  const inOther = JSON.parse((await run(["list", "--json", "--folder", join(home, "elsewhere")])).stdout);
+  assert.equal(inOther.some((x) => x.id === sessionId), false);
+});
+
+test("a stopped Claude Code session without the Claude CLI is not delivered to", async () => {
+  const sessionId = randomUUID();
+  writeTranscript("A-project", sessionId, [{ type: "user", sessionId, cwd: home, message: { role: "user", content: "hi" } }]);
+  const path = fileURLToPath(new URL(".", `file:///${process.execPath.replaceAll("\\", "/")}`));
+  const r = await run(["send", sessionId, "--as", "tester", "hi"], { env: { PATH: path, APPDATA: home } });
+  assert.equal(r.code, 1);
+  assert.equal(r.stderr.trim(), `Claude Code session ${sessionId} is not running and the Claude CLI is not installed, so the message was not delivered.`);
+});

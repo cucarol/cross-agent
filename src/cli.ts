@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { listClaude, readRecord, sendClaude } from "./claude.ts";
+import { type ClaudeJob, claudeExe, claudeLoggedIn, deliverClaudeHeadless, findClaude, listClaude, readRecord, sendClaude } from "./claude.ts";
 import { type CodexJob, deliverCodex, findThreads, listCodex } from "./codex.ts";
 import { dshTurnEnded, findDsh, listDsh, sendDsh } from "./dsh.ts";
 import { detectSender } from "./sender.ts";
@@ -13,7 +13,7 @@ import type { Outgoing, Sender, Session } from "./types.ts";
 const usage = `cross-agent: send a message into another Agent session on this machine.
 
   cross-agent list [--folder <path>] [--all] [--json]
-      Claude Code sessions, recent Codex threads and recent DeepSeek Harness sessions:
+      Running Claude Code sessions, then recent stopped ones, Codex threads and DeepSeek Harness sessions:
       id, host, state, last active, name, folder.
       --folder keeps the sessions working in that folder or below it.
 
@@ -43,16 +43,16 @@ function parse(args: string[]) {
 }
 
 function resolveTarget(id: string): Session {
-  const claude = listClaude().filter((s) => s.id.startsWith(id) && s.state !== "gone");
-  const all = [...claude, ...findThreads(id).map((t) => t.session), ...findDsh(id)];
+  const all = [...findClaude(id), ...findThreads(id).map((t) => t.session), ...findDsh(id)];
   if (all.length === 1) return all[0];
   if (all.length === 0) throw new Error(`No session ${id}. Run: cross-agent list --all`);
   throw new Error(`${id} matches ${all.length} sessions; give more of the id.`);
 }
 
-function composeBody(text: string, from: Sender, to: Session, files: string[], reply: string | null): string {
+// A message that reaches a session as a plain user prompt names its sender in a first line.
+function composeBody(text: string, from: Sender, header: boolean, files: string[], reply: string | null): string {
   const parts: string[] = [];
-  if (to.host !== "claude-code") {
+  if (header) {
     const who = from.id ? `${from.name} (${hostLabel[from.host!]} session ${from.id})` : from.name;
     parts.push(`Message from ${who}, sent with cross-agent:`, "");
   }
@@ -102,19 +102,41 @@ async function send(args: string[]): Promise<number> {
   const to = resolveTarget(id);
   const from: Sender = flags["--as"] ? { name: flags["--as"][0] || "cross-agent" } : detectSender(flags["--from-name"]?.[0]);
   if (from.id === to.id) throw new Error("That is this session; pick another one.");
+  // A stopped session is listed from its transcript; one whose process runs is reached through its inbox.
+  const headless = to.host === "claude-code" && "transcript" in to.native;
+  if (headless) {
+    const exe = claudeExe();
+    const why = !exe ? "the Claude CLI is not installed" : !claudeLoggedIn(exe) ? "the Claude CLI is not logged in" : "";
+    if (why) throw new Error(`Claude Code session ${to.id} is not running and ${why}, so the message was not delivered.`);
+  }
   const msgId = randomUUID();
   const attach = flags["--file"] ?? [];
-  // Only attachments and Codex runs need the store; a sandboxed sender may not be able to write it.
-  const dir = attach.length || to.host === "codex" ? messageDir(msgId) : "";
+  // Only attachments and headless runs need the store; a sandboxed sender may not be able to write it.
+  const dir = attach.length || to.host === "codex" || headless ? messageDir(msgId) : "";
   const files = copyAttachments(dir, attach);
   // A DSH session's shell cannot reach the pipes, so it answers with the plugin's tool.
   const reply = flags["--no-reply"]
     ? null
     : flags["--reply"]?.[0] ??
       (!from.id ? null : to.host === "dsh" ? `To reply: call cross_agent_send with to "${from.id}".` : `To reply: node "${binPath.replaceAll("\\", "/")}" send ${from.id} "<text>"`);
-  const o: Outgoing = { to, from, body: composeBody(text, from, to, files, reply), files, msgId };
+  const o: Outgoing = { to, from, body: composeBody(text, from, to.host !== "claude-code" || headless, files, reply), files, msgId };
   const log = join(dir, "log.txt");
   const statusFile = join(dir, "status.json");
+
+  if (headless) {
+    const n = to.native as { permissionMode?: string };
+    const job: ClaudeJob = { sessionId: to.id, text: o.body, cwd: to.folder, permissionMode: n.permissionMode, statusFile };
+    writeJson(join(dir, "job.json"), job);
+    writeJson(statusFile, { state: "launching" });
+    detach(["_claude-run", dir], log);
+    const s = await waitForStatus(statusFile, 90_000);
+    if (s.state === "failed" || s.state === "unknown") {
+      console.error(`Not delivered to Claude Code ${to.name} (${to.id}): ${s.error ?? "no answer from claude"}. Log: ${log}`);
+      return 1;
+    }
+    console.log(`Sent to ${to.name} (Claude Code ${to.id}): ${s.detail}.`);
+    return 0;
+  }
 
   if (to.host === "claude-code") {
     const sentAt = Date.now();
@@ -164,6 +186,23 @@ function logger(): (s: string) => void {
   return (s) => {
     if (file) appendFileSync(file, `${new Date().toISOString()} ${s}\n`);
   };
+}
+
+async function claudeRun(dir: string): Promise<number> {
+  const log = logger();
+  const job = JSON.parse(readFileSync(join(dir, "job.json"), "utf8")) as ClaudeJob;
+  const status = (s: object) => {
+    writeJson(job.statusFile, s);
+    log(JSON.stringify(s));
+  };
+  try {
+    await deliverClaudeHeadless(job, status, log);
+    removeMessage(dir);
+    return 0;
+  } catch (e) {
+    status({ state: "failed", error: (e as Error).message });
+    return 1;
+  }
 }
 
 async function codexRun(dir: string): Promise<number> {
@@ -217,7 +256,7 @@ function list(args: string[]): number {
     return a === b || a.startsWith(b + "\\");
   };
   const limit = flags["--all"] ? 500 : 15;
-  const sessions = [...listClaude().filter((s) => inFolder(s.folder)), ...listCodex(limit, inFolder), ...listDsh(limit, inFolder)];
+  const sessions = [...listClaude(limit, inFolder), ...listCodex(limit, inFolder), ...listDsh(limit, inFolder)];
   if (flags["--json"]) {
     console.log(JSON.stringify(sessions, null, 2));
     return 0;
@@ -239,6 +278,7 @@ export async function main(argv: string[]): Promise<number> {
   const [cmd, ...args] = argv;
   try {
     if (cmd === "_codex-run") return await codexRun(args[0]);
+    if (cmd === "_claude-run") return await claudeRun(args[0]);
     if (cmd === "_claude-watch") return await claudeWatch(args[0]);
     if (cmd === "_dsh-watch") return await dshWatch(args[0]);
     sweep();
