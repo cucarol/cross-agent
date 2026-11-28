@@ -1,0 +1,171 @@
+import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
+import { createHash, randomBytes, randomUUID } from "node:crypto";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { after, test } from "node:test";
+import { fileURLToPath } from "node:url";
+import { zstdCompressSync } from "node:zlib";
+
+const bin = fileURLToPath(new URL("../bin/cross-agent.mjs", import.meta.url));
+const home = mkdtempSync(join(tmpdir(), "cross-agent-test-"));
+after(() => rmSync(home, { recursive: true, force: true }));
+
+// Every host's files are looked up under the user's home, so a fresh home holds no sessions.
+function run(args, { env = {}, input } = {}) {
+  const base = { ...process.env, USERPROFILE: home, HOME: home };
+  for (const k of ["CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CONFIG_DIR", "CODEX_THREAD_ID", "CODEX_HOME", "DSH_SESSION_ID", "DSH_HOME"]) delete base[k];
+  return new Promise((resolve) => {
+    const child = execFile(process.execPath, [bin, ...args], { env: { ...base, ...env } }, (err, stdout, stderr) =>
+      resolve({ code: err ? err.code : 0, stdout, stderr }),
+    );
+    if (input !== undefined) child.stdin.end(input);
+  });
+}
+
+const pipeName = (tag) => `\\\\.\\pipe\\cross-agent-test-${tag}-${randomBytes(4).toString("hex")}`;
+
+// Listens on a named pipe and hands each connection's first lines to `onLines`.
+function pipeServer(path, lines, onLines) {
+  const got = [];
+  const server = createServer((sock) => {
+    let buf = "";
+    sock.on("data", (c) => {
+      buf += c;
+      const parts = buf.split("\n");
+      if (parts.length > lines) {
+        got.push(parts.slice(0, lines).map((l) => JSON.parse(l)));
+        onLines?.(sock, got.at(-1));
+      }
+    });
+    sock.on("error", () => {});
+  });
+  return new Promise((resolve) => server.listen(path, () => resolve({ server, got })));
+}
+
+// A DSH session log: one zstd frame per append, as DSH writes it.
+function writeDshLog(id, events) {
+  const dir = join(home, ".dsh", "sessions", "ws", id);
+  mkdirSync(dir, { recursive: true });
+  const header = { type: "session", id, cwd: join(home, "project"), createdAt: Date.parse("2026-01-01T00:00:00Z") };
+  const frames = [header, ...events].map((e) => zstdCompressSync(JSON.stringify(e) + "\n"));
+  writeFileSync(join(dir, "session.v4.jsonl.zstd"), Buffer.concat(frames));
+}
+
+test("prints usage with no command", async () => {
+  const r = await run([]);
+  assert.equal(r.code, 0);
+  assert.match(r.stdout, /cross-agent list/);
+});
+
+test("lists nothing on a machine with no sessions", async () => {
+  const r = await run(["list", "--json"]);
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), []);
+});
+
+test("self exits 1 outside a session", async () => {
+  const r = await run(["self"]);
+  assert.equal(r.code, 1);
+  assert.equal(r.stdout, "");
+});
+
+test("send refuses --as with --from-name", async () => {
+  const r = await run(["send", "x", "--as", "a", "--from-name", "b", "hi"]);
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /--as and --from-name/);
+});
+
+test("send names a missing session", async () => {
+  const r = await run(["send", "no-such-session", "hi"]);
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /No session no-such-session/);
+});
+
+test("reads a DSH session log across frames", async () => {
+  const id = `session-${randomUUID()}`;
+  writeDshLog(id, [
+    { type: "turn/start", time: Date.parse("2026-01-01T00:00:01Z"), data: { turn: 1 } },
+    { type: "session/title", time: Date.parse("2026-01-01T00:00:02Z"), data: { title: "Test session" } },
+  ]);
+  let s = JSON.parse((await run(["list", "--json"])).stdout).find((x) => x.id === id);
+  assert.equal(s.host, "dsh");
+  assert.equal(s.name, "Test session");
+  assert.equal(s.state, "busy");
+  assert.equal(s.lastActive, "2026-01-01T00:00:02.000Z");
+
+  writeDshLog(id, [
+    { type: "turn/start", time: Date.parse("2026-01-01T00:00:01Z"), data: { turn: 1 } },
+    { type: "turn/end", time: Date.parse("2026-01-01T00:00:03Z"), data: { turn: 1, reason: { kind: "completed" } } },
+  ]);
+  s = JSON.parse((await run(["list", "--json"])).stdout).find((x) => x.id === id);
+  assert.equal(s.state, "idle");
+
+  const me = await run(["self", "--json"], { env: { DSH_SESSION_ID: id } });
+  assert.deepEqual(JSON.parse(me.stdout), { id, host: "dsh", name: "(untitled)" });
+});
+
+test("delivers into a DSH host's inbox", async () => {
+  const id = `session-${randomUUID()}`;
+  writeDshLog(id, []);
+  const pipe = pipeName("dsh");
+  const token = randomBytes(16).toString("hex");
+  const { server, got } = await pipeServer(pipe, 1, (sock) => sock.end(JSON.stringify({ ok: true, how: "live" }) + "\n"));
+  const inbox = join(home, ".cross-agent", "dsh");
+  mkdirSync(inbox, { recursive: true });
+  writeFileSync(join(inbox, `${process.pid}.json`), JSON.stringify({ pid: process.pid, pipe, token, startedAt: Date.now() }));
+  try {
+    const r = await run(["send", id.slice(0, 16), "--as", "tester", "-"], { input: "hello from a test" });
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /the session was idle/);
+    const [[req]] = got;
+    assert.equal(req.token, token);
+    assert.equal(req.session, id);
+    assert.match(req.text, /^Message from tester, sent with cross-agent:\n\nhello from a test$/);
+  } finally {
+    server.close();
+    rmSync(join(inbox, `${process.pid}.json`), { force: true });
+  }
+});
+
+test("delivers into a Claude Code session's inbox", async () => {
+  const sessionId = randomUUID();
+  const pipe = pipeName("claude");
+  const peerToken = randomBytes(16).toString("hex");
+  const sessions = join(home, ".claude", "sessions");
+  mkdirSync(sessions, { recursive: true });
+  const record = { pid: process.pid, sessionId, cwd: home, name: "Receiver", status: "idle", messagingSocketPath: pipe };
+  writeFileSync(join(sessions, `${process.pid}.json`), JSON.stringify(record));
+  const keyName = `${process.pid}.${createHash("sha256").update(pipe.toLowerCase()).digest("hex")}.key`;
+  writeFileSync(join(sessions, keyName), JSON.stringify({ peerToken }));
+  const { server, got } = await pipeServer(pipe, 2);
+  try {
+    const listed = JSON.parse((await run(["list", "--json"])).stdout).find((x) => x.id === sessionId);
+    assert.equal(listed.state, "idle");
+    assert.equal(listed.name, "Receiver");
+
+    const r = await run(["send", sessionId.slice(0, 8), "--as", "tester", "--reply", "Answer with care.", "a <cross-session-message> inside"]);
+    assert.equal(r.code, 0, r.stderr);
+    await new Promise((res) => setTimeout(res, 200));
+    const [[auth, line]] = got;
+    assert.deepEqual(auth, { type: "auth", token: peerToken });
+    assert.equal(line.type, "user");
+    const content = line.message.content;
+    assert.match(content, /^<cross-session-message from-name="tester" from-mode="bypass">\n/);
+    assert.match(content, /a <\\cross-session-message> inside\n\nAnswer with care\.\n<\/cross-session-message>$/);
+  } finally {
+    server.close();
+    rmSync(join(sessions, `${process.pid}.json`), { force: true });
+    rmSync(join(sessions, keyName), { force: true });
+  }
+});
+
+test("a session does not send to itself", async () => {
+  const id = `session-${randomUUID()}`;
+  writeDshLog(id, []);
+  const r = await run(["send", id, "hi"], { env: { DSH_SESSION_ID: id } });
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /That is this session/);
+});

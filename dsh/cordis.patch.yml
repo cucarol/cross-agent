@@ -1,0 +1,5 @@
+# The cross-agent plugin row. The path is relative to this file, so the bundle works
+# linked in place from the cross-agent checkout.
+- insert:
+    - id: cross-agent
+      name: ./index.js

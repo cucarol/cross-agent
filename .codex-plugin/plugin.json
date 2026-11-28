@@ -1,0 +1,24 @@
+{
+  "name": "cross-agent",
+  "version": "0.1.0",
+  "description": "Send a message from one Agent session into another on this machine, across Claude Code, Codex and DeepSeek Harness.",
+  "author": {
+    "name": "cucarol"
+  },
+  "skills": "./skills/",
+  "interface": {
+    "displayName": "cross-agent",
+    "shortDescription": "Message another Agent session on this machine.",
+    "longDescription": "Sends a message, with files if needed, into one other Agent session on this Windows machine: a Claude Code session, a Codex thread or a DeepSeek Harness session. It lands in that session's conversation, names its sender and wakes a session with nothing to do.",
+    "developerName": "cucarol",
+    "category": "Productivity",
+    "capabilities": [
+      "Read",
+      "Write"
+    ],
+    "defaultPrompt": [
+      "List the Agent sessions I can message.",
+      "Send this to the other session."
+    ]
+  }
+}

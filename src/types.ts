@@ -1,0 +1,28 @@
+export type Host = "claude-code" | "codex" | "dsh";
+
+export type Session = {
+  id: string;
+  host: Host;
+  name: string;
+  folder: string;
+  state: "busy" | "idle" | "alive" | "gone";
+  lastActive: string | null;
+  native: { [field: string]: unknown };
+};
+
+export type Sender = {
+  id?: string;
+  host?: Host;
+  name: string;
+  claudeSocket?: string;
+};
+
+export type Outgoing = {
+  to: Session;
+  from: Sender;
+  body: string;
+  files: string[];
+  msgId: string;
+};
+
+export type SendResult = { delivered: "now" | "queued"; note: string };
