@@ -80,7 +80,7 @@ cross-agent has these requirements:
 - The Codex CLI on your PATH, to send to Codex threads.
 - The Claude CLI, logged in, to send to a Claude Code session whose process has stopped.
 
-cross-agent was checked on Windows 11 with these versions:
+CI runs the tests on Windows, macOS, and Linux, with Node 24 and Node 25. cross-agent was checked with the real hosts on Windows 11, with these versions:
 
 - Claude Code 2.1.331, in Claude desktop 7.37095.0.
 - Codex CLI 0.172.0 and Codex desktop 26.1120.6357.0.

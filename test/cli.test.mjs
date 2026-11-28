@@ -1,16 +1,19 @@
 import assert from "node:assert/strict";
-import { exec, execFile } from "node:child_process";
+import { exec, execFile, spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { createInterface } from "node:readline";
 import { after, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { zstdCompressSync } from "node:zlib";
 
 const bin = fileURLToPath(new URL("../bin/cross-agent.mjs", import.meta.url));
-const home = mkdtempSync(join(tmpdir(), "cross-agent-test-"));
+// A Unix socket path is limited to about 104 bytes on macOS, whose temp folder is long, so the
+// test home sits in /tmp outside Windows.
+const home = mkdtempSync(join(process.platform === "win32" ? tmpdir() : "/tmp", "cross-agent-test-"));
 after(() => rmSync(home, { recursive: true, force: true }));
 
 // Every host's files are looked up under the user's home, so a fresh home holds no sessions.
@@ -233,4 +236,95 @@ test("a stopped Claude Code session without the Claude CLI is not delivered to",
   const r = await run(["send", sessionId, "--as", "tester", "hi"], { env: { PATH: emptyBin, APPDATA: home } });
   assert.equal(r.code, 1);
   assert.equal(r.stderr.trim(), `Claude Code session ${sessionId} is not running and the Claude CLI is not installed, so the message was not delivered.`);
+});
+
+// Writes a running Claude Code session's record, with its key file unless `key` is false.
+function writeClaudeRecord(sessionId, pipe, { key = true } = {}) {
+  const sessions = join(home, ".claude", "sessions");
+  mkdirSync(sessions, { recursive: true });
+  const record = join(sessions, `${process.pid}.json`);
+  writeFileSync(record, JSON.stringify({ pid: process.pid, sessionId, cwd: home, status: "idle", messagingSocketPath: pipe }));
+  const keyFile = join(sessions, `${process.pid}.${createHash("sha256").update(pipe.toLowerCase()).digest("hex")}.key`);
+  if (key) writeFileSync(keyFile, JSON.stringify({ peerToken: randomBytes(16).toString("hex") }));
+  return () => {
+    rmSync(record, { force: true });
+    rmSync(keyFile, { force: true });
+  };
+}
+
+test("delivers into a Claude Code inbox with no key file outside Windows", { skip: process.platform === "win32" }, async () => {
+  const sessionId = randomUUID();
+  const pipe = pipeName("claude-nokey");
+  const { server, got } = await pipeServer(pipe, 1);
+  const cleanup = writeClaudeRecord(sessionId, pipe, { key: false });
+  try {
+    const r = await run(["send", sessionId, "--as", "tester", "no key"]);
+    assert.equal(r.code, 0, r.stderr);
+    await new Promise((res) => setTimeout(res, 200));
+    const [[line]] = got;
+    assert.equal(line.type, "user");
+    assert.match(line.message.content, /no key/);
+  } finally {
+    server.close();
+    cleanup();
+  }
+});
+
+test("refuses a Claude Code inbox with no key file on Windows", { skip: process.platform !== "win32" }, async () => {
+  const sessionId = randomUUID();
+  const cleanup = writeClaudeRecord(sessionId, pipeName("claude-nokey"), { key: false });
+  try {
+    const r = await run(["send", sessionId, "--as", "tester", "no key"]);
+    assert.equal(r.code, 1);
+    assert.match(r.stderr, /has no inbox key/);
+  } finally {
+    cleanup();
+  }
+});
+
+test("delivers through the DSH plugin's own inbox", async () => {
+  const id = `session-${randomUUID()}`;
+  writeDshLog(id, []);
+  const host = spawn(process.execPath, [fileURLToPath(new URL("./fake-dsh-host.mjs", import.meta.url)), id], {
+    env: { ...process.env, USERPROFILE: home, HOME: home },
+    stdio: ["pipe", "pipe", "inherit"],
+  });
+  const events = [];
+  const waiters = [];
+  createInterface({ input: host.stdout }).on("line", (l) => {
+    events.push(JSON.parse(l));
+    for (const w of waiters.splice(0)) w();
+  });
+  const next = async (want) => {
+    for (;;) {
+      const e = events.find(want);
+      if (e) return e;
+      await new Promise((res) => waiters.push(res));
+    }
+  };
+  const record = join(home, ".cross-agent", "dsh", `${host.pid}.json`);
+  try {
+    const list = await next((e) => e.event === "list");
+    assert.equal(list.ok, true, list.error);
+    while (!existsSync(record)) await new Promise((res) => setTimeout(res, 100));
+    const { pipe } = JSON.parse(readFileSync(record, "utf8"));
+    if (process.platform === "win32") assert.match(pipe, /^\\\\\.\\pipe\\cross-agent-dsh-/);
+    else assert.ok(pipe.startsWith(join(home, ".cross-agent", "dsh")) && pipe.endsWith(".sock"), pipe);
+
+    const r = await run(["send", id, "--as", "tester", "through the plugin"]);
+    assert.equal(r.code, 0, r.stderr);
+    const steer = await next((e) => e.event === "steer");
+    assert.equal(steer.session, id);
+    assert.equal(steer.message.role, "user");
+    assert.equal(steer.message.source.kind, "cross-agent");
+    assert.match(steer.message.content[0].text, /^Message from tester, sent with cross-agent:\n\nthrough the plugin$/);
+
+    host.stdin.end();
+    await new Promise((res) => host.on("exit", res));
+    assert.equal(existsSync(record), false);
+    if (process.platform !== "win32") assert.equal(existsSync(pipe), false);
+  } finally {
+    host.kill();
+    rmSync(record, { force: true });
+  }
 });
