@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { execFile } from "node:child_process";
+import { exec, execFile } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -168,4 +168,27 @@ test("a session does not send to itself", async () => {
   const r = await run(["send", id, "hi"], { env: { DSH_SESSION_ID: id } });
   assert.equal(r.code, 1);
   assert.match(r.stderr, /That is this session/);
+});
+
+const entryFile = () => join(home, ".cross-agent", "entry.json");
+const readEntry = () => JSON.parse(readFileSync(entryFile(), "utf8"));
+
+test("a CLI run records where cross-agent is", async () => {
+  rmSync(entryFile(), { force: true });
+  await run(["list", "--json"]);
+  assert.deepEqual(readEntry(), { script: bin });
+});
+
+test("the SessionStart hook records where cross-agent is, under either host's variable", async () => {
+  const hooks = JSON.parse(readFileSync(fileURLToPath(new URL("../hooks/hooks.json", import.meta.url)), "utf8"));
+  const { command } = hooks.hooks.SessionStart[0].hooks[0];
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  for (const variable of ["CLAUDE_PLUGIN_ROOT", "PLUGIN_ROOT"]) {
+    rmSync(entryFile(), { force: true });
+    const env = { ...process.env, USERPROFILE: home, HOME: home, [variable]: root };
+    delete env[variable === "PLUGIN_ROOT" ? "CLAUDE_PLUGIN_ROOT" : "PLUGIN_ROOT"];
+    const out = await new Promise((resolve, reject) => exec(command, { env }, (err, stdout) => (err ? reject(err) : resolve(stdout))));
+    assert.equal(out, "");
+    assert.deepEqual(readEntry(), { script: bin });
+  }
 });

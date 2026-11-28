@@ -13,6 +13,7 @@ import { createServer } from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { recordEntry } from '../bin/entry.mjs';
 
 export const name = 'cross-agent';
 export const inject = ['agents', 'tools'];
@@ -92,6 +93,7 @@ function userMessage(text) {
 }
 
 export function apply(ctx) {
+  recordEntry();
   const warn = (msg) => {
     try {
       ctx.logger?.warn ? ctx.logger.warn(msg) : console.warn(msg);

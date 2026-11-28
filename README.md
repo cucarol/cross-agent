@@ -4,7 +4,7 @@ Sends a message from one Agent session into another on the same Windows machine,
 
 ## Install
 
-The plugin gives an Agent the `cross-agent` Skill, with the CLI bundled in it.
+The plugin gives an Agent the `cross-agent` Skill, with the CLI bundled in it, and one SessionStart hook that records where the CLI is (see [For programs](#for-programs)). Codex asks you to review the hook.
 
 Claude Code:
 
@@ -85,6 +85,7 @@ A long-running program that a session starts inherits that session's environment
 
 - `cross-agent self [--json]` prints the session the command runs in (id, host and name), or nothing with exit code 1 outside any session. Run it once from the session to learn where to send back to.
 - `send --as <name>` sends as a program of that name with no session, whatever session the command runs in.
+- `~/.cross-agent/entry.json` holds `{"script": "<path to bin/cross-agent.mjs>"}`, the copy of cross-agent that last ran, from a plugin's hook, the DSH plugin or the CLI. A program runs that script with Node to reach cross-agent wherever it is installed.
 
 ## How each host takes a message
 
