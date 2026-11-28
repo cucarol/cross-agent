@@ -181,9 +181,12 @@ function inboxes(): Inbox[] {
     if (!/^\d+\.json$/.test(f)) continue;
     try {
       const r = JSON.parse(readFileSync(join(inboxDir, f), "utf8")) as Inbox;
-      // A host that was killed leaves its record behind.
+      // A host that was killed leaves its record behind, and outside Windows its socket file too.
       if (alive(r.pid)) out.push(r);
-      else rmSync(join(inboxDir, f), { force: true });
+      else {
+        rmSync(join(inboxDir, f), { force: true });
+        if (process.platform !== "win32" && r.pipe.startsWith(inboxDir)) rmSync(r.pipe, { force: true });
+      }
     } catch {}
   }
   return out;

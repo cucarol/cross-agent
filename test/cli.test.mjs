@@ -25,9 +25,13 @@ function run(args, { env = {}, input } = {}) {
   });
 }
 
-const pipeName = (tag) => `\\\\.\\pipe\\cross-agent-test-${tag}-${randomBytes(4).toString("hex")}`;
+// An inbox is a named pipe on Windows and a Unix socket elsewhere.
+const pipeName = (tag) =>
+  process.platform === "win32"
+    ? `\\\\.\\pipe\\cross-agent-test-${tag}-${randomBytes(4).toString("hex")}`
+    : join(home, `${tag}-${randomBytes(4).toString("hex")}.sock`);
 
-// Listens on a named pipe and hands each connection's first lines to `onLines`.
+// Listens on an inbox and hands each connection's first lines to `onLines`.
 function pipeServer(path, lines, onLines) {
   const got = [];
   const server = createServer((sock) => {
@@ -224,8 +228,9 @@ test("lists a stopped Claude Code session from its transcript, once", async () =
 test("a stopped Claude Code session without the Claude CLI is not delivered to", async () => {
   const sessionId = randomUUID();
   writeTranscript("A-project", sessionId, [{ type: "user", sessionId, cwd: home, message: { role: "user", content: "hi" } }]);
-  const path = fileURLToPath(new URL(".", `file:///${process.execPath.replaceAll("\\", "/")}`));
-  const r = await run(["send", sessionId, "--as", "tester", "hi"], { env: { PATH: path, APPDATA: home } });
+  const emptyBin = join(home, "empty-bin");
+  mkdirSync(emptyBin, { recursive: true });
+  const r = await run(["send", sessionId, "--as", "tester", "hi"], { env: { PATH: emptyBin, APPDATA: home } });
   assert.equal(r.code, 1);
   assert.equal(r.stderr.trim(), `Claude Code session ${sessionId} is not running and the Claude CLI is not installed, so the message was not delivered.`);
 });

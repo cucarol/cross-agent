@@ -1,10 +1,10 @@
 // cross-agent's inbox inside a DeepSeek Harness host. DSH runs each session's agent inside
 // the host process and lets only that process write it, so a message from outside has to be
-// handed to the host. This plugin listens on a named pipe and gives each message to the
-// session as a user message, resuming a session that is not open, with the calls the host's
-// own prompt API makes. It also gives the agents cross-agent as tools, because their shell
-// sandbox refuses the named pipes every send goes through. Plain JS with no DSH imports, so it
-// loads in place from this checkout.
+// handed to the host. This plugin gives the host an inbox, a named pipe on Windows and a Unix
+// socket elsewhere, and gives each message to the session as a user message. It resumes a
+// session that is not open, with the calls the host's own prompt API makes. It also gives the
+// agents cross-agent as tools, because their shell sandbox refuses the connections every send
+// goes through. Plain JS with no DSH imports, so it loads in place from this checkout.
 // Nothing here may throw out of a callback: in DSH a stray throw or rejection ends the app.
 import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
@@ -132,7 +132,9 @@ export function apply(ctx) {
 
   ctx.effect(() => {
     const token = randomBytes(32).toString('base64url');
-    const pipe = `\\\\.\\pipe\\cross-agent-dsh-${process.pid}-${randomBytes(6).toString('hex')}`;
+    const name = `${process.pid}-${randomBytes(6).toString('hex')}`;
+    // A Unix socket path must stay short (about 104 bytes on macOS), so it sits beside the record.
+    const pipe = process.platform === 'win32' ? `\\\\.\\pipe\\cross-agent-dsh-${name}` : join(DIR, `${name}.sock`);
     const record = join(DIR, `${process.pid}.json`);
     const server = createServer((sock) => {
       let buf = '';
@@ -166,10 +168,14 @@ export function apply(ctx) {
       });
     });
     server.on('error', (err) => warn(`cross-agent: inbox failed: ${err?.message ?? err}`));
+    try {
+      mkdirSync(DIR, { recursive: true, mode: 0o700 });
+    } catch (err) {
+      warn(`cross-agent: could not create ${DIR}: ${err?.message ?? err}`);
+    }
     server.listen(pipe, () => {
       try {
-        mkdirSync(DIR, { recursive: true });
-        writeFileSync(record, JSON.stringify({ pid: process.pid, pipe, token, startedAt: Date.now() }));
+        writeFileSync(record, JSON.stringify({ pid: process.pid, pipe, token, startedAt: Date.now() }), { mode: 0o600 });
       } catch (err) {
         warn(`cross-agent: could not write ${record}: ${err?.message ?? err}`);
       }
@@ -178,6 +184,7 @@ export function apply(ctx) {
       try {
         server.close();
         rmSync(record, { force: true });
+        if (process.platform !== 'win32') rmSync(pipe, { force: true });
       } catch {}
     };
   });

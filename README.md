@@ -1,6 +1,6 @@
 # cross-agent
 
-cross-agent sends a message from one agent session into another on the same Windows computer. It works across Claude Code, Codex, and DeepSeek Harness (DSH). The message appears in the receiving session's conversation with the sender's name, and an idle session starts a turn on it. Each message goes to one session, which you pick by its id.
+cross-agent sends a message from one agent session into another on the same computer. It works across Claude Code, Codex, and DeepSeek Harness (DSH). The message appears in the receiving session's conversation with the sender's name, and an idle session starts a turn on it. Each message goes to one session, which you pick by its id.
 
 - [Commands](docs/commands.md) lists every command, option, and output field.
 - [How a message reaches each host](docs/delivery.md) explains what each host does with a message.
@@ -75,12 +75,12 @@ To run `cross-agent` from a terminal, run `npm link` in the `cross-agent` folder
 
 cross-agent has these requirements:
 
-- Windows.
+- Windows, macOS, or Linux.
 - Node 24 or later on your PATH. cross-agent runs its TypeScript source files directly, so it needs no `npm install`.
 - The Codex CLI on your PATH, to send to Codex threads.
 - The Claude CLI, logged in, to send to a Claude Code session whose process has stopped.
 
-cross-agent was checked with these versions:
+cross-agent was checked on Windows 11 with these versions:
 
 - Claude Code 2.1.331, in Claude desktop 7.37095.0.
 - Codex CLI 0.172.0 and Codex desktop 26.1120.6357.0.

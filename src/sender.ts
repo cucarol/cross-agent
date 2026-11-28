@@ -1,4 +1,5 @@
 import { execFileSync } from "node:child_process";
+import { basename } from "node:path";
 import { readRecords } from "./claude.ts";
 import { findThread } from "./codex.ts";
 import { findDsh } from "./dsh.ts";
@@ -6,23 +7,41 @@ import type { Sender } from "./types.ts";
 
 type Proc = { pid: number; ppid: number; name: string; cmd: string };
 
-// Empty when the sender's sandbox does not let it start PowerShell.
-function ancestry(): Proc[] {
+// Every process with its parent, name and command line. Windows asks PowerShell; macOS and Linux
+// ask ps. Empty when the sender's sandbox does not let it start either.
+function processes(): Proc[] {
+  const win = process.platform === "win32";
   let out: string;
   try {
-    out = execFileSync(
-      "powershell.exe",
-      ["-NoProfile", "-Command", "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.Name)`t$($_.CommandLine)\" }"],
-      { encoding: "utf8", windowsHide: true },
-    );
+    out = win
+      ? execFileSync(
+          "powershell.exe",
+          ["-NoProfile", "-Command", "Get-CimInstance Win32_Process | ForEach-Object { \"$($_.ProcessId)`t$($_.ParentProcessId)`t$($_.Name)`t$($_.CommandLine)\" }"],
+          { encoding: "utf8", windowsHide: true },
+        )
+      : execFileSync("ps", ["-A", "-o", "pid=", "-o", "ppid=", "-o", "args="], { encoding: "utf8" });
   } catch {
     return [];
   }
-  const byPid = new Map<number, Proc>();
+  const procs: Proc[] = [];
   for (const line of out.split(/\r?\n/)) {
-    const m = line.match(/^(\d+)\t(\d+)\t([^\t]*)\t(.*)$/);
-    if (m) byPid.set(+m[1], { pid: +m[1], ppid: +m[2], name: m[3].toLowerCase(), cmd: m[4] });
+    if (win) {
+      const m = line.match(/^(\d+)\t(\d+)\t([^\t]*)\t(.*)$/);
+      if (m) procs.push({ pid: +m[1], ppid: +m[2], name: procName(m[3]), cmd: m[4] });
+    } else {
+      const m = line.match(/^\s*(\d+)\s+(\d+)\s+(.*)$/);
+      if (m) procs.push({ pid: +m[1], ppid: +m[2], name: procName(m[3].split(" ")[0]), cmd: m[3] });
+    }
   }
+  return procs;
+}
+
+// "claude.exe", "/usr/local/bin/claude" and "claude" all name the same program.
+const procName = (exe: string) => basename(exe.replaceAll("\\", "/")).toLowerCase().replace(/\.exe$/, "");
+
+function ancestry(): Proc[] {
+  const byPid = new Map<number, Proc>();
+  for (const p of processes()) byPid.set(p.pid, p);
   const chain: Proc[] = [];
   let p = byPid.get(process.ppid);
   while (p && chain.length < 64 && !chain.includes(p)) {
@@ -54,8 +73,10 @@ function dshSender(): Sender | undefined {
   return { id, host: "dsh", name: findDsh(id)[0]?.name ?? "DeepSeek Harness session" };
 }
 
+// Claude Code can also run as Node with its npm package's script.
+const isClaude = (p: Proc) => p.name === "claude" || /@anthropic-ai[\\/]claude-code[\\/]/i.test(p.cmd);
 // DSH runs on Node, so its host process is told apart by its command line.
-const isDsh = (p: Proc) => p.name === "deepseek harness.exe" || /@deepseek-ai[\\/]|[\\/]dsh[\\/]lib[\\/]/i.test(p.cmd);
+const isDsh = (p: Proc) => p.name === "deepseek harness" || /@deepseek-ai[\\/]|[\\/]dsh[\\/]lib[\\/]|DeepSeek Harness/i.test(p.cmd);
 
 // Env vars leak from parent to child across hosts, so when several are set the nearest ancestor decides.
 export function detectSender(nameOverride?: string): Sender {
@@ -65,11 +86,11 @@ export function detectSender(nameOverride?: string): Sender {
   let s: Sender | undefined;
   if (+inClaude + +inCodex + +inDsh > 1) {
     for (const p of ancestry()) {
-      if (inClaude && p.name === "claude.exe") {
+      if (inClaude && isClaude(p)) {
         s = claudeSender(p.pid);
         if (s) break;
       }
-      if (inCodex && p.name === "codex.exe") {
+      if (inCodex && p.name === "codex") {
         s = codexSender();
         break;
       }

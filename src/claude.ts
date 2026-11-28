@@ -167,12 +167,15 @@ export function findClaude(prefix: string): Session[] {
   return out;
 }
 
-// The key file is named after the pipe as Claude Code canonicalises it: lower-case, sha256.
-function peerToken(r: Record): string {
-  const pipe = r.messagingSocketPath!.toLowerCase();
-  const hash = createHash("sha256").update(pipe).digest("hex");
-  const key = JSON.parse(readFileSync(join(sessionsDir, `${r.pid}.${hash}.key`), "utf8"));
-  return key.peerToken;
+// The key file is named after the sha256 of the inbox path as Claude Code canonicalises it, which
+// lower-cases a Windows pipe name. Elsewhere either spelling may be the one, so both are tried.
+function peerToken(r: Record): string | undefined {
+  const path = r.messagingSocketPath!;
+  for (const p of new Set([path.toLowerCase(), path])) {
+    const file = join(sessionsDir, `${r.pid}.${createHash("sha256").update(p).digest("hex")}.key`);
+    if (existsSync(file)) return JSON.parse(readFileSync(file, "utf8")).peerToken;
+  }
+  return undefined;
 }
 
 // Claude Code's own sender writes the same three things: auth line, one JSON line, newline.
@@ -210,7 +213,10 @@ export async function sendClaude(o: Outgoing): Promise<SendResult> {
     priority: "next",
     ...(o.from.claudeSocket && { from: udsAddress(o.from.claudeSocket) }),
   });
-  const payload = JSON.stringify({ type: "auth", token: peerToken(r) }) + "\n" + line + "\n";
+  // Windows closes a connection whose first line is not the auth line; macOS and Linux take one with or without it.
+  const token = peerToken(r);
+  if (!token && process.platform === "win32") throw new Error(`Claude Code session ${o.to.id} has no inbox key, so the message was not delivered.`);
+  const payload = (token ? JSON.stringify({ type: "auth", token }) + "\n" : "") + line + "\n";
   await new Promise<void>((resolve, reject) => {
     const sock = connect({ path: r.messagingSocketPath! });
     const timer = setTimeout(() => {
@@ -237,12 +243,15 @@ export async function sendClaude(o: Outgoing): Promise<SendResult> {
   };
 }
 
-// The npm package's `claude` is a .cmd shim around a bundled claude.exe; running the exe needs no shell.
+// On Windows the npm package's `claude` is a .cmd shim around a bundled claude.exe, and running
+// the exe needs no shell. Elsewhere `claude` on PATH runs as it is.
 export function claudeExe(): string | undefined {
+  const win = process.platform === "win32";
   for (const dir of (process.env.PATH ?? "").split(delimiter)) {
-    const exe = join(dir, "claude.exe");
+    const exe = join(dir, win ? "claude.exe" : "claude");
     if (dir && existsSync(exe)) return exe;
   }
+  if (!win) return undefined;
   const bundled = process.env.APPDATA && join(process.env.APPDATA, "npm", "node_modules", "@anthropic-ai", "claude-code", "bin", "claude.exe");
   return bundled && existsSync(bundled) ? bundled : undefined;
 }

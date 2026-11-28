@@ -9,9 +9,10 @@ import type { Session } from "./types.ts";
 
 const codexHome = process.env.CODEX_HOME ?? join(homedir(), ".codex");
 
-// The npm shim is a .cmd; running its JS entry with this node avoids a shell, so message text reaches Codex unchanged.
+// On Windows the npm shim is a .cmd; running its JS entry with this node avoids a shell, so message
+// text reaches Codex unchanged. Elsewhere `codex` on PATH runs as it is.
 function codexCommand(args: string[]): [string, string[]] {
-  const entry = process.env.APPDATA && join(process.env.APPDATA, "npm", "node_modules", "@openai", "codex", "bin", "codex.js");
+  const entry = process.platform === "win32" && process.env.APPDATA && join(process.env.APPDATA, "npm", "node_modules", "@openai", "codex", "bin", "codex.js");
   return entry && existsSync(entry) ? [process.execPath, [entry, ...args]] : ["codex", args];
 }
 const listedSources = ["vscode", "cli", "exec", "appServer"];

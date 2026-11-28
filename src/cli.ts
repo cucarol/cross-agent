@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
-import { join, resolve } from "node:path";
+import { join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type ClaudeJob, claudeExe, claudeLoggedIn, deliverClaudeHeadless, findClaude, listClaude, readRecord, sendClaude } from "./claude.ts";
 import { type CodexJob, deliverCodex, findThreads, listCodex } from "./codex.ts";
@@ -114,7 +114,7 @@ async function send(args: string[]): Promise<number> {
   // Only attachments and headless runs need the store; a sandboxed sender may not be able to write it.
   const dir = attach.length || to.host === "codex" || headless ? messageDir(msgId) : "";
   const files = copyAttachments(dir, attach);
-  // A DSH session's shell cannot reach the pipes, so it answers with the plugin's tool.
+  // A DSH session's shell cannot reach the inboxes, so it answers with the plugin's tool.
   const reply = flags["--no-reply"]
     ? null
     : flags["--reply"]?.[0] ??
@@ -250,10 +250,14 @@ async function dshWatch(dir: string): Promise<number> {
 function list(args: string[]): number {
   const { flags } = parse(args);
   const root = flags["--folder"]?.[0];
-  const norm = (p: string) => resolve(p).replace(/[\\/]+$/, "").toLowerCase();
+  // Windows paths compare without case; macOS and Linux paths compare as written.
+  const norm = (p: string) => {
+    const r = resolve(p).replace(/[\\/]+$/, "");
+    return process.platform === "win32" ? r.toLowerCase() : r;
+  };
   const inFolder = root === undefined ? () => true : (f: string) => {
     const a = norm(f), b = norm(root);
-    return a === b || a.startsWith(b + "\\");
+    return a === b || a.startsWith(b + sep);
   };
   const limit = flags["--all"] ? 500 : 15;
   const sessions = [...listClaude(limit, inFolder), ...listCodex(limit, inFolder), ...listDsh(limit, inFolder)];
