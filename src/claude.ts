@@ -3,13 +3,30 @@ import { createHash, randomUUID } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { homedir } from "node:os";
-import { delimiter, join } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { takeTurn } from "./turns.ts";
 import type { Outgoing, SendResult, Session } from "./types.ts";
 
-const claudeHome = process.env.CLAUDE_CONFIG_DIR ?? join(homedir(), ".claude");
-const sessionsDir = join(claudeHome, "sessions");
+const defaultHome = join(homedir(), ".claude");
+const samePath = (p: string) => (process.platform === "win32" ? resolve(p).toLowerCase() : resolve(p));
+
+// Each Claude account keeps its sessions in its own config folder: ~/.claude, or another one set with
+// CLAUDE_CONFIG_DIR, conventionally ~/.claude-<name>. Every such folder is read, so a session started
+// under another account can be listed and reached too.
+function claudeHomes(): string[] {
+  const homes = [process.env.CLAUDE_CONFIG_DIR ?? defaultHome, defaultHome];
+  try {
+    for (const n of readdirSync(homedir())) if (n.startsWith(".claude-")) homes.push(join(homedir(), n));
+  } catch {}
+  const seen = new Set<string>();
+  return homes.filter((h) => {
+    const key = samePath(h);
+    if (seen.has(key) || !(existsSync(join(h, "projects")) || existsSync(join(h, "sessions")))) return false;
+    seen.add(key);
+    return true;
+  });
+}
 
 type Record = {
   pid: number;
@@ -21,6 +38,7 @@ type Record = {
   updatedAt?: number;
   startedAt?: number;
   messagingSocketPath?: string;
+  configDir: string;
 };
 
 function alive(pid: number): boolean {
@@ -34,14 +52,17 @@ function alive(pid: number): boolean {
 
 // Records of sessions whose process is still running.
 function liveRecords(): Record[] {
-  if (!existsSync(sessionsDir)) return [];
   const out: Record[] = [];
-  for (const f of readdirSync(sessionsDir)) {
-    if (!/^\d+\.json$/.test(f)) continue;
-    try {
-      const r = JSON.parse(readFileSync(join(sessionsDir, f), "utf8")) as Record;
-      if (r.sessionId && alive(r.pid)) out.push(r);
-    } catch {}
+  for (const configDir of claudeHomes()) {
+    const dir = join(configDir, "sessions");
+    if (!existsSync(dir)) continue;
+    for (const f of readdirSync(dir)) {
+      if (!/^\d+\.json$/.test(f)) continue;
+      try {
+        const r = JSON.parse(readFileSync(join(dir, f), "utf8")) as Record;
+        if (r.sessionId && alive(r.pid)) out.push({ ...r, configDir });
+      } catch {}
+    }
   }
   return out;
 }
@@ -125,24 +146,26 @@ function readTranscriptInfo(file: string, size: number): TranscriptInfo {
   return info;
 }
 
-type Transcript = { sessionId: string; file: string; mtime: number };
+type Transcript = { sessionId: string; file: string; mtime: number; configDir: string };
 
 function transcripts(): Transcript[] {
-  const projects = join(claudeHome, "projects");
-  if (!existsSync(projects)) return [];
   const out: Transcript[] = [];
-  for (const p of readdirSync(projects)) {
-    let names: string[];
-    try {
-      names = readdirSync(join(projects, p));
-    } catch {
-      continue;
-    }
-    for (const n of names) {
-      const m = /^([0-9a-f-]{36})\.jsonl$/.exec(n);
-      if (!m) continue;
-      const file = join(projects, p, n);
-      out.push({ sessionId: m[1], file, mtime: statSync(file).mtimeMs });
+  for (const configDir of claudeHomes()) {
+    const projects = join(configDir, "projects");
+    if (!existsSync(projects)) continue;
+    for (const p of readdirSync(projects)) {
+      let names: string[];
+      try {
+        names = readdirSync(join(projects, p));
+      } catch {
+        continue;
+      }
+      for (const n of names) {
+        const m = /^([0-9a-f-]{36})\.jsonl$/.exec(n);
+        if (!m) continue;
+        const file = join(projects, p, n);
+        out.push({ sessionId: m[1], file, mtime: statSync(file).mtimeMs, configDir });
+      }
     }
   }
   // One session can have a transcript in two project folders (a folder reached by two paths); the newest one counts.
@@ -172,7 +195,7 @@ function stoppedSession(t: Transcript, info: ReturnType<typeof transcriptInfo>):
     folder: info.cwd ?? "",
     state: "idle",
     lastActive: new Date(t.mtime).toISOString(),
-    native: { transcript: t.file, ...info },
+    native: { transcript: t.file, configDir: t.configDir, ...info },
   };
 }
 
@@ -213,7 +236,7 @@ export function findClaude(prefix: string): Session[] {
 function peerToken(r: Record): string | undefined {
   const path = r.messagingSocketPath!;
   for (const p of new Set([path.toLowerCase(), path])) {
-    const file = join(sessionsDir, `${r.pid}.${createHash("sha256").update(p).digest("hex")}.key`);
+    const file = join(r.configDir, "sessions", `${r.pid}.${createHash("sha256").update(p).digest("hex")}.key`);
     if (existsSync(file)) return JSON.parse(readFileSync(file, "utf8")).peerToken;
   }
   return undefined;
@@ -298,15 +321,17 @@ export function claudeExe(): string | undefined {
 }
 
 // The headless run starts from a session's process, which marks itself as running in Claude Code.
-function headlessEnv(): NodeJS.ProcessEnv {
+// It runs under the account whose folder holds the session; the default folder is left unset, as Claude Code expects.
+function headlessEnv(configDir: string): NodeJS.ProcessEnv {
   const env = { ...process.env };
-  for (const k of ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_MESSAGING_SOCKET"]) delete env[k];
+  for (const k of ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CONFIG_DIR"]) delete env[k];
+  if (samePath(configDir) !== samePath(defaultHome)) env.CLAUDE_CONFIG_DIR = configDir;
   return env;
 }
 
 // `claude auth status` prints JSON and exits 1 when not logged in.
-export function claudeLoggedIn(exe: string): boolean {
-  const r = spawnSync(exe, ["auth", "status"], { encoding: "utf8", windowsHide: true, timeout: 30_000, env: headlessEnv() });
+export function claudeLoggedIn(exe: string, configDir: string): boolean {
+  const r = spawnSync(exe, ["auth", "status"], { encoding: "utf8", windowsHide: true, timeout: 30_000, env: headlessEnv(configDir) });
   try {
     return JSON.parse(r.stdout).loggedIn === true;
   } catch {
@@ -314,7 +339,7 @@ export function claudeLoggedIn(exe: string): boolean {
   }
 }
 
-export type ClaudeJob = { sessionId: string; text: string; cwd: string; permissionMode?: string; statusFile: string };
+export type ClaudeJob = { sessionId: string; text: string; cwd: string; configDir: string; permissionMode?: string; statusFile: string };
 
 // Runs detached from the sender: the message becomes the session's next turn, in its own folder
 // and with its last permission mode, as `codex exec resume` does for a Codex thread.
@@ -330,7 +355,7 @@ export async function deliverClaudeHeadless(job: ClaudeJob, status: (s: object) 
     cwd: job.cwd,
     windowsHide: true,
     stdio: ["pipe", "pipe", "pipe"],
-    env: headlessEnv(),
+    env: headlessEnv(job.configDir),
   });
   child.stdin.end(job.text);
   let err = "";

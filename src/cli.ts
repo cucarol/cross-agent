@@ -104,9 +104,10 @@ async function send(args: string[]): Promise<number> {
   if (from.id === to.id) throw new Error("That is this session; pick another one.");
   // A stopped session is listed from its transcript; one whose process runs is reached through its inbox.
   const headless = to.host === "claude-code" && "transcript" in to.native;
+  const configDir = headless ? (to.native as { configDir: string }).configDir : "";
   if (headless) {
     const exe = claudeExe();
-    const why = !exe ? "the Claude CLI is not installed" : !claudeLoggedIn(exe) ? "the Claude CLI is not logged in" : "";
+    const why = !exe ? "the Claude CLI is not installed" : !claudeLoggedIn(exe, configDir) ? "the Claude CLI is not logged in" : "";
     if (why) throw new Error(`Claude Code session ${to.id} is not running and ${why}, so the message was not delivered.`);
   }
   const msgId = randomUUID();
@@ -125,7 +126,7 @@ async function send(args: string[]): Promise<number> {
 
   if (headless) {
     const n = to.native as { permissionMode?: string };
-    const job: ClaudeJob = { sessionId: to.id, text: o.body, cwd: to.folder, permissionMode: n.permissionMode, statusFile };
+    const job: ClaudeJob = { sessionId: to.id, text: o.body, cwd: to.folder, configDir, permissionMode: n.permissionMode, statusFile };
     writeJson(join(dir, "job.json"), job);
     writeJson(statusFile, { state: "launching" });
     detach(["_claude-run", dir], log);

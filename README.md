@@ -78,7 +78,7 @@ cross-agent has these requirements:
 - Windows, macOS, or Linux.
 - Node 24 or later on your PATH. cross-agent runs its TypeScript source files directly, so it needs no `npm install`.
 - The Codex CLI on your PATH, to send to Codex threads.
-- The Claude CLI, logged in, to send to a Claude Code session whose process has stopped.
+- The Claude CLI, logged in to the session's account, to send to a Claude Code session whose process has stopped.
 
 CI runs the tests on Windows, macOS, and Linux, with Node 24 and Node 25. cross-agent was checked with the real hosts on Windows 11, with these versions:
 

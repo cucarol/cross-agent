@@ -228,6 +228,17 @@ test("lists a stopped Claude Code session from its transcript, once", async () =
   assert.equal(inOther.some((x) => x.id === sessionId), false);
 });
 
+test("lists a stopped Claude Code session kept under another Claude account", async () => {
+  const sessionId = randomUUID();
+  const configDir = join(home, ".claude-second");
+  const dir = join(configDir, "projects", "A-project");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, `${sessionId}.jsonl`), JSON.stringify({ type: "user", sessionId, cwd: join(home, "project"), message: { role: "user", content: "hi" } }) + "\n");
+  const found = JSON.parse((await run(["list", "--json"])).stdout).filter((x) => x.id === sessionId);
+  assert.equal(found.length, 1);
+  assert.equal(found[0].native.configDir, configDir);
+});
+
 test("a stopped Claude Code session without the Claude CLI is not delivered to", async () => {
   const sessionId = randomUUID();
   writeTranscript("A-project", sessionId, [{ type: "user", sessionId, cwd: home, message: { role: "user", content: "hi" } }]);

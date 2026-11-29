@@ -13,6 +13,8 @@ This page lists the commands and options of `cross-agent`. If cross-agent is on 
 3. The 15 most recently active Codex threads.
 4. The 15 most recently active DSH sessions.
 
+Claude Code sessions come from every Claude account on the computer: `~/.claude`, the folder in `CLAUDE_CONFIG_DIR`, and each `~/.claude-<name>` folder. A stopped session's `native.configDir` names its account's folder.
+
 `list` leaves out subagent sessions, forked DSH sessions, and archived Codex threads.
 
 | Option | Effect |
