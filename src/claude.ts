@@ -1,6 +1,6 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, existsSync, openSync, readdirSync, readFileSync, readSync, statSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
@@ -55,9 +55,43 @@ export function readRecord(sessionId: string): Record | undefined {
   return readRecords().find((r) => r.sessionId === sessionId);
 }
 
+type TranscriptInfo = { title?: string; cwd?: string; permissionMode?: string };
+
+// Listing reads every recent transcript, so what each one holds is kept until the file changes.
+const cacheFile = join(homedir(), ".cross-agent", "transcripts.json");
+let cache: { [file: string]: { size: number; mtime: number; info: TranscriptInfo } } | undefined;
+let cacheChanged = false;
+
+function transcriptInfo(file: string): TranscriptInfo {
+  if (!cache) {
+    try {
+      cache = JSON.parse(readFileSync(cacheFile, "utf8"));
+    } catch {}
+    cache ??= {};
+    process.once("exit", saveCache);
+  }
+  const { size, mtimeMs } = statSync(file);
+  const hit = cache[file];
+  if (hit && hit.size === size && hit.mtime === mtimeMs) return hit.info;
+  const info = readTranscriptInfo(file, size);
+  cache[file] = { size, mtime: mtimeMs, info };
+  cacheChanged = true;
+  return info;
+}
+
+function saveCache() {
+  if (!cacheChanged || !cache) return;
+  const live = Object.fromEntries(Object.entries(cache).filter(([f]) => existsSync(f)));
+  try {
+    mkdirSync(join(homedir(), ".cross-agent"), { recursive: true });
+    const tmp = `${cacheFile}.${process.pid}`;
+    writeFileSync(tmp, JSON.stringify(live));
+    renameSync(tmp, cacheFile);
+  } catch {}
+}
+
 // Transcripts grow to gigabytes, so only their first 256 KB and last 1 MB are read.
-function transcriptInfo(file: string): { title?: string; cwd?: string; permissionMode?: string } {
-  const size = statSync(file).size;
+function readTranscriptInfo(file: string, size: number): TranscriptInfo {
   const fd = openSync(file, "r");
   const read = (start: number, len: number) => {
     const buf = Buffer.alloc(len);
@@ -68,18 +102,25 @@ function transcriptInfo(file: string): { title?: string; cwd?: string; permissio
   const tailLen = Math.min(size - headLen, 1024 * 1024);
   const lines = [...read(0, headLen), ...(tailLen > 0 ? read(size - tailLen, tailLen) : [])];
   closeSync(fd);
-  const info: { title?: string; cwd?: string; permissionMode?: string } = {};
-  for (const line of lines) {
+  const info: TranscriptInfo = {};
+  // Parsing every line took a second and a half over a hundred transcripts, so lines are parsed from the end, and only while a field is still missing.
+  for (let i = lines.length - 1; i >= 0 && !(info.title && info.cwd && info.permissionMode); i--) {
+    const line = lines[i];
     if (!line.startsWith("{")) continue;
+    const wants =
+      (!info.title && line.includes('"custom-title"')) ||
+      (!info.cwd && line.includes('"cwd"')) ||
+      (!info.permissionMode && line.includes('"permissionMode"'));
+    if (!wants) continue;
     let j: any;
     try {
       j = JSON.parse(line);
     } catch {
       continue;
     }
-    if (j.type === "custom-title" && j.customTitle) info.title = j.customTitle;
-    if (typeof j.cwd === "string") info.cwd = j.cwd;
-    if (j.type === "user" && typeof j.permissionMode === "string") info.permissionMode = j.permissionMode;
+    if (!info.title && j.type === "custom-title" && j.customTitle) info.title = j.customTitle;
+    if (!info.cwd && typeof j.cwd === "string") info.cwd = j.cwd;
+    if (!info.permissionMode && j.type === "user" && typeof j.permissionMode === "string") info.permissionMode = j.permissionMode;
   }
   return info;
 }
