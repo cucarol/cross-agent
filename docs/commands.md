@@ -29,7 +29,7 @@ Each object in the `--json` output has these fields:
 |---|---|
 | `id` | The session id. `send` takes it. |
 | `host` | `claude-code`, `codex`, or `dsh`. |
-| `name` | The host's title for the session. |
+| `name` | The host's title for the session, or `null` when it has none. The plain listing prints `(untitled)` for it. |
 | `folder` | The session's working folder. |
 | `state` | `busy`, `idle`, `alive`, or `gone`. The next table describes each value. |
 | `lastActive` | The time of the session's last activity, in ISO 8601. |

@@ -111,7 +111,7 @@ test("reads a DSH session log across frames", async () => {
   assert.equal(s.state, "idle");
 
   const me = await run(["self", "--json"], { env: { DSH_SESSION_ID: id } });
-  assert.deepEqual(JSON.parse(me.stdout), { id, host: "dsh", name: "(untitled)" });
+  assert.deepEqual(JSON.parse(me.stdout), { id, host: "dsh", name: "DeepSeek Harness session" });
 });
 
 test("delivers into a DSH host's inbox", async () => {
@@ -262,6 +262,7 @@ test("lists a stopped Claude Code session kept under another Claude account", as
   const found = JSON.parse((await run(["list", "--json"])).stdout).filter((x) => x.id === sessionId);
   assert.equal(found.length, 1);
   assert.equal(found[0].native.configDir, configDir);
+  assert.equal(found[0].name, null);
 });
 
 test("a stopped Claude Code session without the Claude CLI is not delivered to", async () => {

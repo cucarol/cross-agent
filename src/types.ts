@@ -3,7 +3,7 @@ export type Host = "claude-code" | "codex" | "dsh";
 export type Session = {
   id: string;
   host: Host;
-  name: string;
+  name: string | null;
   folder: string;
   state: "busy" | "idle" | "alive" | "gone";
   lastActive: string | null;

@@ -132,10 +132,10 @@ async function send(args: string[]): Promise<number> {
     detach(["_claude-run", dir], log);
     const s = await waitForStatus(statusFile, 90_000);
     if (s.state === "failed" || s.state === "unknown") {
-      console.error(`Not delivered to Claude Code ${to.name} (${to.id}): ${s.error ?? "no answer from claude"}. Log: ${log}`);
+      console.error(`Not delivered to Claude Code ${to.name ?? "(untitled)"} (${to.id}): ${s.error ?? "no answer from claude"}. Log: ${log}`);
       return 1;
     }
-    console.log(`Sent to ${to.name} (Claude Code ${to.id}): ${s.detail}.`);
+    console.log(`Sent to ${to.name ?? "(untitled)"} (Claude Code ${to.id}): ${s.detail}.`);
     return 0;
   }
 
@@ -149,7 +149,7 @@ async function send(args: string[]): Promise<number> {
       writeJson(join(dir, "watch.json"), { sessionId: to.id, sentAt });
       detach(["_claude-watch", dir], log);
     }
-    console.log(`Sent to ${to.name} (Claude Code ${to.id}): ${r.note}.`);
+    console.log(`Sent to ${to.name ?? "(untitled)"} (Claude Code ${to.id}): ${r.note}.`);
     return 0;
   }
 
@@ -163,7 +163,7 @@ async function send(args: string[]): Promise<number> {
       writeJson(join(dir, "watch.json"), { sessionId: to.id, sentAt });
       detach(["_dsh-watch", dir], log);
     }
-    console.log(`Sent to ${to.name} (DeepSeek Harness ${to.id}): ${r.note}.`);
+    console.log(`Sent to ${to.name ?? "(untitled)"} (DeepSeek Harness ${to.id}): ${r.note}.`);
     return 0;
   }
 
@@ -173,10 +173,10 @@ async function send(args: string[]): Promise<number> {
   detach(["_codex-run", dir], log);
   const s = await waitForStatus(statusFile, 90_000);
   if (s.state === "failed" || s.state === "unknown") {
-    console.error(`Not delivered to Codex ${to.name} (${to.id}): ${s.error ?? "no answer from codex"}. Log: ${log}`);
+    console.error(`Not delivered to Codex ${to.name ?? "(untitled)"} (${to.id}): ${s.error ?? "no answer from codex"}. Log: ${log}`);
     return 1;
   }
-  console.log(`Sent to ${to.name} (Codex ${to.id}): ${s.detail}.`);
+  console.log(`Sent to ${to.name ?? "(untitled)"} (Codex ${to.id}): ${s.detail}.`);
   return 0;
 }
 
@@ -267,7 +267,7 @@ function list(args: string[]): number {
     return 0;
   }
   for (const s of sessions)
-    console.log(`${s.id}  ${s.host.padEnd(11)}  ${s.state.padEnd(5)}  ${(s.lastActive ?? "-").slice(0, 16)}  ${s.name}  [${s.folder}]`);
+    console.log(`${s.id}  ${s.host.padEnd(11)}  ${s.state.padEnd(5)}  ${(s.lastActive ?? "-").slice(0, 16)}  ${s.name ?? "(untitled)"}  [${s.folder}]`);
   return 0;
 }
 

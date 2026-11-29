@@ -178,7 +178,7 @@ function runningSession(r: Record, title: () => string | undefined): Session {
   return {
     id: r.sessionId,
     host: "claude-code",
-    name: r.name || title() || "(untitled)",
+    name: r.name || title() || null,
     folder: r.cwd,
     state: !r.messagingSocketPath ? "alive" : r.status === "idle" || r.status === "busy" ? r.status : "alive",
     lastActive: t ? new Date(t).toISOString() : null,
@@ -191,7 +191,7 @@ function stoppedSession(t: Transcript, info: ReturnType<typeof transcriptInfo>):
   return {
     id: t.sessionId,
     host: "claude-code",
-    name: info.title || "(untitled)",
+    name: info.title || null,
     folder: info.cwd ?? "",
     state: "idle",
     lastActive: new Date(t.mtime).toISOString(),

@@ -123,7 +123,7 @@ function toSession(log: Log): Session {
   return {
     id: h.id,
     host: "dsh",
-    name: title || "(untitled)",
+    name: title || null,
     folder: h.cwd ?? "",
     state: turn?.type === "turn/start" ? "busy" : "idle",
     lastActive: t ? new Date(t).toISOString() : null,

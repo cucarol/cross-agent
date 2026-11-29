@@ -37,11 +37,11 @@ function db(): DatabaseSync {
 
 const plainPath = (p: string) => p.replace(/^\\\\\?\\/, "");
 
-function displayName(r: Row): string {
+function displayName(r: Row): string | null {
   if (r.name) return r.name;
   const first = r.title.split("\n").find((l) => l.trim()) ?? "";
   const t = first.replace(/^#+\s*/, "").trim();
-  return t.length > 70 ? t.slice(0, 70) + "…" : t || "(untitled)";
+  return t.length > 70 ? t.slice(0, 70) + "…" : t || null;
 }
 
 // Busy means the rollout's last turn event is a start with no end after it.
