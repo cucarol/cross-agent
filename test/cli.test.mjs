@@ -186,6 +186,31 @@ test("a CLI run records where cross-agent is", async () => {
   assert.deepEqual(readEntry(), { script: bin });
 });
 
+test("an older copy does not replace a newer one in the entry file", async () => {
+  const copy = (version) => {
+    const root = join(home, `copy-${version}`);
+    mkdirSync(join(root, "bin"), { recursive: true });
+    writeFileSync(join(root, "bin", "cross-agent.mjs"), "");
+    writeFileSync(join(root, "package.json"), JSON.stringify({ version }));
+    return join(root, "bin", "cross-agent.mjs");
+  };
+  const ours = JSON.parse(readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8")).version;
+  const [major, minor, patch] = ours.split(".").map(Number);
+  const newer = copy(`${major}.${minor}.${patch + 1}`);
+  mkdirSync(join(home, ".cross-agent"), { recursive: true });
+  writeFileSync(entryFile(), JSON.stringify({ script: newer }));
+  await run(["list", "--json"]);
+  assert.deepEqual(readEntry(), { script: newer });
+
+  rmSync(join(home, `copy-${major}.${minor}.${patch + 1}`), { recursive: true, force: true });
+  await run(["list", "--json"]);
+  assert.deepEqual(readEntry(), { script: bin });
+
+  writeFileSync(entryFile(), JSON.stringify({ script: copy("0.0.1") }));
+  await run(["list", "--json"]);
+  assert.deepEqual(readEntry(), { script: bin });
+});
+
 test("the SessionStart hook records where cross-agent is, under either host's variable", async () => {
   const hooks = JSON.parse(readFileSync(fileURLToPath(new URL("../hooks/hooks.json", import.meta.url)), "utf8"));
   const { command } = hooks.hooks.SessionStart[0].hooks[0];

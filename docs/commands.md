@@ -74,7 +74,7 @@ A program that a session starts inherits the session's environment. Without `--a
 
 ## The entry file
 
-`~/.cross-agent/entry.json` holds the path of the cross-agent copy that ran last:
+`~/.cross-agent/entry.json` holds the path of the cross-agent copy that ran last, unless that copy is older than the one recorded and the recorded one is still there:
 
 ```json
 {"script": "<cross-agent folder>/bin/cross-agent.mjs"}
