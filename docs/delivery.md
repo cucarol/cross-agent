@@ -31,6 +31,6 @@ DSH runs each session inside a host process, either DeepSeek Harness Desktop or 
 
 The host adds the message to the session as a user message that starts with "Message from". An idle session starts a turn on it. A busy session reads it at the next step of its current turn, as a busy Claude Code session reads a message between tool calls. If no host has the session open, a host resumes the session, and the session starts a turn. If several hosts run, the host that has the session open takes the message.
 
-A DSH agent's shell runs in a sandbox that blocks the connections that cross-agent uses. The plugin therefore gives each session the tools `cross_agent_list` and `cross_agent_send`, which run cross-agent from the host, outside the sandbox.
+In DSH's default permission mode, a DSH agent's shell runs in a sandbox that blocks the connections that cross-agent uses. A host started with `DSH_PERMISSION_MODE=danger-full-access` runs shells without it. The plugin therefore gives each session the tools `cross_agent_list` and `cross_agent_send`, which run cross-agent from the host, outside the sandbox.
 
 If no DSH host runs, `send` says so. Start DeepSeek Harness and send again.
