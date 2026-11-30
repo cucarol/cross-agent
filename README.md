@@ -7,7 +7,7 @@ cross-agent sends a message from one agent session into another on the same comp
 
 ## Install cross-agent
 
-cross-agent installs as a plugin. The plugin gives the agent the `cross-agent` skill, which includes the command-line tool. The plugin also has one SessionStart hook, which writes the tool's location to [the entry file](docs/commands.md#the-entry-file). Codex asks you to review the hook when you install the plugin.
+cross-agent installs as a plugin. The plugin gives the agent the `cross-agent` skill, which includes the command-line tool.
 
 A Claude Code session or a Codex thread can receive messages with nothing installed. Install the plugin in the hosts whose agents send.
 

@@ -6,6 +6,13 @@
 // agents cross-agent as tools, because their shell sandbox refuses the connections every send
 // goes through. Plain JS with no DSH imports, so it loads in place from this checkout.
 // Nothing here may throw out of a callback: in DSH a stray throw or rejection ends the app.
+//
+// One host may load several copies of this plugin: cross-agent's own, and the ones other plugins
+// carry. DSH refuses a tool name twice, and every copy in a process writes the same record, so the
+// copies share a slot on globalThis: one copy at a time owns the tools and the inbox, the others
+// wait, and when the owner unloads the next one takes over. The slot is the only thing copies of
+// different versions share: { owner, waiting }, each copy an object whose open() returns its close
+// function, or nothing when it could not open.
 import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
 import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
@@ -13,7 +20,6 @@ import { createServer } from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { recordEntry } from '../bin/entry.mjs';
 
 export const name = 'cross-agent';
 export const inject = ['agents', 'tools'];
@@ -21,6 +27,23 @@ export const inject = ['agents', 'tools'];
 const DIR = join(homedir(), '.cross-agent', 'dsh');
 const MAX_LINE = 4 * 1024 * 1024;
 const BIN = fileURLToPath(new URL('../bin/cross-agent.mjs', import.meta.url));
+const slot = (globalThis[Symbol.for('cross-agent.dsh-inbox')] ??= { owner: undefined, waiting: [] });
+
+function take(copy) {
+  const close = copy.open();
+  if (!close) return;
+  copy.close = close;
+  slot.owner = copy;
+}
+
+function leave(copy) {
+  const i = slot.waiting.indexOf(copy);
+  if (i >= 0) slot.waiting.splice(i, 1);
+  if (slot.owner !== copy) return;
+  slot.owner = undefined;
+  copy.close();
+  while (!slot.owner && slot.waiting.length) take(slot.waiting.shift());
+}
 
 // The CLI runs as a child of the host, outside the sandbox, as the calling session.
 function runCli(session, args) {
@@ -93,7 +116,6 @@ function userMessage(text) {
 }
 
 export function apply(ctx) {
-  recordEntry();
   const warn = (msg) => {
     try {
       ctx.logger?.warn ? ctx.logger.warn(msg) : console.warn(msg);
@@ -128,9 +150,36 @@ export function apply(ctx) {
     return { ok: true, how: busy ? 'busy' : how };
   }
 
-  for (const tool of tools()) ctx.tools.register(tool);
+  // Registers the tools and opens the inbox. A copy outside the slot (one built before it) may
+  // hold the tool names already; then this copy stays off.
+  function open() {
+    const undo = [];
+    const close = () => {
+      for (const fn of undo.splice(0).reverse()) {
+        try {
+          fn();
+        } catch {}
+      }
+    };
+    try {
+      for (const tool of tools()) undo.push(ctx.tools.register(tool));
+      undo.push(ctx.effect(inbox));
+      return close;
+    } catch (err) {
+      close();
+      warn(`cross-agent: this copy's inbox stays off: ${err?.message ?? err}`);
+      return undefined;
+    }
+  }
 
+  const copy = { open };
   ctx.effect(() => {
+    if (slot.owner) slot.waiting.push(copy);
+    else take(copy);
+    return () => leave(copy);
+  });
+
+  function inbox() {
     const token = randomBytes(32).toString('base64url');
     const name = `${process.pid}-${randomBytes(6).toString('hex')}`;
     // A Unix socket path must stay short (about 104 bytes on macOS), so it sits beside the record.
@@ -173,7 +222,9 @@ export function apply(ctx) {
     } catch (err) {
       warn(`cross-agent: could not create ${DIR}: ${err?.message ?? err}`);
     }
+    let closed = false;
     server.listen(pipe, () => {
+      if (closed) return;
       try {
         writeFileSync(record, JSON.stringify({ pid: process.pid, pipe, token, startedAt: Date.now() }), { mode: 0o600 });
       } catch (err) {
@@ -181,11 +232,12 @@ export function apply(ctx) {
       }
     });
     return () => {
+      closed = true;
       try {
         server.close();
         rmSync(record, { force: true });
         if (process.platform !== 'win32') rmSync(pipe, { force: true });
       } catch {}
     };
-  });
+  }
 }

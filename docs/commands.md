@@ -72,16 +72,6 @@ A program that a session starts inherits the session's environment. Without `--a
 
 `self` prints the id, host, and name of the session that runs the command. `--json` prints them as a JSON object with the fields `id`, `host`, and `name`. Outside any session, `self` prints nothing and exits with code 1.
 
-## The entry file
-
-`~/.cross-agent/entry.json` holds the path of the cross-agent copy that ran last, unless that copy is older than the one recorded and the recorded one is still there:
-
-```json
-{"script": "<cross-agent folder>/bin/cross-agent.mjs"}
-```
-
-cross-agent writes the file on every run of the command-line tool. The DSH plugin writes it when it loads. The plugin's SessionStart hook writes it when a Claude Code or Codex session starts. A program that sends with cross-agent runs the script in `script` with Node, wherever the plugin is installed.
-
 ## DSH tools
 
 A DSH agent's shell can't run cross-agent. The DSH plugin gives each DSH session two tools that run the same commands from the DSH host.

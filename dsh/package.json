@@ -1,6 +1,6 @@
 {
   "name": "cross-agent-dsh",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "cross-agent's inbox for DeepSeek Harness: delivers a cross-agent message into a DSH session and gives its agents the cross-agent tools.",
   "type": "module",

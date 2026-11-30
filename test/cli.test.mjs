@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
-import { exec, execFile, spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -177,54 +177,6 @@ test("a session does not send to itself", async () => {
   assert.match(r.stderr, /That is this session/);
 });
 
-const entryFile = () => join(home, ".cross-agent", "entry.json");
-const readEntry = () => JSON.parse(readFileSync(entryFile(), "utf8"));
-
-test("a CLI run records where cross-agent is", async () => {
-  rmSync(entryFile(), { force: true });
-  await run(["list", "--json"]);
-  assert.deepEqual(readEntry(), { script: bin });
-});
-
-test("an older copy does not replace a newer one in the entry file", async () => {
-  const copy = (version) => {
-    const root = join(home, `copy-${version}`);
-    mkdirSync(join(root, "bin"), { recursive: true });
-    writeFileSync(join(root, "bin", "cross-agent.mjs"), "");
-    writeFileSync(join(root, "package.json"), JSON.stringify({ version }));
-    return join(root, "bin", "cross-agent.mjs");
-  };
-  const ours = JSON.parse(readFileSync(fileURLToPath(new URL("../package.json", import.meta.url)), "utf8")).version;
-  const [major, minor, patch] = ours.split(".").map(Number);
-  const newer = copy(`${major}.${minor}.${patch + 1}`);
-  mkdirSync(join(home, ".cross-agent"), { recursive: true });
-  writeFileSync(entryFile(), JSON.stringify({ script: newer }));
-  await run(["list", "--json"]);
-  assert.deepEqual(readEntry(), { script: newer });
-
-  rmSync(join(home, `copy-${major}.${minor}.${patch + 1}`), { recursive: true, force: true });
-  await run(["list", "--json"]);
-  assert.deepEqual(readEntry(), { script: bin });
-
-  writeFileSync(entryFile(), JSON.stringify({ script: copy("0.0.1") }));
-  await run(["list", "--json"]);
-  assert.deepEqual(readEntry(), { script: bin });
-});
-
-test("the SessionStart hook records where cross-agent is, under either host's variable", async () => {
-  const hooks = JSON.parse(readFileSync(fileURLToPath(new URL("../hooks/hooks.json", import.meta.url)), "utf8"));
-  const { command } = hooks.hooks.SessionStart[0].hooks[0];
-  const root = fileURLToPath(new URL("..", import.meta.url));
-  for (const variable of ["CLAUDE_PLUGIN_ROOT", "PLUGIN_ROOT"]) {
-    rmSync(entryFile(), { force: true });
-    const env = { ...process.env, USERPROFILE: home, HOME: home, [variable]: root };
-    delete env[variable === "PLUGIN_ROOT" ? "CLAUDE_PLUGIN_ROOT" : "PLUGIN_ROOT"];
-    const out = await new Promise((resolve, reject) => exec(command, { env }, (err, stdout) => (err ? reject(err) : resolve(stdout))));
-    assert.equal(out, "");
-    assert.deepEqual(readEntry(), { script: bin });
-  }
-});
-
 // A stopped session's transcript: Claude Code keeps one per session under ~/.claude/projects.
 function writeTranscript(project, sessionId, lines) {
   const dir = join(home, ".claude", "projects", project);
@@ -319,10 +271,9 @@ test("refuses a Claude Code inbox with no key file on Windows", { skip: process.
   }
 });
 
-test("delivers through the DSH plugin's own inbox", async () => {
-  const id = `session-${randomUUID()}`;
-  writeDshLog(id, []);
-  const host = spawn(process.execPath, [fileURLToPath(new URL("./fake-dsh-host.mjs", import.meta.url)), id], {
+// A fake DSH host (fake-dsh-host.mjs) running as session `id`, with the given plugin files loaded.
+function dshHost(id, files = []) {
+  const host = spawn(process.execPath, [fileURLToPath(new URL("./fake-dsh-host.mjs", import.meta.url)), id, ...files], {
     env: { ...process.env, USERPROFILE: home, HOME: home },
     stdio: ["pipe", "pipe", "inherit"],
   });
@@ -332,14 +283,30 @@ test("delivers through the DSH plugin's own inbox", async () => {
     events.push(JSON.parse(l));
     for (const w of waiters.splice(0)) w();
   });
-  const next = async (want) => {
+  // The first event from `from` on that `want` accepts.
+  const next = async (want, from = 0) => {
     for (;;) {
-      const e = events.find(want);
+      const e = events.slice(from).find(want);
       if (e) return e;
       await new Promise((res) => waiters.push(res));
     }
   };
   const record = join(home, ".cross-agent", "dsh", `${host.pid}.json`);
+  const readRecord = async () => {
+    while (!existsSync(record)) await new Promise((res) => setTimeout(res, 50));
+    return JSON.parse(readFileSync(record, "utf8"));
+  };
+  const end = async () => {
+    host.stdin.end();
+    await new Promise((res) => host.on("exit", res));
+  };
+  return { host, events, next, record, readRecord, end };
+}
+
+test("delivers through the DSH plugin's own inbox", async () => {
+  const id = `session-${randomUUID()}`;
+  writeDshLog(id, []);
+  const { host, next, record } = dshHost(id);
   try {
     const list = await next((e) => e.event === "list");
     assert.equal(list.ok, true, list.error);
@@ -363,5 +330,110 @@ test("delivers through the DSH plugin's own inbox", async () => {
   } finally {
     host.kill();
     rmSync(record, { force: true });
+  }
+});
+
+// A second install of cross-agent, as another plugin carries one: its own copy of the files.
+function secondCopy() {
+  const root = fileURLToPath(new URL("..", import.meta.url));
+  const dest = join(home, `copy-${randomBytes(4).toString("hex")}`);
+  for (const part of ["package.json", "bin", "src", "dsh"]) cpSync(join(root, part), join(dest, part), { recursive: true });
+  return join(dest, "dsh", "index.js");
+}
+
+const ownIndex = fileURLToPath(new URL("../dsh/index.js", import.meta.url));
+const dshRecords = () => readdirSync(join(home, ".cross-agent", "dsh")).filter((f) => f.endsWith(".json"));
+
+async function sendThrough(next, events, id, text) {
+  const from = events.length;
+  const r = await run(["send", id, "--as", "tester", text]);
+  assert.equal(r.code, 0, r.stderr);
+  const steer = await next((e) => e.event === "steer", from);
+  assert.equal(steer.session, id);
+  assert.match(steer.message.content[0].text, new RegExp(`${text}$`));
+  return events.slice(from).filter((e) => e.event === "steer").length;
+}
+
+test("two copies in one DSH host: one owns the tools and the inbox, the other stands by", async () => {
+  const id = `session-${randomUUID()}`;
+  writeDshLog(id, []);
+  const { host, events, next, record, readRecord, end } = dshHost(id, [ownIndex, secondCopy()]);
+  try {
+    const list = await next((e) => e.event === "list");
+    assert.equal(list.ok, true, list.error);
+    assert.deepEqual(events.filter((e) => e.event === "threw" || e.event === "warn"), []);
+    assert.deepEqual(events.find((e) => e.event === "tools").tools, { cross_agent_list: 0, cross_agent_send: 0 });
+    const { pipe } = await readRecord();
+    assert.deepEqual(dshRecords(), [`${host.pid}.json`]);
+
+    assert.equal(await sendThrough(next, events, id, "one message, one delivery"), 1);
+
+    // The copy standing by unloads: the owner's record and inbox stay.
+    host.stdin.write("unload 1\n");
+    await next((e) => e.event === "unloaded");
+    assert.equal((await readRecord()).pipe, pipe);
+    assert.equal(await sendThrough(next, events, id, "after the standby left"), 1);
+
+    await end();
+    assert.equal(existsSync(record), false);
+  } finally {
+    host.kill();
+    rmSync(record, { force: true });
+  }
+});
+
+test("when the owning copy unloads, the copy standing by takes over the tools and the inbox", async () => {
+  const id = `session-${randomUUID()}`;
+  writeDshLog(id, []);
+  const { host, events, next, record, readRecord, end } = dshHost(id, [ownIndex, secondCopy()]);
+  try {
+    await next((e) => e.event === "list");
+    const { pipe } = await readRecord();
+    const from = events.length;
+    host.stdin.write("unload 0\n");
+    const tools = await next((e) => e.event === "tools", from);
+    assert.deepEqual(tools.tools, { cross_agent_list: 1, cross_agent_send: 1 });
+    let taken;
+    while ((taken = await readRecord()).pipe === pipe) await new Promise((res) => setTimeout(res, 50));
+    if (process.platform !== "win32") assert.equal(existsSync(pipe), false);
+    assert.deepEqual(dshRecords(), [`${host.pid}.json`]);
+
+    assert.equal(await sendThrough(next, events, id, "through the copy that took over"), 1);
+    host.stdin.write("list\n");
+    const list = await next((e) => e.event === "list", from);
+    assert.equal(list.ok, true, list.error);
+    assert.deepEqual(events.filter((e) => e.event === "threw" || e.event === "warn"), []);
+
+    await end();
+    assert.equal(existsSync(record), false);
+    if (process.platform !== "win32") assert.equal(existsSync(taken.pipe), false);
+  } finally {
+    host.kill();
+    rmSync(record, { force: true });
+  }
+});
+
+test("beside a copy built before the shared slot, which holds the tool names, the plugin stays off", async () => {
+  const id = `session-${randomUUID()}`;
+  writeDshLog(id, []);
+  const old = join(home, `old-copy-${randomBytes(4).toString("hex")}.mjs`);
+  writeFileSync(
+    old,
+    "export function apply(ctx) {\n" +
+      "  for (const name of ['cross_agent_list', 'cross_agent_send']) ctx.tools.register({ name, execute: async () => 'the old copy' });\n" +
+      "}\n",
+  );
+  const { host, events, next, record, end } = dshHost(id, [old, ownIndex]);
+  try {
+    const list = await next((e) => e.event === "list");
+    assert.deepEqual(list, { event: "list", ok: true, out: "the old copy" });
+    assert.deepEqual(events.filter((e) => e.event === "threw"), []);
+    assert.deepEqual(events.find((e) => e.event === "tools").tools, { cross_agent_list: 0, cross_agent_send: 0 });
+    assert.match(events.find((e) => e.event === "warn" && e.copy === 1).msg, /inbox stays off: tool "cross_agent_list" is already registered/);
+    await new Promise((res) => setTimeout(res, 300));
+    assert.equal(existsSync(record), false);
+    await end();
+  } finally {
+    host.kill();
   }
 });
