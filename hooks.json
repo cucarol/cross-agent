@@ -1,0 +1,6 @@
+{
+  "cross-agent": {
+    "PreInvocation": [{ "type": "command", "command": "node bin/agy-hook.mjs pre", "timeout": 20 }],
+    "Stop": [{ "type": "command", "command": "node bin/agy-hook.mjs stop", "timeout": 20 }]
+  }
+}

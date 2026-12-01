@@ -1,7 +1,7 @@
 {
   "name": "cross-agent",
-  "version": "0.2.1",
-  "description": "Send a message from one Agent session into another on this machine, across Claude Code, Codex and DeepSeek Harness.",
+  "version": "0.2.2",
+  "description": "Send a message from one Agent session into another on this machine, across Claude Code, Codex, DeepSeek Harness and Antigravity.",
   "author": {
     "name": "cucarol"
   },

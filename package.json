@@ -1,8 +1,8 @@
 {
   "name": "cross-agent",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
-  "description": "Send a message from one Agent session into another on this machine, across Claude Code, Codex and DeepSeek Harness.",
+  "description": "Send a message from one Agent session into another on this machine, across Claude Code, Codex, DeepSeek Harness and Antigravity.",
   "license": "MIT",
   "repository": {
     "type": "git",

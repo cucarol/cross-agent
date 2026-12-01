@@ -2,12 +2,13 @@ import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { after, test } from "node:test";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { zstdCompressSync } from "node:zlib";
 
 const bin = fileURLToPath(new URL("../bin/cross-agent.mjs", import.meta.url));
@@ -19,7 +20,7 @@ after(() => rmSync(home, { recursive: true, force: true }));
 // Every host's files are looked up under the user's home, so a fresh home holds no sessions.
 function run(args, { env = {}, input } = {}) {
   const base = { ...process.env, USERPROFILE: home, HOME: home };
-  for (const k of ["CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CONFIG_DIR", "CODEX_THREAD_ID", "CODEX_HOME", "DSH_SESSION_ID", "DSH_HOME"]) delete base[k];
+  for (const k of ["CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CONFIG_DIR", "CODEX_THREAD_ID", "CODEX_HOME", "DSH_SESSION_ID", "DSH_HOME", "ANTIGRAVITY_CONVERSATION_ID"]) delete base[k];
   return new Promise((resolve) => {
     const child = execFile(process.execPath, [bin, ...args], { env: { ...base, ...env } }, (err, stdout, stderr) =>
       resolve({ code: err ? err.code : 0, stdout, stderr }),
@@ -435,5 +436,261 @@ test("beside a copy built before the shared slot, which holds the tool names, th
     await end();
   } finally {
     host.kill();
+  }
+});
+
+// An agy conversation as the terminal ("antigravity-cli") or the app ("antigravity") stores it.
+function writeAgyConversation(store, id, { title, archived, workspace, fresh } = {}) {
+  const root = join(home, ".gemini", store);
+  mkdirSync(join(root, "conversations"), { recursive: true });
+  writeFileSync(join(root, "conversations", `${id}.db`), "");
+  if (!fresh) {
+    const logs = join(root, "brain", id, ".system_generated", "logs");
+    mkdirSync(logs, { recursive: true });
+    writeFileSync(join(logs, "transcript_full.jsonl"), "");
+  }
+  if (title !== undefined) {
+    mkdirSync(join(root, "annotations"), { recursive: true });
+    writeFileSync(join(root, "annotations", `${id}.pbtxt`), `title:${JSON.stringify(title)}${archived ? "  archived:true" : ""}  last_user_view_time:{seconds:1}`);
+  }
+  if (workspace) {
+    const file = join(home, ".gemini", "antigravity-cli", "cache", "conversation_metadata.json");
+    mkdirSync(join(file, ".."), { recursive: true });
+    const meta = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : { conversations: {} };
+    meta.conversations[id] = { summary: { ID: id, Title: "", WorkspaceURIs: [pathToFileURL(workspace).href] } };
+    writeFileSync(file, JSON.stringify(meta));
+  }
+}
+
+// The cross-agent plugin as agy installs it; only its hooks file is looked at.
+function installAgyPlugin() {
+  const dir = join(home, ".gemini", "config", "plugins", "cross-agent");
+  mkdirSync(dir, { recursive: true });
+  cpSync(fileURLToPath(new URL("../hooks.json", import.meta.url)), join(dir, "hooks.json"));
+  return () => rmSync(dir, { recursive: true, force: true });
+}
+
+const agyHook = fileURLToPath(new URL("../bin/agy-hook.mjs", import.meta.url));
+function hook(event, conversationId) {
+  return new Promise((resolve, reject) => {
+    const child = execFile(process.execPath, [agyHook, event], { env: { ...process.env, USERPROFILE: home, HOME: home } }, (err, stdout) =>
+      err ? reject(err) : resolve(JSON.parse(stdout)),
+    );
+    child.stdin.end(JSON.stringify({ conversationId, hookEventName: event }));
+  });
+}
+
+const agyInbox = (id) => join(home, ".cross-agent", "agy", "inbox", id);
+
+test("lists agy conversations of the terminal and the app, without archived ones", async () => {
+  const cli = randomUUID();
+  const app = randomUUID();
+  const gone = randomUUID();
+  const project = join(home, "agy-project");
+  writeAgyConversation("antigravity-cli", cli, { title: 'Fix the "parser"', workspace: project });
+  writeAgyConversation("antigravity", app, { title: "画一张图" });
+  writeAgyConversation("antigravity", gone, { title: "Old", archived: true });
+  const all = JSON.parse((await run(["list", "--all", "--json"])).stdout).filter((s) => s.host === "agy");
+  const byId = Object.fromEntries(all.map((s) => [s.id, s]));
+  assert.equal(byId[cli].name, 'Fix the "parser"');
+  assert.equal(byId[cli].folder, project);
+  assert.equal(byId[cli].state, "idle");
+  assert.equal(byId[cli].native.store, "cli");
+  assert.equal(byId[app].name, "画一张图");
+  assert.equal(byId[app].native.store, "app");
+  assert.equal(byId[gone], undefined);
+  const inFolder = JSON.parse((await run(["list", "--json", "--folder", project])).stdout);
+  assert.deepEqual(inFolder.map((s) => s.id), [cli]);
+});
+
+test("self names the agy conversation it runs in", async () => {
+  const id = randomUUID();
+  writeAgyConversation("antigravity-cli", id, { title: "Sender" });
+  const r = await run(["self", "--json"], { env: { ANTIGRAVITY_CONVERSATION_ID: id } });
+  assert.equal(r.code, 0, r.stderr);
+  assert.deepEqual(JSON.parse(r.stdout), { id, host: "agy", name: "Sender" });
+});
+
+// The Antigravity app's language server: it answers GetConversation for the conversations it
+// knows and records what SendAgentMessage gets.
+async function agyHub(known, { daemon = true } = {}) {
+  const got = [];
+  const server = createHttpServer((req, res) => {
+    let body = "";
+    req.on("data", (c) => (body += c));
+    req.on("end", () => {
+      const j = JSON.parse(body);
+      got.push({ path: req.url, token: req.headers["x-antigravity-csrf-token"], body: j });
+      res.setHeader("content-type", "application/json");
+      if (req.url.endsWith("/GetConversation")) {
+        if (!(j.conversationId in known)) {
+          res.statusCode = 404;
+          return res.end(JSON.stringify({ code: "not_found", message: `conversation ${j.conversationId} not found` }));
+        }
+        return res.end(JSON.stringify({ id: j.conversationId, state: { runState: known[j.conversationId] } }));
+      }
+      res.end("{}");
+    });
+  });
+  await new Promise((r) => server.listen(0, "127.0.0.1", r));
+  const port = server.address().port;
+  const csrfToken = randomUUID();
+  const close = () => new Promise((r) => server.close(r));
+  if (!daemon) return { got, csrfToken, address: `127.0.0.1:${port}`, close };
+  const dir = join(home, ".gemini", "antigravity", "daemon");
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, `hub_${port}.json`);
+  writeFileSync(file, JSON.stringify({ pid: process.pid, httpsPort: port - 1, httpPort: port, lsVersion: "2.36.0", csrfToken }));
+  return { got, csrfToken, close: () => (rmSync(file, { force: true }), close()) };
+}
+
+test("delivers into an app conversation through the app's language server", async () => {
+  const idle = randomUUID();
+  const busy = randomUUID();
+  writeAgyConversation("antigravity", idle, { title: "Idle one" });
+  writeAgyConversation("antigravity", busy, { title: "Busy one" });
+  const h = await agyHub({ [idle]: "RUN_STATE_IDLE", [busy]: "RUN_STATE_RUNNING" });
+  try {
+    const listed = JSON.parse((await run(["list", "--all", "--json"])).stdout);
+    assert.equal(listed.find((s) => s.id === busy).state, "busy");
+    assert.equal(listed.find((s) => s.id === idle).state, "idle");
+
+    let r = await run(["send", idle.slice(0, 13), "--as", "tester", "hello app"]);
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /the conversation was idle: it starts a turn on the message/);
+    const sent = h.got.filter((g) => g.path.endsWith("/SendAgentMessage"));
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].token, h.csrfToken);
+    assert.equal(sent[0].body.recipient, idle);
+    assert.equal(sent[0].body.content, "Message from tester, sent with cross-agent:\n\nhello app");
+
+    r = await run(["send", busy, "--as", "tester", "hello busy"]);
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /busy: it reads the message at its next step/);
+  } finally {
+    await h.close();
+  }
+});
+
+test("an app conversation the app does not know, or that never ran, is not sent to", async () => {
+  const id = randomUUID();
+  const fresh = randomUUID();
+  writeAgyConversation("antigravity", id, { title: "Unknown" });
+  writeAgyConversation("antigravity", fresh, { title: "Fresh", fresh: true });
+  const h = await agyHub({ [fresh]: "RUN_STATE_IDLE" });
+  try {
+    let r = await run(["send", id, "--as", "tester", "hello"]);
+    assert.equal(r.code, 1);
+    assert.match(r.stderr, /does not know conversation/);
+    r = await run(["send", fresh, "--as", "tester", "hello"]);
+    assert.equal(r.code, 1);
+    assert.match(r.stderr, /has not started yet/);
+    assert.equal(h.got.filter((g) => g.path.endsWith("/SendAgentMessage")).length, 0);
+  } finally {
+    await h.close();
+  }
+});
+
+test("with the app closed, a message waits for the conversation's hooks, or is refused without the plugin", async () => {
+  const id = randomUUID();
+  writeAgyConversation("antigravity", id, { title: "Closed app" });
+  let r = await run(["send", id, "--as", "tester", "hello"]);
+  assert.equal(r.code, 1);
+  assert.match(r.stderr, /app is not running/);
+  const uninstall = installAgyPlugin();
+  try {
+    r = await run(["send", id, "--as", "tester", "hello later"]);
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /app is not running: the conversation reads the message when it next starts a turn/);
+    const files = readdirSync(agyInbox(id));
+    assert.equal(files.length, 1);
+    assert.match(readFileSync(join(agyInbox(id), files[0]), "utf8"), /hello later$/);
+  } finally {
+    uninstall();
+  }
+});
+
+test("the agy hooks hand a waiting message over once and keep a finishing turn going for it", async () => {
+  const id = randomUUID();
+  assert.deepEqual(await hook("pre", id), {});
+  assert.deepEqual(await hook("stop", id), {});
+  mkdirSync(agyInbox(id), { recursive: true });
+  writeFileSync(join(agyInbox(id), "1-a.txt"), "first");
+  writeFileSync(join(agyInbox(id), "2-b.txt"), "second");
+  writeFileSync(join(agyInbox(id), "3-c.tmp"), "half written");
+  assert.deepEqual(await hook("stop", id), { decision: "continue", reason: "A message arrived through cross-agent." });
+  const answers = await Promise.all([hook("pre", id), hook("pre", id), hook("pre", id)]);
+  const steps = answers.flatMap((a) => a.injectSteps ?? []).map((s) => s.userMessage);
+  assert.deepEqual(steps.sort(), ["first", "second"]);
+  assert.deepEqual(readdirSync(agyInbox(id)), ["3-c.tmp"]);
+  assert.deepEqual(await hook("stop", id), {});
+  assert.deepEqual(await hook("pre", "../../etc"), {});
+});
+
+// agy locks the first byte of presence/<id>.lock while a terminal has the conversation open.
+function lockPresence(id) {
+  const dir = join(home, ".gemini", "antigravity-cli", "presence");
+  mkdirSync(dir, { recursive: true });
+  const file = join(dir, `${id}.lock`);
+  writeFileSync(file, "");
+  const ps = spawn("powershell.exe", ["-NoProfile", "-Command", `$f=[IO.File]::Open('${file}','Open','ReadWrite','ReadWrite'); $f.Lock(0,1); 'locked'; [Console]::In.ReadLine() | Out-Null`], { stdio: ["pipe", "pipe", "ignore"] });
+  const exited = new Promise((r) => ps.on("exit", r));
+  return new Promise((resolve) => ps.stdout.once("data", () => resolve(() => (ps.stdin.end("\n"), exited))));
+}
+
+test("a conversation open in an agy terminal gets the message through its hooks", { skip: process.platform !== "win32" }, async () => {
+  const id = randomUUID();
+  writeAgyConversation("antigravity-cli", id, { title: "Open in a terminal" });
+  const unlock = await lockPresence(id);
+  try {
+    const listed = JSON.parse((await run(["list", "--all", "--json"])).stdout).find((s) => s.id === id);
+    assert.equal(listed.state, "alive");
+    let r = await run(["send", id, "--as", "tester", "hi"]);
+    assert.equal(r.code, 1);
+    assert.match(r.stderr, /open in an agy terminal, which takes messages only through the cross-agent plugin/);
+    const uninstall = installAgyPlugin();
+    try {
+      r = await run(["send", id, "--as", "tester", "hi there"]);
+      assert.equal(r.code, 0, r.stderr);
+      assert.match(r.stdout, /open in an agy terminal: it reads the message at its next step, or when it next starts a turn/);
+      const { injectSteps } = await hook("pre", id);
+      assert.deepEqual(injectSteps.map((s) => s.userMessage), ["Message from tester, sent with cross-agent:\n\nhi there"]);
+    } finally {
+      uninstall();
+    }
+  } finally {
+    await unlock();
+  }
+});
+
+test("a terminal conversation that once ran cross-agent is woken through its terminal, until the terminal goes", { skip: process.platform !== "win32" }, async () => {
+  const id = randomUUID();
+  writeAgyConversation("antigravity-cli", id, { title: "Ran cross-agent" });
+  const ls = await agyHub({ [id]: "RUN_STATE_IDLE" }, { daemon: false });
+  const shell = { ANTIGRAVITY_CONVERSATION_ID: id, ANTIGRAVITY_LS_ADDRESS: ls.address, ANTIGRAVITY_CSRF_TOKEN: ls.csrfToken };
+  const record = join(home, ".cross-agent", "agy", "shells", `${id}.json`);
+  const unlock = await lockPresence(id);
+  const uninstall = installAgyPlugin();
+  try {
+    assert.equal((await run(["self"], { env: shell })).code, 0);
+    assert.equal(existsSync(record), true);
+    let r = await run(["send", id, "--as", "tester", "wake up"]);
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /the conversation was idle: it starts a turn on the message/);
+    const sent = ls.got.filter((g) => g.path.endsWith("/SendAgentMessage"));
+    assert.equal(sent.length, 1);
+    assert.equal(sent[0].token, ls.csrfToken);
+    assert.equal(sent[0].body.recipient, id);
+    assert.equal(existsSync(agyInbox(id)), false);
+
+    await ls.close();
+    r = await run(["send", id, "--as", "tester", "later"]);
+    assert.equal(r.code, 0, r.stderr);
+    assert.match(r.stdout, /open in an agy terminal: it reads the message at its next step/);
+    assert.equal(readdirSync(agyInbox(id)).length, 1);
+    assert.equal(existsSync(record), false);
+  } finally {
+    uninstall();
+    await unlock();
   }
 });

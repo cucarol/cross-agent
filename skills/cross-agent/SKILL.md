@@ -1,6 +1,6 @@
 ---
 name: cross-agent
-description: Sends a message, with files if needed, into one other Agent session on this machine (Claude Code, Codex or DeepSeek Harness), where it lands in that session's conversation and wakes it. Use when work, a question or an answer has to reach a specific other session, or when a message says to reply with cross-agent.
+description: Sends a message, with files if needed, into one other Agent session on this machine (Claude Code, Codex, DeepSeek Harness or Antigravity), where it lands in that session's conversation and wakes it. Use when work, a question or an answer has to reach a specific other session, or when a message says to reply with cross-agent.
 ---
 
 `cross-agent` stands for the CLI bundled with this Skill:

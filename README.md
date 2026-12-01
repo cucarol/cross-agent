@@ -1,6 +1,6 @@
 # cross-agent
 
-cross-agent sends a message from one agent session into another on the same computer. It works across Claude Code, Codex, and DeepSeek Harness (DSH). The message appears in the receiving session's conversation with the sender's name, and an idle session starts a turn on it. Each message goes to one session, which you pick by its id.
+cross-agent sends a message from one agent session into another on the same computer. It works across Claude Code, Codex, DeepSeek Harness (DSH), and Antigravity. The message appears in the receiving session's conversation with the sender's name, and an idle session starts a turn on it. Each message goes to one session, which you pick by its id.
 
 - [Commands](docs/commands.md) lists every command, option, and output field.
 - [How a message reaches each host](docs/delivery.md) explains what each host does with a message.
@@ -9,7 +9,7 @@ cross-agent sends a message from one agent session into another on the same comp
 
 cross-agent installs as a plugin. The plugin gives the agent the `cross-agent` skill, which includes the command-line tool.
 
-A Claude Code session or a Codex thread can receive messages with nothing installed. Install the plugin in the hosts whose agents send.
+A Claude Code session, a Codex thread, and a conversation in the Antigravity app can receive messages with nothing installed. Install the plugin in the hosts whose agents send, and in Antigravity if you work in the agy terminal.
 
 ### Install in Claude Code
 
@@ -51,6 +51,19 @@ A DSH session receives and sends messages through cross-agent's DSH plugin. DSH 
 
 To load the plugin for one `dsh web` run instead, put the row in a file of its own and pass the file with `--patch <file>`.
 
+### Install in Antigravity
+
+The plugin gives Antigravity agents the `cross-agent` skill. It also gives a conversation that an agy terminal has open the hooks that read its messages.
+
+1. Close the Antigravity app.
+2. Install the plugin:
+
+   ```shell
+   agy plugin install https://github.com/cucarol/cucai/tree/main/cross-agent
+   ```
+
+3. Start the Antigravity app.
+
 ### Put cross-agent on your PATH
 
 To run `cross-agent` from a terminal, run `npm link` in the `cross-agent` folder of your clone.
@@ -79,12 +92,14 @@ cross-agent has these requirements:
 - Node 24 or later on your PATH. cross-agent runs its TypeScript source files directly, so it needs no `npm install`.
 - The Codex CLI on your PATH, to send to Codex threads.
 - The Claude CLI, logged in to the session's account, to send to a Claude Code session whose process has stopped.
+- The agy CLI on your PATH, to send to an agy terminal conversation that no terminal has open.
 
 CI runs the tests on Windows, macOS, and Linux, with Node 24 and Node 25. cross-agent was checked with the real hosts on Windows 11, with these versions:
 
 - Claude Code 2.1.331, in Claude desktop 7.37095.0.
 - Codex CLI 0.172.0 and Codex desktop 26.1120.6357.0.
 - DeepSeek Harness CLI 0.2.1-rc.2 and DeepSeek Harness Desktop 0.2.1-rc.3.
+- Antigravity CLI 1.5.20 and the Antigravity app 2.36.0.
 - Node 24.21 and Node 25.2.
 
 cross-agent reads files that the hosts don't document, so a host update can break it.

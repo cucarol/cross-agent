@@ -1,0 +1,356 @@
+import { spawn } from "node:child_process";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { delimiter, join } from "node:path";
+import { fileURLToPath } from "node:url";
+import { takeTurn } from "./turns.ts";
+import type { Outgoing, SendResult, Session } from "./types.ts";
+
+// agy keeps the conversations of its terminal (the CLI) and of the Antigravity app in two stores.
+const gemini = join(homedir(), ".gemini");
+const stores = { cli: join(gemini, "antigravity-cli"), app: join(gemini, "antigravity") } as const;
+type Store = keyof typeof stores;
+const inboxRoot = join(homedir(), ".cross-agent", "agy", "inbox");
+const shellsDir = join(homedir(), ".cross-agent", "agy", "shells");
+
+function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+// annotations/<id>.pbtxt is protobuf text: `title:"..."  archived:true ...`.
+function annotations(store: Store, id: string): { title: string | null; archived: boolean } {
+  let text: string;
+  try {
+    text = readFileSync(join(stores[store], "annotations", `${id}.pbtxt`), "utf8");
+  } catch {
+    return { title: null, archived: false };
+  }
+  const m = /(?:^|\s)title:"((?:[^"\\]|\\.)*)"/.exec(text);
+  const title = m ? m[1].replace(/\\(["\\'])/g, "$1").replace(/\\n/g, " ").trim() || null : null;
+  return { title, archived: /(?:^|\s)archived:true/.test(text) };
+}
+
+type Meta = { Title?: string; WorkspaceURIs?: string[] | null };
+
+function metadata(): Record<string, Meta> {
+  try {
+    const j = JSON.parse(readFileSync(join(stores.cli, "cache", "conversation_metadata.json"), "utf8"));
+    const out: Record<string, Meta> = {};
+    for (const [id, v] of Object.entries<any>(j.conversations ?? {})) if (v?.summary) out[id] = v.summary;
+    return out;
+  } catch {
+    return {};
+  }
+}
+
+// The terminal remembers its last conversation in each folder it ran in.
+function lastFolders(): Record<string, string> {
+  try {
+    const j = JSON.parse(readFileSync(join(stores.cli, "cache", "last_conversations.json"), "utf8")) as Record<string, string>;
+    return Object.fromEntries(Object.entries(j).map(([folder, id]) => [id, folder]));
+  } catch {
+    return {};
+  }
+}
+
+function folderOf(id: string, meta: Meta | undefined, last: Record<string, string>): string {
+  const uri = meta?.WorkspaceURIs?.[0];
+  if (uri?.startsWith("file:")) {
+    try {
+      return fileURLToPath(uri);
+    } catch {}
+  }
+  return last[id] ?? "";
+}
+
+// While an agy terminal has a conversation open it locks presence/<id>.lock. On Windows reading
+// the locked file fails with EBUSY; a lock file left by a closed conversation reads as empty.
+function held(id: string): boolean {
+  let fd: number;
+  try {
+    fd = openSync(join(stores.cli, "presence", `${id}.lock`), "r");
+  } catch {
+    return false;
+  }
+  try {
+    readSync(fd, Buffer.alloc(1), 0, 1, 0);
+    return false;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EBUSY" || (e as NodeJS.ErrnoException).code === "EAGAIN";
+  } finally {
+    closeSync(fd);
+  }
+}
+
+type Hub = { address: string; csrf: string };
+
+// The running app writes daemon/hub_<port>.json with its language server's pid, port and token.
+// Files of earlier runs stay behind.
+function hub(): Hub | undefined {
+  const dir = join(stores.app, "daemon");
+  if (!existsSync(dir)) return undefined;
+  let best: { hub: Hub; mtime: number } | undefined;
+  for (const f of readdirSync(dir)) {
+    if (!/^hub_\d+\.json$/.test(f)) continue;
+    try {
+      const j = JSON.parse(readFileSync(join(dir, f), "utf8"));
+      const mtime = statSync(join(dir, f)).mtimeMs;
+      if (!alive(j.pid) || (best && best.mtime > mtime)) continue;
+      best = { hub: { address: `localhost:${j.httpPort}`, csrf: j.csrfToken }, mtime };
+    } catch {}
+  }
+  return best?.hub;
+}
+
+async function call(h: Hub, method: string, body: object): Promise<{ status: number; json: any }> {
+  const r = await fetch(`http://${h.address}/${method}`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json", "Connect-Protocol-Version": "1", "x-antigravity-csrf-token": h.csrf, "x-codeium-csrf-token": h.csrf },
+    body: JSON.stringify(body),
+    signal: AbortSignal.timeout(15_000),
+  });
+  const text = await r.text();
+  let json: any;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    json = { message: text.slice(0, 200) };
+  }
+  return { status: r.status, json };
+}
+
+const getConversation = (h: Hub, id: string) => call(h, "product.v1.ConversationService/GetConversation", { conversationId: id });
+
+function conversations(store: Store): { id: string; mtime: number }[] {
+  const dir = join(stores[store], "conversations");
+  if (!existsSync(dir)) return [];
+  const byId = new Map<string, number>();
+  for (const f of readdirSync(dir)) {
+    const m = /^([0-9a-f-]{36})\.db(-wal)?$/.exec(f);
+    if (!m) continue;
+    const t = statSync(join(dir, f)).mtimeMs;
+    byId.set(m[1], Math.max(byId.get(m[1]) ?? 0, t));
+  }
+  return [...byId].map(([id, mtime]) => ({ id, mtime }));
+}
+
+function toSession(store: Store, id: string, mtime: number, meta: Record<string, Meta>, last: Record<string, string>): Session | undefined {
+  const a = annotations(store, id);
+  if (a.archived) return undefined;
+  return {
+    id,
+    host: "agy",
+    name: a.title || meta[id]?.Title || null,
+    folder: folderOf(id, meta[id], last),
+    state: store === "cli" && held(id) ? "alive" : "idle",
+    lastActive: new Date(mtime).toISOString(),
+    native: { store, ...meta[id] },
+  };
+}
+
+// Conversations of both stores, by last activity, archived ones left out. The app's runState, when
+// it runs, says which of its conversations are busy.
+export async function listAgy(limit: number, inFolder: (f: string) => boolean): Promise<Session[]> {
+  const meta = metadata();
+  const last = lastFolders();
+  const all = (["cli", "app"] as const).flatMap((store) => conversations(store).map((c) => ({ store, ...c }))).sort((a, b) => b.mtime - a.mtime);
+  const out: Session[] = [];
+  for (const c of all) {
+    if (out.length >= limit) break;
+    const s = toSession(c.store, c.id, c.mtime, meta, last);
+    if (s && inFolder(s.folder)) out.push(s);
+  }
+  const h = out.some((s) => s.native.store === "app") ? hub() : undefined;
+  if (h)
+    await Promise.all(
+      out
+        .filter((s) => s.native.store === "app")
+        .map(async (s) => {
+          const r = await getConversation(h, s.id).catch(() => undefined);
+          if (r?.json?.state?.runState === "RUN_STATE_RUNNING") s.state = "busy";
+        }),
+    );
+  return out;
+}
+
+export function findAgy(prefix: string): Session[] {
+  const meta = metadata();
+  const last = lastFolders();
+  const out: Session[] = [];
+  for (const store of ["cli", "app"] as const)
+    for (const c of conversations(store)) {
+      if (!c.id.startsWith(prefix)) continue;
+      const s = toSession(store, c.id, c.mtime, meta, last);
+      if (s) out.push(s);
+    }
+  return out;
+}
+
+export function agyTitle(id: string): string | null {
+  return annotations("cli", id).title ?? annotations("app", id).title;
+}
+
+// The cross-agent plugin for agy reads the inbox from its hooks (bin/agy-hook.mjs); without it a
+// message left there is never read.
+function pluginInstalled(): boolean {
+  const dir = join(gemini, "config", "plugins");
+  if (!existsSync(dir)) return false;
+  for (const p of readdirSync(dir)) {
+    try {
+      if (readFileSync(join(dir, p, "hooks.json"), "utf8").includes("agy-hook.mjs")) return true;
+    } catch {}
+  }
+  return false;
+}
+
+// A message waits in inbox/<conversation>/ until a hook of that conversation takes it. It is
+// written under another name first, so a hook never reads half of it.
+function leaveInInbox(id: string, msgId: string, body: string): void {
+  const dir = join(inboxRoot, id);
+  mkdirSync(dir, { recursive: true });
+  const tmp = join(dir, `${msgId}.tmp`);
+  writeFileSync(tmp, body);
+  renameSync(tmp, join(dir, `${msgId}.txt`));
+}
+
+// The app's language server holds every app conversation while the app runs, whether a window
+// shows it or not, and takes a message into it directly: an idle conversation starts a turn on it,
+// a busy one reads it at its next step.
+async function sendApp(o: Outgoing): Promise<SendResult> {
+  const h = hub();
+  if (!h) {
+    if (!pluginInstalled())
+      throw new Error("The Antigravity app is not running, so the conversation cannot be reached. Start the app, then send again.");
+    leaveInInbox(o.to.id, o.msgId, o.body);
+    return { delivered: "queued", note: "the Antigravity app is not running: the conversation reads the message when it next starts a turn" };
+  }
+  const got = await getConversation(h, o.to.id);
+  if (got.status !== 200) throw new Error(`The Antigravity app does not know conversation ${o.to.id}: ${got.json.message ?? got.status}`);
+  // The app drops, without an error, a message into a conversation that has never run a turn.
+  if (!existsSync(join(stores.app, "brain", o.to.id, ".system_generated", "logs", "transcript_full.jsonl")))
+    throw new Error(`Conversation ${o.to.id} has not started yet, and the Antigravity app takes messages only into a conversation that has run a turn.`);
+  const r = await call(h, "exa.language_server_pb.LanguageServerService/SendAgentMessage", { recipient: o.to.id, content: o.body });
+  if (r.status !== 200) throw new Error(`The Antigravity app refused the message: ${r.json.message ?? r.status}`);
+  return delivered(got.json);
+}
+
+function delivered(conversation: any): SendResult {
+  return conversation.state?.runState === "RUN_STATE_RUNNING"
+    ? { delivered: "now", note: "the conversation is busy: it reads the message at its next step" }
+    : { delivered: "now", note: "the conversation was idle: it starts a turn on the message" };
+}
+
+// An agy terminal tells only the shells it starts where its language server listens. When
+// cross-agent runs in one of them, it keeps that address and token under the conversation's id,
+// so a message to the conversation can later reach it the way a message to the app does.
+export function noteAgyShell(): void {
+  const id = process.env.ANTIGRAVITY_CONVERSATION_ID;
+  const address = process.env.ANTIGRAVITY_LS_ADDRESS;
+  const csrf = process.env.ANTIGRAVITY_CSRF_TOKEN;
+  if (!id || !address || !csrf || !/^[0-9a-f-]{36}$/.test(id)) return;
+  const file = join(shellsDir, `${id}.json`);
+  const record = JSON.stringify({ address, csrf });
+  try {
+    if (readFileSync(file, "utf8") === record) return;
+  } catch {}
+  try {
+    mkdirSync(shellsDir, { recursive: true });
+    writeFileSync(file, record, { mode: 0o600 });
+  } catch {}
+}
+
+// The terminal's language server, if the conversation once ran cross-agent and that terminal still
+// has it. A record whose terminal has gone is removed.
+async function terminalServer(id: string): Promise<{ hub: Hub; conversation: any } | undefined> {
+  const file = join(shellsDir, `${id}.json`);
+  let h: Hub;
+  try {
+    h = JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    return undefined;
+  }
+  const got = await getConversation(h, id).catch(() => undefined);
+  if (got?.status === 200) return { hub: h, conversation: got.json };
+  rmSync(file, { force: true });
+  return undefined;
+}
+
+// A conversation open in an agy terminal can only be reached from inside that process: through
+// its language server when the conversation has told cross-agent where that is, or else through
+// the conversation's own hooks, at its next step if it is busy or when it next starts a turn.
+async function sendHeldCli(o: Outgoing): Promise<SendResult> {
+  const t = await terminalServer(o.to.id);
+  if (t) {
+    const r = await call(t.hub, "exa.language_server_pb.LanguageServerService/SendAgentMessage", { recipient: o.to.id, content: o.body }).catch(() => undefined);
+    if (r?.status === 200) return delivered(t.conversation);
+  }
+  if (!pluginInstalled())
+    throw new Error(`Conversation ${o.to.id} is open in an agy terminal, which takes messages only through the cross-agent plugin for Antigravity. Install it, then send again.`);
+  leaveInInbox(o.to.id, o.msgId, o.body);
+  return { delivered: "queued", note: "the conversation is open in an agy terminal: it reads the message at its next step, or when it next starts a turn" };
+}
+
+function agyExe(): string | undefined {
+  for (const dir of (process.env.PATH ?? "").split(delimiter)) {
+    const exe = join(dir, process.platform === "win32" ? "agy.exe" : "agy");
+    if (dir && existsSync(exe)) return exe;
+  }
+  return undefined;
+}
+
+export type AgyJob = { conversationId: string; text: string; cwd: string; msgId: string; statusFile: string };
+
+// Runs detached from the sender. A second agy process that opens a conversation another one holds
+// makes its own copy of it, so the headless run goes ahead only while nobody holds it, and
+// cross-agent's own runs into one conversation go one at a time.
+export async function deliverAgyHeadless(job: AgyJob, status: (s: object) => void, log: (s: string) => void): Promise<"ran" | "queued"> {
+  const release = await takeTurn(job.conversationId, () =>
+    status({ state: "waiting", detail: "an earlier message to this conversation is still running; this one runs right after it" }),
+  );
+  try {
+    if (held(job.conversationId)) {
+      leaveInInbox(job.conversationId, job.msgId, job.text);
+      status({ state: "queued", detail: "the conversation was opened in an agy terminal meanwhile: it reads the message at its next step, or when it next starts a turn" });
+      return "queued";
+    }
+    const cwd = job.cwd && existsSync(job.cwd) ? job.cwd : homedir();
+    const exe = agyExe();
+    if (!exe) throw new Error("the agy CLI is not installed");
+    const child = spawn(exe, ["-p", job.text, "--conversation", job.conversationId, "--output-format", "json"], { cwd, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    let out = "";
+    let err = "";
+    child.stdout.on("data", (d) => (out += d));
+    child.stderr.on("data", (d) => (err += d));
+    const exited = new Promise<number>((r) => {
+      child.on("error", (e) => {
+        err += e.message;
+        r(1);
+      });
+      child.on("exit", (c) => r(c ?? 1));
+    });
+    // agy has no event for the turn's start in this mode; a run still going after a few seconds has
+    // got past the arguments and the login.
+    const early = await Promise.race([exited, new Promise<null>((r) => setTimeout(() => r(null), 5000))]);
+    if (early === null) status({ state: "started", detail: "nobody had the conversation open; agy runs the message headless now" });
+    const code = early ?? (await exited);
+    log(`agy -p exited ${code}: ${out.slice(0, 500)}`);
+    if (code !== 0) throw new Error((err || out).trim().split("\n").pop() || `agy exited ${code}`);
+    if (early !== null) status({ state: "started", detail: "nobody had the conversation open; agy ran the message headless" });
+    return "ran";
+  } finally {
+    release();
+  }
+}
+
+export async function sendAgy(o: Outgoing): Promise<SendResult | "headless"> {
+  if (o.to.native.store === "app") return sendApp(o);
+  if (held(o.to.id)) return sendHeldCli(o);
+  rmSync(join(shellsDir, `${o.to.id}.json`), { force: true });
+  if (!agyExe()) throw new Error(`Conversation ${o.to.id} is not open in any agy terminal and the agy CLI is not installed, so the message was not delivered.`);
+  return "headless";
+}

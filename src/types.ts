@@ -1,4 +1,4 @@
-export type Host = "claude-code" | "codex" | "dsh";
+export type Host = "claude-code" | "codex" | "dsh" | "agy";
 
 export type Session = {
   id: string;

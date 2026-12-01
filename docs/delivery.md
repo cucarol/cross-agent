@@ -34,3 +34,27 @@ The host adds the message to the session as a user message that starts with "Mes
 In DSH's default permission mode, a DSH agent's shell runs in a sandbox that blocks the connections that cross-agent uses. A host started with `DSH_PERMISSION_MODE=danger-full-access` runs shells without it. The plugin therefore gives each session the tools `cross_agent_list` and `cross_agent_send`, which run cross-agent from the host, outside the sandbox.
 
 If no DSH host runs, `send` says so. Start DeepSeek Harness and send again.
+
+## Antigravity takes the message where the conversation runs
+
+Antigravity keeps the conversations of the agy terminal apart from the conversations of the Antigravity app, and cross-agent takes a different route into each kind.
+
+### The app's language server takes the message
+
+While the Antigravity app runs, its language server holds every app conversation, whether a window shows the conversation or not. The app writes the server's port and token to a file in `~/.gemini/antigravity/daemon`. cross-agent reads that file and gives the message to the server. The message appears in the conversation as a system message that contains "Message from". An idle conversation starts a turn on it. A busy conversation reads it at its next step.
+
+The app ignores a message to a conversation that has never run a turn. cross-agent therefore refuses to send to such a conversation and says why.
+
+If the app doesn't run, cross-agent leaves the message in the conversation's inbox, which the next section describes. The conversation reads the message when it next starts a turn. Without the plugin there is no inbox, and `send` says that the app isn't running.
+
+### An agy terminal conversation runs the message or reads it from its inbox
+
+If no agy terminal has the conversation open, cross-agent runs the message as the conversation's next turn with `agy -p --conversation`. cross-agent's own headless runs into one conversation go one at a time.
+
+A second agy process that opens a conversation that a terminal holds makes its own copy of the conversation. The two copies then grow apart. So cross-agent never runs a conversation that a terminal holds. While a terminal has a conversation open, the terminal locks `~/.gemini/antigravity-cli/presence/<id>.lock`, and cross-agent checks that lock.
+
+A terminal gives its language server's address and token only to the shells that it starts. When cross-agent runs in one of those shells, it keeps the address and token for that conversation. A conversation that has run cross-agent once, for example to send a message, then gets each later message through its terminal's language server, the way an app conversation does. An idle conversation starts a turn on it. Once the terminal exits, cross-agent drops the address and takes one of the other routes.
+
+A conversation that has not run cross-agent gets the message through the plugin's hooks. cross-agent leaves the message in `~/.cross-agent/agy/inbox/<id>`. Before each model call, the `PreInvocation` hook gives every waiting message to the model as a user message. When a turn is about to end, the `Stop` hook keeps the turn going if a message waits. A busy conversation reads the message at its next step. An idle conversation reads it when you next write to it. Each message arrives once, even when several copies of the plugin run: a hook first creates a claim file beside the message, which only one hook can do.
+
+Without the plugin, `send` says that the terminal takes messages only through the plugin.

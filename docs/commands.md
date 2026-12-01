@@ -12,10 +12,13 @@ This page lists the commands and options of `cross-agent`. If cross-agent is on 
 2. The 15 most recently active Claude Code sessions whose process has stopped.
 3. The 15 most recently active Codex threads.
 4. The 15 most recently active DSH sessions.
+5. The 15 most recently active Antigravity conversations, from the agy terminal and the Antigravity app together.
 
 Claude Code sessions come from every Claude account on the computer: `~/.claude`, the folder in `CLAUDE_CONFIG_DIR`, and each `~/.claude-<name>` folder. A stopped session's `native.configDir` names its account's folder.
 
-`list` leaves out subagent sessions, forked DSH sessions, and archived Codex threads.
+An Antigravity conversation's `native.store` is `cli` for a conversation of the agy terminal and `app` for a conversation of the Antigravity app.
+
+`list` leaves out subagent sessions, forked DSH sessions, archived Codex threads, and archived Antigravity conversations.
 
 | Option | Effect |
 |---|---|
@@ -28,7 +31,7 @@ Each object in the `--json` output has these fields:
 | Field | Value |
 |---|---|
 | `id` | The session id. `send` takes it. |
-| `host` | `claude-code`, `codex`, or `dsh`. |
+| `host` | `claude-code`, `codex`, `dsh`, or `agy`. |
 | `name` | The host's title for the session, or `null` when it has none. The plain listing prints `(untitled)` for it. |
 | `folder` | The session's working folder. |
 | `state` | `busy`, `idle`, `alive`, or `gone`. The next table describes each value. |
@@ -39,9 +42,9 @@ The `state` field has these values:
 
 | State | Meaning |
 |---|---|
-| `busy` | The session is in a turn. |
-| `idle` | The session is between turns. A stopped Claude Code session is `idle`. So is a Codex thread or a DSH session that no program has open. |
-| `alive` | The session's process runs, but its state is unknown. |
+| `busy` | The session is in a turn. An Antigravity app conversation shows `busy` only while the app runs. |
+| `idle` | The session is between turns. A stopped Claude Code session is `idle`. So is a Codex thread, a DSH session, or an agy terminal conversation that no program has open. |
+| `alive` | The session's process runs, but its state is unknown. An agy terminal conversation that a terminal has open is `alive`. |
 | `gone` | The Codex thread's files are missing. |
 
 ## send

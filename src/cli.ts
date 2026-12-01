@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync } from "node:fs";
 import { join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
+import { type AgyJob, deliverAgyHeadless, findAgy, listAgy, noteAgyShell, sendAgy } from "./agy.ts";
 import { type ClaudeJob, claudeExe, claudeLoggedIn, deliverClaudeHeadless, findClaude, listClaude, readRecord, sendClaude } from "./claude.ts";
 import { type CodexJob, deliverCodex, findThreads, listCodex } from "./codex.ts";
 import { dshTurnEnded, findDsh, listDsh, sendDsh } from "./dsh.ts";
@@ -13,7 +14,8 @@ import type { Outgoing, Sender, Session } from "./types.ts";
 const usage = `cross-agent: send a message into another Agent session on this machine.
 
   cross-agent list [--folder <path>] [--all] [--json]
-      Running Claude Code sessions, then recent stopped ones, Codex threads and DeepSeek Harness sessions:
+      Running Claude Code sessions, then recent stopped ones, Codex threads, DeepSeek Harness sessions
+      and Antigravity conversations:
       id, host, state, last active, name, folder.
       --folder keeps the sessions working in that folder or below it.
 
@@ -27,7 +29,7 @@ const usage = `cross-agent: send a message into another Agent session on this ma
   cross-agent self [--json]
       The session this command runs in: id, host, name. Exits 1 outside any session.`;
 
-const hostLabel = { "claude-code": "Claude Code", codex: "Codex", dsh: "DeepSeek Harness" } as const;
+const hostLabel = { "claude-code": "Claude Code", codex: "Codex", dsh: "DeepSeek Harness", agy: "Antigravity" } as const;
 const binPath = fileURLToPath(new URL("../bin/cross-agent.mjs", import.meta.url));
 
 function parse(args: string[]) {
@@ -43,7 +45,7 @@ function parse(args: string[]) {
 }
 
 function resolveTarget(id: string): Session {
-  const all = [...findClaude(id), ...findThreads(id).map((t) => t.session), ...findDsh(id)];
+  const all = [...findClaude(id), ...findThreads(id).map((t) => t.session), ...findDsh(id), ...findAgy(id)];
   if (all.length === 1) return all[0];
   if (all.length === 0) throw new Error(`No session ${id}. Run: cross-agent list --all`);
   throw new Error(`${id} matches ${all.length} sessions; give more of the id.`);
@@ -113,7 +115,7 @@ async function send(args: string[]): Promise<number> {
   const msgId = randomUUID();
   const attach = flags["--file"] ?? [];
   // Only attachments and headless runs need the store; a sandboxed sender may not be able to write it.
-  const dir = attach.length || to.host === "codex" || headless ? messageDir(msgId) : "";
+  const dir = attach.length || to.host === "codex" || to.host === "agy" || headless ? messageDir(msgId) : "";
   const files = copyAttachments(dir, attach);
   // A DSH session's shell cannot reach the inboxes, so it answers with the plugin's tool.
   const reply = flags["--no-reply"]
@@ -164,6 +166,29 @@ async function send(args: string[]): Promise<number> {
       detach(["_dsh-watch", dir], log);
     }
     console.log(`Sent to ${to.name ?? "(untitled)"} (DeepSeek Harness ${to.id}): ${r.note}.`);
+    return 0;
+  }
+
+  if (to.host === "agy") {
+    const r = await sendAgy(o).catch((e) => {
+      removeMessage(dir);
+      throw e;
+    });
+    if (r !== "headless") {
+      if (!files.length) removeMessage(dir);
+      console.log(`Sent to ${to.name ?? "(untitled)"} (Antigravity ${to.id}): ${r.note}.`);
+      return 0;
+    }
+    const job: AgyJob = { conversationId: to.id, text: o.body, cwd: to.folder, msgId, statusFile };
+    writeJson(join(dir, "job.json"), job);
+    writeJson(statusFile, { state: "launching" });
+    detach(["_agy-run", dir], log);
+    const s = await waitForStatus(statusFile, 90_000);
+    if (s.state === "failed" || s.state === "unknown") {
+      console.error(`Not delivered to Antigravity ${to.name ?? "(untitled)"} (${to.id}): ${s.error ?? "no answer from agy"}. Log: ${log}`);
+      return 1;
+    }
+    console.log(`Sent to ${to.name ?? "(untitled)"} (Antigravity ${to.id}): ${s.detail}.`);
     return 0;
   }
 
@@ -223,6 +248,23 @@ async function codexRun(dir: string): Promise<number> {
   }
 }
 
+async function agyRun(dir: string): Promise<number> {
+  const log = logger();
+  const job = JSON.parse(readFileSync(join(dir, "job.json"), "utf8")) as AgyJob;
+  const status = (s: object) => {
+    writeJson(job.statusFile, s);
+    log(JSON.stringify(s));
+  };
+  try {
+    // A message left in the inbox may name attachments in this folder; the sweep takes them later.
+    if ((await deliverAgyHeadless(job, status, log)) === "ran") removeMessage(dir);
+    return 0;
+  } catch (e) {
+    status({ state: "failed", error: (e as Error).message });
+    return 1;
+  }
+}
+
 // The receiver reads attachments during the turn the message starts; once it is idle again they can go.
 async function claudeWatch(dir: string): Promise<number> {
   const { sessionId, sentAt } = JSON.parse(readFileSync(join(dir, "watch.json"), "utf8"));
@@ -248,7 +290,7 @@ async function dshWatch(dir: string): Promise<number> {
   return 0;
 }
 
-function list(args: string[]): number {
+async function list(args: string[]): Promise<number> {
   const { flags } = parse(args);
   const root = flags["--folder"]?.[0];
   // Windows paths compare without case; macOS and Linux paths compare as written.
@@ -261,7 +303,7 @@ function list(args: string[]): number {
     return a === b || a.startsWith(b + sep);
   };
   const limit = flags["--all"] ? 500 : 15;
-  const sessions = [...listClaude(limit, inFolder), ...listCodex(limit, inFolder), ...listDsh(limit, inFolder)];
+  const sessions = [...listClaude(limit, inFolder), ...listCodex(limit, inFolder), ...listDsh(limit, inFolder), ...(await listAgy(limit, inFolder))];
   if (flags["--json"]) {
     console.log(JSON.stringify(sessions, null, 2));
     return 0;
@@ -286,8 +328,10 @@ export async function main(argv: string[]): Promise<number> {
     if (cmd === "_claude-run") return await claudeRun(args[0]);
     if (cmd === "_claude-watch") return await claudeWatch(args[0]);
     if (cmd === "_dsh-watch") return await dshWatch(args[0]);
+    if (cmd === "_agy-run") return await agyRun(args[0]);
     sweep();
-    if (cmd === "list") return list(args);
+    noteAgyShell();
+    if (cmd === "list") return await list(args);
     if (cmd === "self") return self(args);
     if (cmd === "send") return await send(args);
     console.log(usage);
