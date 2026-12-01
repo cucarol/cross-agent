@@ -15,7 +15,7 @@
 // function, or nothing when it could not open.
 import { execFile } from 'node:child_process';
 import { randomBytes, randomUUID } from 'node:crypto';
-import { mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, renameSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:net';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
@@ -226,7 +226,9 @@ export function apply(ctx) {
     server.listen(pipe, () => {
       if (closed) return;
       try {
-        writeFileSync(record, JSON.stringify({ pid: process.pid, pipe, token, startedAt: Date.now() }), { mode: 0o600 });
+        // A copy taking over rewrites the record while senders may read it, so it lands whole.
+        writeFileSync(`${record}.tmp`, JSON.stringify({ pid: process.pid, pipe, token, startedAt: Date.now() }), { mode: 0o600 });
+        renameSync(`${record}.tmp`, record);
       } catch (err) {
         warn(`cross-agent: could not write ${record}: ${err?.message ?? err}`);
       }
