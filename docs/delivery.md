@@ -25,6 +25,10 @@ A queued message can still go unanswered in two cases, and cross-agent runs the 
 
 For the first reason, cross-agent's own headless runs into one thread go one at a time, in the order you sent them.
 
+## A resumed turn has what config files give it
+
+A turn that cross-agent starts with `claude -p --resume` or `codex exec resume` loads the session's settings from files: the project's `.mcp.json` and Claude settings, or Codex's `config.toml`. The flags that started the session are not recorded, so the resumed turn runs without them. That covers MCP servers given with `--mcp-config` or `-c mcp_servers…`, and tools allowed with `--allowedTools`. A session that must keep a server or a permission when a message wakes it gets them from those files.
+
 ## DeepSeek Harness hands the message to the host
 
 DSH runs each session inside a host process, either DeepSeek Harness Desktop or `dsh web`. Only the host that has a session open can write to it. So the DSH plugin gives every running host an inbox, and cross-agent hands the message to the host.
