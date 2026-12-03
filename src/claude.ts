@@ -7,6 +7,7 @@ import { delimiter, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { takeTurn } from "./turns.ts";
 import type { Outgoing, SendResult, Session } from "./types.ts";
+import type { Step } from "./store.ts";
 
 const defaultHome = join(homedir(), ".claude");
 const samePath = (p: string) => (process.platform === "win32" ? resolve(p).toLowerCase() : resolve(p));
@@ -330,20 +331,21 @@ function headlessEnv(configDir: string): NodeJS.ProcessEnv {
 }
 
 // `claude auth status` prints JSON and exits 1 when not logged in.
-export function claudeLoggedIn(exe: string, configDir: string): boolean {
-  const r = spawnSync(exe, ["auth", "status"], { encoding: "utf8", windowsHide: true, timeout: 30_000, env: headlessEnv(configDir) });
+export function claudeLogin(exe: string, configDir: string, timeoutMs: number): "in" | "out" | "no answer" {
+  const r = spawnSync(exe, ["auth", "status"], { encoding: "utf8", windowsHide: true, timeout: timeoutMs, env: headlessEnv(configDir) });
+  if (r.error && (r.error as NodeJS.ErrnoException).code === "ETIMEDOUT") return "no answer";
   try {
-    return JSON.parse(r.stdout).loggedIn === true;
+    return JSON.parse(r.stdout).loggedIn === true ? "in" : "out";
   } catch {
-    return false;
+    return "out";
   }
 }
 
-export type ClaudeJob = { sessionId: string; text: string; cwd: string; configDir: string; permissionMode?: string; statusFile: string };
+export type ClaudeJob = { sessionId: string; text: string; cwd: string; configDir: string; permissionMode?: string };
 
 // Runs detached from the sender: the message becomes the session's next turn, in its own folder
 // and with its last permission mode, as `codex exec resume` does for a Codex thread.
-export async function deliverClaudeHeadless(job: ClaudeJob, status: (s: object) => void, log: (s: string) => void): Promise<void> {
+export async function deliverClaudeHeadless(job: ClaudeJob, status: (s: Step) => void, log: (s: string) => void): Promise<void> {
   const exe = claudeExe();
   if (!exe) throw new Error("the Claude CLI is not installed");
   const mode =

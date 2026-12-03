@@ -1,15 +1,15 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, readFileSync } from "node:fs";
-import { join, resolve, sep } from "node:path";
+import { appendFileSync, readFileSync } from "node:fs";
+import { basename, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type AgyJob, deliverAgyHeadless, findAgy, listAgy, noteAgyShell, sendAgy } from "./agy.ts";
-import { type ClaudeJob, claudeExe, claudeLoggedIn, deliverClaudeHeadless, findClaude, listClaude, readRecord, sendClaude } from "./claude.ts";
+import { type ClaudeJob, claudeExe, claudeLogin, deliverClaudeHeadless, findClaude, listClaude, readRecord, sendClaude } from "./claude.ts";
 import { type CodexJob, deliverCodex, findThreads, listCodex } from "./codex.ts";
 import { dshTurnEnded, findDsh, listDsh, sendDsh } from "./dsh.ts";
 import { detectSender } from "./sender.ts";
-import { copyAttachments, messageDir, removeMessage, sweep, writeJson } from "./store.ts";
-import type { Outgoing, Sender, Session } from "./types.ts";
+import { copyAttachments, messageDir, readOutcome, recordOutcome, removeMessage, type Step, sweep, writeJson } from "./store.ts";
+import type { Outgoing, SendResult, Sender, Session } from "./types.ts";
 
 const usage = `cross-agent: send a message into another Agent session on this machine.
 
@@ -19,12 +19,18 @@ const usage = `cross-agent: send a message into another Agent session on this ma
       id, host, state, last active, name, folder.
       --folder keeps the sessions working in that folder or below it.
 
-  cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply] <text>
+  cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply] [--json] <text>
       Delivers <text> into that one session's conversation; an idle session starts a turn on it.
       Use - as <text> to read it from stdin. A unique id prefix is enough.
       The sender is the session that runs the command; --from-name renames it, --as <name> sends as
       a program of that name instead, with no session.
       The message ends with a line saying how to answer through cross-agent; --reply replaces it, --no-reply leaves it out.
+      Ends within 90 seconds. Exits 0 when delivered, 1 when not delivered, 3 when a runner still
+      starts the session to run it. --json prints {messageId, state, detail}.
+
+  cross-agent status <message id> [--json]
+      What became of a message sent in the last 7 days: pending, waiting, started, queued,
+      delivered, done or failed.
 
   cross-agent self [--json]
       The session this command runs in: id, host, name. Exits 1 outside any session.`;
@@ -67,18 +73,17 @@ function composeBody(text: string, from: Sender, header: boolean, files: string[
   return parts.join("\n");
 }
 
-async function waitForStatus(file: string, timeoutMs: number): Promise<any> {
-  const start = Date.now();
-  while (Date.now() - start < timeoutMs) {
-    if (existsSync(file)) {
-      try {
-        const s = JSON.parse(readFileSync(file, "utf8"));
-        if (s.state !== "launching") return s;
-      } catch {}
-    }
+// The whole of send, its checks included, ends within this; a runner still at work then keeps going.
+const sendTimeoutMs = 90_000;
+const exitCode = { delivered: 0, started: 0, queued: 0, done: 0, pending: 3, waiting: 3, failed: 1 } as const;
+
+async function waitForRunner(msgId: string, deadline: number): Promise<Step> {
+  for (;;) {
+    const o = readOutcome(msgId);
+    if (o && o.state !== "pending") return o;
+    if (Date.now() >= deadline) return o ?? { state: "pending" };
     await new Promise((r) => setTimeout(r, 300));
   }
-  return { state: "unknown" };
 }
 
 function detach(args: string[], log: string): void {
@@ -91,6 +96,13 @@ function detach(args: string[], log: string): void {
   child.unref();
 }
 
+// A sandboxed sender may be unable to write the store; the message goes all the same.
+function note(msgId: string, step: Parameters<typeof recordOutcome>[1]): void {
+  try {
+    recordOutcome(msgId, step);
+  } catch {}
+}
+
 async function send(args: string[]): Promise<number> {
   const { flags, rest } = parse(args);
   const [id, ...words] = rest;
@@ -98,10 +110,40 @@ async function send(args: string[]): Promise<number> {
     console.error(usage);
     return 2;
   }
+  const json = !!flags["--json"];
+  const msgId = randomUUID();
+  const deadline = Date.now() + sendTimeoutMs;
+  let to: Session | undefined;
+  let step: Step;
+  let refused = false;
+  try {
+    step = await deliver(flags, id, words, msgId, deadline, (t) => (to = t));
+  } catch (e) {
+    refused = true;
+    step = { state: "failed", error: (e as Error).message };
+    note(msgId, { ...step, to: to?.id ?? id, host: to?.host });
+  }
+  const detail = step.error ?? step.detail ?? "";
+  if (json) {
+    console.log(JSON.stringify({ messageId: msgId, state: step.state, detail }));
+    return exitCode[step.state];
+  }
+  const who = to && `${to.name ?? "(untitled)"} (${hostLabel[to.host]} ${to.id})`;
+  if (refused) console.error(detail);
+  else if (step.state === "failed") console.error(`Not delivered to ${who}: ${detail}. Message ${msgId}.`);
+  else if (exitCode[step.state] === 3)
+    console.log(`Accepted for ${who}: ${detail}. Message ${msgId}; its outcome: cross-agent status ${msgId}`);
+  else console.log(`Sent to ${who}: ${detail}. Message ${msgId}.`);
+  return exitCode[step.state];
+}
+// Delivers the message, or hands it to a detached runner and waits for the runner's first step.
+// Throws when the message is refused before anything was sent.
+async function deliver(flags: Record<string, string[]>, id: string, words: string[], msgId: string, deadline: number, target: (to: Session) => void): Promise<Step> {
   if (flags["--as"] && flags["--from-name"]) throw new Error("--as and --from-name both name the sender; give one.");
   let text = words.join(" ");
   if (text === "-") text = readFileSync(0, "utf8");
   const to = resolveTarget(id);
+  target(to);
   const from: Sender = flags["--as"] ? { name: flags["--as"][0] || "cross-agent" } : detectSender(flags["--from-name"]?.[0]);
   if (from.id === to.id) throw new Error("That is this session; pick another one.");
   // A stopped session is listed from its transcript; one whose process runs is reached through its inbox.
@@ -109,10 +151,17 @@ async function send(args: string[]): Promise<number> {
   const configDir = headless ? (to.native as { configDir: string }).configDir : "";
   if (headless) {
     const exe = claudeExe();
-    const why = !exe ? "the Claude CLI is not installed" : !claudeLoggedIn(exe, configDir) ? "the Claude CLI is not logged in" : "";
+    const timeout = Math.min(30_000, Math.max(1000, deadline - Date.now()));
+    const login = exe ? claudeLogin(exe, configDir, timeout) : "";
+    const why = !exe
+      ? "the Claude CLI is not installed"
+      : login === "out"
+        ? "the Claude CLI is not logged in"
+        : login === "no answer"
+          ? `\`claude auth status\` did not answer within ${Math.round(timeout / 1000)} seconds`
+          : "";
     if (why) throw new Error(`Claude Code session ${to.id} is not running and ${why}, so the message was not delivered.`);
   }
-  const msgId = randomUUID();
   const attach = flags["--file"] ?? [];
   // Only attachments and headless runs need the store; a sandboxed sender may not be able to write it.
   const dir = attach.length || to.host === "codex" || to.host === "agy" || headless ? messageDir(msgId) : "";
@@ -124,49 +173,34 @@ async function send(args: string[]): Promise<number> {
       (!from.id ? null : to.host === "dsh" ? `To reply: call cross_agent_send with to "${from.id}".` : `To reply: node "${binPath.replaceAll("\\", "/")}" send ${from.id} "<text>"`);
   const o: Outgoing = { to, from, body: composeBody(text, from, to.host !== "claude-code" || headless, files, reply), files, msgId };
   const log = join(dir, "log.txt");
-  const statusFile = join(dir, "status.json");
+  const sent = (r: SendResult): Step => {
+    const step: Step = { state: "delivered", detail: r.note };
+    note(msgId, { ...step, to: to.id, host: to.host });
+    return step;
+  };
+  const run = async (kind: string, job: object): Promise<Step> => {
+    writeJson(join(dir, "job.json"), job);
+    note(msgId, { state: "pending", detail: "the runner is starting the session; it runs the message once the session is up", to: to.id, host: to.host });
+    detach([kind, dir], log);
+    return waitForRunner(msgId, deadline);
+  };
 
   if (headless) {
     const n = to.native as { permissionMode?: string };
-    const job: ClaudeJob = { sessionId: to.id, text: o.body, cwd: to.folder, configDir, permissionMode: n.permissionMode, statusFile };
-    writeJson(join(dir, "job.json"), job);
-    writeJson(statusFile, { state: "launching" });
-    detach(["_claude-run", dir], log);
-    const s = await waitForStatus(statusFile, 90_000);
-    if (s.state === "failed" || s.state === "unknown") {
-      console.error(`Not delivered to Claude Code ${to.name ?? "(untitled)"} (${to.id}): ${s.error ?? "no answer from claude"}. Log: ${log}`);
-      return 1;
-    }
-    console.log(`Sent to ${to.name ?? "(untitled)"} (Claude Code ${to.id}): ${s.detail}.`);
-    return 0;
+    return run("_claude-run", { sessionId: to.id, text: o.body, cwd: to.folder, configDir, permissionMode: n.permissionMode } satisfies ClaudeJob);
   }
 
-  if (to.host === "claude-code") {
+  if (to.host === "claude-code" || to.host === "dsh") {
     const sentAt = Date.now();
-    const r = await sendClaude(o).catch((e) => {
+    const r = await (to.host === "dsh" ? sendDsh(o) : sendClaude(o)).catch((e) => {
       if (dir) removeMessage(dir);
       throw e;
     });
     if (files.length) {
       writeJson(join(dir, "watch.json"), { sessionId: to.id, sentAt });
-      detach(["_claude-watch", dir], log);
+      detach([to.host === "dsh" ? "_dsh-watch" : "_claude-watch", dir], log);
     }
-    console.log(`Sent to ${to.name ?? "(untitled)"} (Claude Code ${to.id}): ${r.note}.`);
-    return 0;
-  }
-
-  if (to.host === "dsh") {
-    const sentAt = Date.now();
-    const r = await sendDsh(o).catch((e) => {
-      if (dir) removeMessage(dir);
-      throw e;
-    });
-    if (files.length) {
-      writeJson(join(dir, "watch.json"), { sessionId: to.id, sentAt });
-      detach(["_dsh-watch", dir], log);
-    }
-    console.log(`Sent to ${to.name ?? "(untitled)"} (DeepSeek Harness ${to.id}): ${r.note}.`);
-    return 0;
+    return sent(r);
   }
 
   if (to.host === "agy") {
@@ -176,33 +210,12 @@ async function send(args: string[]): Promise<number> {
     });
     if (r !== "headless") {
       if (!files.length) removeMessage(dir);
-      console.log(`Sent to ${to.name ?? "(untitled)"} (Antigravity ${to.id}): ${r.note}.`);
-      return 0;
+      return sent(r);
     }
-    const job: AgyJob = { conversationId: to.id, text: o.body, cwd: to.folder, msgId, statusFile };
-    writeJson(join(dir, "job.json"), job);
-    writeJson(statusFile, { state: "launching" });
-    detach(["_agy-run", dir], log);
-    const s = await waitForStatus(statusFile, 90_000);
-    if (s.state === "failed" || s.state === "unknown") {
-      console.error(`Not delivered to Antigravity ${to.name ?? "(untitled)"} (${to.id}): ${s.error ?? "no answer from agy"}. Log: ${log}`);
-      return 1;
-    }
-    console.log(`Sent to ${to.name ?? "(untitled)"} (Antigravity ${to.id}): ${s.detail}.`);
-    return 0;
+    return run("_agy-run", { conversationId: to.id, text: o.body, cwd: to.folder, msgId } satisfies AgyJob);
   }
 
-  const job: CodexJob = { threadId: to.id, text: o.body, images: files.filter(isImage), statusFile };
-  writeJson(join(dir, "job.json"), job);
-  writeJson(statusFile, { state: "launching" });
-  detach(["_codex-run", dir], log);
-  const s = await waitForStatus(statusFile, 90_000);
-  if (s.state === "failed" || s.state === "unknown") {
-    console.error(`Not delivered to Codex ${to.name ?? "(untitled)"} (${to.id}): ${s.error ?? "no answer from codex"}. Log: ${log}`);
-    return 1;
-  }
-  console.log(`Sent to ${to.name ?? "(untitled)"} (Codex ${to.id}): ${s.detail}.`);
-  return 0;
+  return run("_codex-run", { threadId: to.id, text: o.body, images: files.filter(isImage) } satisfies CodexJob);
 }
 
 const isImage = (f: string) => /\.(png|jpe?g|gif|webp)$/i.test(f);
@@ -214,55 +227,62 @@ function logger(): (s: string) => void {
   };
 }
 
-async function claudeRun(dir: string): Promise<number> {
+// A runner keeps the message's outcome record: each step with its own pid while it works, then
+// how it ended. The message folder goes once the turn that read the message has ended.
+async function runJob<J>(dir: string, work: (job: J, status: (s: Step) => void, log: (s: string) => void) => Promise<"done" | "queued">): Promise<number> {
   const log = logger();
-  const job = JSON.parse(readFileSync(join(dir, "job.json"), "utf8")) as ClaudeJob;
-  const status = (s: object) => {
-    writeJson(job.statusFile, s);
+  const msgId = basename(dir);
+  const status = (s: Step) => {
+    recordOutcome(msgId, { ...s, pid: process.pid });
     log(JSON.stringify(s));
   };
+  status({ state: "pending", detail: "the runner is starting the session; it runs the message once the session is up" });
   try {
+    const job = JSON.parse(readFileSync(join(dir, "job.json"), "utf8")) as J;
+    if ((await work(job, status, log)) === "queued") {
+      // A message left in an inbox may name attachments in this folder; the sweep takes them later.
+      recordOutcome(msgId, { state: "queued", detail: readOutcome(msgId)?.detail });
+      return 0;
+    }
+    recordOutcome(msgId, { state: "done", detail: "the turn that read the message ended" });
+    removeMessage(dir);
+    return 0;
+  } catch (e) {
+    recordOutcome(msgId, { state: "failed", error: (e as Error).message });
+    log(`failed: ${(e as Error).message}`);
+    return 1;
+  }
+}
+
+const claudeRun = (dir: string) =>
+  runJob<ClaudeJob>(dir, async (job, status, log) => {
     await deliverClaudeHeadless(job, status, log);
-    removeMessage(dir);
-    return 0;
-  } catch (e) {
-    status({ state: "failed", error: (e as Error).message });
-    return 1;
-  }
-}
+    return "done";
+  });
 
-async function codexRun(dir: string): Promise<number> {
-  const log = logger();
-  const job = JSON.parse(readFileSync(join(dir, "job.json"), "utf8")) as CodexJob;
-  const status = (s: object) => {
-    writeJson(job.statusFile, s);
-    log(JSON.stringify(s));
-  };
-  try {
+const codexRun = (dir: string) =>
+  runJob<CodexJob>(dir, async (job, status, log) => {
     await deliverCodex(job, status, log);
-    removeMessage(dir);
-    return 0;
-  } catch (e) {
-    status({ state: "failed", error: (e as Error).message });
-    return 1;
-  }
-}
+    return "done";
+  });
 
-async function agyRun(dir: string): Promise<number> {
-  const log = logger();
-  const job = JSON.parse(readFileSync(join(dir, "job.json"), "utf8")) as AgyJob;
-  const status = (s: object) => {
-    writeJson(job.statusFile, s);
-    log(JSON.stringify(s));
-  };
-  try {
-    // A message left in the inbox may name attachments in this folder; the sweep takes them later.
-    if ((await deliverAgyHeadless(job, status, log)) === "ran") removeMessage(dir);
-    return 0;
-  } catch (e) {
-    status({ state: "failed", error: (e as Error).message });
+const agyRun = (dir: string) =>
+  runJob<AgyJob>(dir, async (job, status, log) => ((await deliverAgyHeadless(job, status, log)) === "ran" ? "done" : "queued"));
+
+function status(args: string[]): number {
+  const { flags, rest } = parse(args);
+  if (rest.length !== 1) {
+    console.error(usage);
+    return 2;
+  }
+  const o = readOutcome(rest[0]);
+  if (!o) {
+    console.error(`No message ${rest[0]} in the last 7 days. send prints the id of each message it takes.`);
     return 1;
   }
+  const { pid, ...out } = o;
+  console.log(flags["--json"] ? JSON.stringify(out) : `${o.state}: ${o.error ?? o.detail ?? ""}`);
+  return 0;
 }
 
 // The receiver reads attachments during the turn the message starts; once it is idle again they can go.
@@ -333,6 +353,7 @@ export async function main(argv: string[]): Promise<number> {
     noteAgyShell();
     if (cmd === "list") return await list(args);
     if (cmd === "self") return self(args);
+    if (cmd === "status") return status(args);
     if (cmd === "send") return await send(args);
     console.log(usage);
     return cmd ? 2 : 0;

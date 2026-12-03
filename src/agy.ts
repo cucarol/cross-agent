@@ -5,6 +5,7 @@ import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { takeTurn } from "./turns.ts";
 import type { Outgoing, SendResult, Session } from "./types.ts";
+import type { Step } from "./store.ts";
 
 // agy keeps the conversations of its terminal (the CLI) and of the Antigravity app in two stores.
 const gemini = join(homedir(), ".gemini");
@@ -303,12 +304,12 @@ function agyExe(): string | undefined {
   return undefined;
 }
 
-export type AgyJob = { conversationId: string; text: string; cwd: string; msgId: string; statusFile: string };
+export type AgyJob = { conversationId: string; text: string; cwd: string; msgId: string };
 
 // Runs detached from the sender. A second agy process that opens a conversation another one holds
 // makes its own copy of it, so the headless run goes ahead only while nobody holds it, and
 // cross-agent's own runs into one conversation go one at a time.
-export async function deliverAgyHeadless(job: AgyJob, status: (s: object) => void, log: (s: string) => void): Promise<"ran" | "queued"> {
+export async function deliverAgyHeadless(job: AgyJob, status: (s: Step) => void, log: (s: string) => void): Promise<"ran" | "queued"> {
   const release = await takeTurn(job.conversationId, () =>
     status({ state: "waiting", detail: "an earlier message to this conversation is still running; this one runs right after it" }),
   );

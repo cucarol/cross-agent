@@ -49,7 +49,7 @@ The `state` field has these values:
 
 ## send
 
-`cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply] <text>`
+`cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply] [--json] <text>`
 
 `send` delivers `<text>` into one session.
 
@@ -62,12 +62,42 @@ The `state` field has these values:
 | `--as <name>` | Sends as a program called `<name>`, with no session. |
 | `--reply <line>` | Ends the message with `<line>` in place of the default reply line. |
 | `--no-reply` | Ends the message with no reply line. |
+| `--json` | Prints the result as a JSON object. |
 
 The message names its sender. The sender is the session that runs `send`, with its session id. Outside any session, the sender is `cross-agent`. A message from a session ends with a line that tells the receiver how to answer through cross-agent.
 
 A program that a session starts inherits the session's environment. Without `--as`, the program's messages name that session as their sender.
 
-`send` prints one line that says how the session takes the message. If cross-agent can't deliver the message, `send` prints the reason and exits with code 1.
+`send` finishes within 90 seconds, its checks included. For a message it takes, it prints one line that says how the session takes it, with the message id. The exit code and the state give the result:
+
+| Exit code | State | Meaning |
+|---|---|---|
+| 0 | `delivered` | The running session has the message. It reads it at its next step, or starts a turn on it. |
+| 0 | `started` | The session was not running. A turn on the message has started. |
+| 0 | `queued` | The program that has the conversation open runs the message as its next turn. |
+| 3 | `pending` | A runner is starting the session to run the message. |
+| 3 | `waiting` | A runner runs the message after an earlier message to the same session. |
+| 1 | `failed` | The message was not delivered. `send` prints the reason. |
+
+With code 3 the message is on its way, and `cross-agent status` reports how it ends.
+
+`--json` prints one object with the fields `messageId`, `state`, and `detail`. `detail` is the line's explanation, or the reason for a failure.
+
+## status
+
+`cross-agent status <message id> [--json]`
+
+`status` prints what became of a message that `send` took in the last 7 days. `--json` prints the record as a JSON object with the fields `messageId`, `to`, `host`, `state`, `detail`, `error`, and `at`. `at` is the time of the last change. For an id it doesn't know, `status` exits with code 1.
+
+| State | Meaning |
+|---|---|
+| `pending` | A runner is starting the session. |
+| `waiting` | The runner waits for an earlier message to the same session. |
+| `started` | The turn on the message is running. |
+| `queued` | The program that has the conversation open runs the message as its next turn. |
+| `delivered` | The running session has the message. |
+| `done` | The turn that ran the message has ended. |
+| `failed` | The message was not delivered. `error` gives the reason. |
 
 ## self
 
@@ -90,4 +120,4 @@ A program runs cross-agent as `node <cross-agent folder>/bin/cross-agent.mjs <co
 
 A program carries its own copy of cross-agent: the folders `src`, `bin`, and `dsh`, and the file `package.json`. The copy runs as it is, with no install step. To update it, copy the folders again from a newer cross-agent.
 
-A program learns its result from the exit code. `send` and `self` exit with code 0 when they succeed and with code 1 when they fail. `send` prints the reason for a failure.
+A program learns the result from the exit code and from `--json`. `self` exits with code 0 in a session and with code 1 outside one. `send` exits with code 0, 1, or 3, as the table under [send](#send) shows. After code 3, the program asks `cross-agent status <message id>` later for the outcome.

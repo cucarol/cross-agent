@@ -52,7 +52,8 @@ function runCli(session, args) {
   delete env.CODEX_THREAD_ID;
   return new Promise((resolve, reject) => {
     execFile(process.execPath, [BIN, ...args], { env, windowsHide: true, timeout: 120000, maxBuffer: 8 * 1024 * 1024 }, (err, stdout, stderr) => {
-      if (err) reject(new Error((stderr || stdout || err.message).trim()));
+      // Exit code 3: a runner still starts the session and runs the message, as the output says.
+      if (err && err.code !== 3) reject(new Error((stderr || stdout || err.message).trim()));
       else resolve(stdout.trim());
     });
   });

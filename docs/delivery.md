@@ -25,6 +25,10 @@ A queued message can still go unanswered in two cases, and cross-agent runs the 
 
 For the first reason, cross-agent's own headless runs into one thread go one at a time, in the order you sent them.
 
+## A runner takes a headless run to its end
+
+A headless run with `claude -p --resume`, `codex exec resume`, or `agy -p --conversation` can take a while to start. cross-agent hands each one to a runner, a process that runs apart from `send`. `send` waits for the runner's first step, up to 90 seconds after `send` started. If the turn hasn't started by then, `send` exits with code 3 and the runner goes on. The runner records each step and how the run ended under the message id, and `cross-agent status` reads that record for 7 days.
+
 ## A resumed turn has what config files give it
 
 A turn that cross-agent starts with `claude -p --resume` or `codex exec resume` loads the session's settings from files: the project's `.mcp.json` and Claude settings, or Codex's `config.toml`. The flags that started the session are not recorded, so the resumed turn runs without them. That covers MCP servers given with `--mcp-config` or `-c mcp_servers…`, and tools allowed with `--allowedTools`. A session that must keep a server or a permission when a message wakes it gets them from those files.

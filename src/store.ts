@@ -1,9 +1,12 @@
-import { copyFileSync, existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
+import type { Host } from "./types.ts";
 
 export const storeRoot = join(homedir(), ".cross-agent", "messages");
 const keepMs = 48 * 3600 * 1000;
+const outcomeRoot = join(homedir(), ".cross-agent", "outcomes");
+const outcomeKeepMs = 7 * 24 * 3600 * 1000;
 
 export function messageDir(msgId: string): string {
   const d = join(storeRoot, msgId);
@@ -31,14 +34,57 @@ export function removeMessage(dir: string): void {
   rmSync(dir, { recursive: true, force: true });
 }
 
-// A watcher that died leaves its copies behind; they go two days later.
+export type OutcomeState = "pending" | "waiting" | "started" | "queued" | "delivered" | "done" | "failed";
+export type Step = { state: OutcomeState; detail?: string; error?: string; pid?: number };
+export type Outcome = Step & { messageId: string; to: string; host?: Host; at: string };
+
+const outcomeFile = (msgId: string) => join(outcomeRoot, `${msgId}.json`);
+
+// Each step replaces the last one's state, detail, error and runner pid; the message's target stays.
+export function recordOutcome(msgId: string, step: Step & { to?: string; host?: Host }): void {
+  const prev = readOutcome(msgId);
+  const next: Outcome = { messageId: msgId, to: step.to ?? prev?.to ?? "", host: step.host ?? prev?.host, state: step.state, at: new Date().toISOString() };
+  if (step.detail) next.detail = step.detail;
+  if (step.error) next.error = step.error;
+  if (step.pid) next.pid = step.pid;
+  mkdirSync(outcomeRoot, { recursive: true });
+  // A reader polls this file while a runner writes it, so the new copy replaces it whole.
+  const tmp = `${outcomeFile(msgId)}.${process.pid}.tmp`;
+  writeFileSync(tmp, JSON.stringify(next, null, 2) + "\n");
+  renameSync(tmp, outcomeFile(msgId));
+}
+
+export function alive(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return (e as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+// A record carries the pid of the runner still working on it; a runner that died wrote no last step.
+export function readOutcome(msgId: string): Outcome | undefined {
+  let o: Outcome;
+  try {
+    o = JSON.parse(readFileSync(outcomeFile(msgId), "utf8"));
+  } catch {
+    return undefined;
+  }
+  if (o.pid && !alive(o.pid)) return { ...o, state: "failed", error: `the runner stopped while the message was ${o.state}` };
+  return o;
+}
+
+// A watcher that died leaves its copies behind; they go two days later. Outcomes stay a week.
 export function sweep(): void {
   const now = Date.now();
-  if (!existsSync(storeRoot)) return;
-  for (const d of readdirSync(storeRoot)) {
-    const p = join(storeRoot, d);
-    try {
-      if (now - statSync(p).mtimeMs > keepMs) rmSync(p, { recursive: true, force: true });
-    } catch {}
+  for (const [root, keep] of [[storeRoot, keepMs], [outcomeRoot, outcomeKeepMs]] as const) {
+    if (!existsSync(root)) continue;
+    for (const d of readdirSync(root)) {
+      const p = join(root, d);
+      try {
+        if (now - statSync(p).mtimeMs > keep) rmSync(p, { recursive: true, force: true });
+      } catch {}
+    }
   }
 }

@@ -6,6 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { createInterface } from "node:readline";
 import { takeTurn } from "./turns.ts";
 import type { Session } from "./types.ts";
+import type { Step } from "./store.ts";
 
 const codexHome = process.env.CODEX_HOME ?? join(homedir(), ".codex");
 
@@ -108,7 +109,6 @@ export type CodexJob = {
   threadId: string;
   text: string;
   images: string[];
-  statusFile: string;
 };
 
 // Codex's own queue (`codex queue`): whichever app-server has the thread loaded runs the item as the thread's next turn.
@@ -218,7 +218,7 @@ async function watchQueued(rolloutPath: string, itemId: string, queuedAt: number
   }
 }
 
-async function runHeadless(t: Row, job: CodexJob, status: (s: object) => void, log: (s: string) => void): Promise<"done" | "held"> {
+async function runHeadless(t: Row, job: CodexJob, status: (s: Step) => void, log: (s: string) => void): Promise<"done" | "held"> {
   const [cmd, args] = codexCommand([
     "exec", "resume", "--json", "--skip-git-repo-check",
     ...job.images.flatMap((f) => ["-i", f]),
@@ -246,14 +246,15 @@ async function runHeadless(t: Row, job: CodexJob, status: (s: object) => void, l
 // when another program (Codex desktop) holds the thread, that program gets the message through `codex queue`.
 // Never both at once: a headless run would also drain a queued copy and the message would be handled twice.
 // A queued message nobody will read is taken back and run headless.
-export async function deliverCodex(job: CodexJob, status: (s: object) => void, log: (s: string) => void): Promise<void> {
+export async function deliverCodex(job: CodexJob, status: (s: Step) => void, log: (s: string) => void): Promise<void> {
   const t = findThread(job.threadId);
   if (!t) throw new Error(`Codex thread ${job.threadId} not found`);
   for (;;) {
     if ((await runHeadless(t, job, status, log)) === "done") return;
     const itemId = await queueMessage(t.id, job.text);
     const queuedAt = Date.now();
-    status({ state: "queued", itemId, detail: "another app has the thread open; it runs the message as its next turn" });
+    log(`queued as item ${itemId}`);
+    status({ state: "queued", detail: "another app has the thread open; it runs the message as its next turn" });
     if ((await watchQueued(t.rollout_path, itemId, queuedAt, job.text)) === "answered") return;
     log(`queued item ${itemId} had no reader; running it headless`);
   }

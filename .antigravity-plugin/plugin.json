@@ -1,7 +1,7 @@
 {
   "$schema": "https://antigravity.google/schemas/v1/plugin.json",
   "name": "cross-agent",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "description": "Send a message from one Agent session into another on this machine, across Claude Code, Codex, DeepSeek Harness and Antigravity.",
   "author": {
     "name": "cucarol"

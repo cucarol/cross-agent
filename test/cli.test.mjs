@@ -9,6 +9,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { after, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { DatabaseSync } from "node:sqlite";
 import { zstdCompressSync } from "node:zlib";
 
 const bin = fileURLToPath(new URL("../bin/cross-agent.mjs", import.meta.url));
@@ -693,4 +694,122 @@ test("a terminal conversation that once ran cross-agent is woken through its ter
     uninstall();
     await unlock();
   }
+});
+
+test("send --json names the message, and status reads how it went", async () => {
+  const sessionId = randomUUID();
+  const pipe = pipeName("claude-json");
+  const { server } = await pipeServer(pipe, 2);
+  const cleanup = writeClaudeRecord(sessionId, pipe);
+  try {
+    const r = await run(["send", sessionId, "--as", "tester", "--json", "hello"]);
+    assert.equal(r.code, 0, r.stderr);
+    const out = JSON.parse(r.stdout);
+    assert.equal(out.state, "delivered");
+    assert.match(out.detail, /idle/);
+    const s = await run(["status", out.messageId, "--json"]);
+    assert.equal(s.code, 0, s.stderr);
+    assert.deepEqual({ ...JSON.parse(s.stdout), at: undefined }, { messageId: out.messageId, to: sessionId, host: "claude-code", state: "delivered", detail: out.detail, at: undefined });
+
+    const plain = await run(["send", sessionId, "--as", "tester", "hello again"]);
+    const id = /Message ([0-9a-f-]{36})\.$/.exec(plain.stdout.trim())?.[1];
+    assert.equal((await run(["status", id])).stdout.trim(), `delivered: ${out.detail}`);
+  } finally {
+    server.close();
+    cleanup();
+  }
+
+  const missing = await run(["send", "no-such-session", "--json", "hi"]);
+  assert.equal(missing.code, 1);
+  assert.equal(JSON.parse(missing.stdout).state, "failed");
+  const unknown = await run(["status", randomUUID()]);
+  assert.equal(unknown.code, 1);
+  assert.match(unknown.stderr, /^No message /);
+});
+
+// A Codex thread in a fake state database, run by a fake Codex CLI: `exec resume` starts a turn
+// and ends it after a moment, or fails when the message asks it to.
+function fakeCodex() {
+  const codexHome = join(home, ".codex");
+  mkdirSync(codexHome, { recursive: true });
+  const d = new DatabaseSync(join(codexHome, "state_5.sqlite"));
+  d.exec(`create table if not exists threads (id text, name text, title text, cwd text, rollout_path text, updated_at_ms integer,
+    updated_at integer, sandbox_policy text, approval_mode text, archived integer, source text)`);
+  const threadId = randomUUID();
+  const rollout = join(codexHome, `${threadId}.jsonl`);
+  writeFileSync(rollout, "");
+  d.prepare("insert into threads values (?, ?, '', ?, ?, ?, ?, '', '', 0, 'cli')").run(threadId, "Fake thread", home, rollout, Date.now(), Math.floor(Date.now() / 1000));
+  d.close();
+  const script = `let text = "";
+process.stdin.on("data", (d) => (text += d));
+process.stdin.on("end", () => {
+  if (text.includes("FAIL")) {
+    console.error("the fake turn broke");
+    process.exit(1);
+  }
+  console.log(JSON.stringify({ type: "turn.started" }));
+  setTimeout(() => process.exit(0), 1500);
+});
+`;
+  const env = { CODEX_HOME: codexHome };
+  if (process.platform === "win32") {
+    const dir = join(home, "npm", "node_modules", "@openai", "codex", "bin");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "codex.js"), script);
+    env.APPDATA = home;
+  } else {
+    const dir = join(home, "fake-codex-bin");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "codex"), `#!/usr/bin/env node\n${script}`, { mode: 0o755 });
+    env.PATH = `${dir}:${process.env.PATH}`;
+  }
+  return { threadId, env };
+}
+
+async function statusOnce(messageId, wanted, env) {
+  const until = Date.now() + 20_000;
+  for (;;) {
+    const s = JSON.parse((await run(["status", messageId, "--json"], { env })).stdout);
+    if (s.state === wanted || Date.now() > until) return s;
+    await new Promise((r) => setTimeout(r, 300));
+  }
+}
+
+test("a woken turn: send exits 0 once it starts, and status reads done when it ends", async () => {
+  const { threadId, env } = fakeCodex();
+  const r = await run(["send", threadId, "--as", "tester", "--json", "wake up"], { env });
+  assert.equal(r.code, 0, r.stderr);
+  const out = JSON.parse(r.stdout);
+  assert.equal(out.state, "started");
+  const s = await statusOnce(out.messageId, "done", env);
+  assert.equal(s.state, "done");
+  assert.equal(s.pid, undefined);
+  assert.equal(existsSync(join(home, ".cross-agent", "messages", out.messageId)), false);
+});
+
+test("a message behind an earlier one: send exits 3 and the runner still delivers it", async () => {
+  const { threadId, env } = fakeCodex();
+  // An earlier run into the same thread, still alive, holds the first ticket.
+  const turns = join(home, ".cross-agent", "turns", threadId);
+  mkdirSync(turns, { recursive: true });
+  const ticket = join(turns, `${"1".padStart(15, "0")}-${process.pid}`);
+  writeFileSync(ticket, "");
+  const r = await run(["send", threadId, "--as", "tester", "wait your turn"], { env });
+  assert.equal(r.code, 3, r.stderr);
+  assert.doesNotMatch(r.stdout + r.stderr, /not delivered/i);
+  const id = /cross-agent status (\S+)$/.exec(r.stdout.trim())?.[1];
+  assert.equal(JSON.parse((await run(["status", id, "--json"], { env })).stdout).state, "waiting");
+  rmSync(ticket);
+  assert.equal((await statusOnce(id, "done", env)).state, "done");
+});
+
+test("a woken turn that fails: send exits 1 with the reason, and status keeps it", async () => {
+  const { threadId, env } = fakeCodex();
+  const r = await run(["send", threadId, "--as", "tester", "please FAIL"], { env });
+  assert.equal(r.code, 1);
+  assert.match(r.stderr.trim(), /^Not delivered to Fake thread \(Codex .*\): the fake turn broke\. Message \S+\.$/);
+  const id = /Message (\S+)\.$/.exec(r.stderr.trim())[1];
+  const s = JSON.parse((await run(["status", id, "--json"], { env })).stdout);
+  assert.equal(s.state, "failed");
+  assert.equal(s.error, "the fake turn broke");
 });
