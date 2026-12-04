@@ -8,7 +8,7 @@ import { type ClaudeJob, claudeExe, claudeLogin, deliverClaudeHeadless, findClau
 import { type CodexJob, deliverCodex, findThreads, listCodex } from "./codex.ts";
 import { dshTurnEnded, findDsh, listDsh, sendDsh } from "./dsh.ts";
 import { detectSender } from "./sender.ts";
-import { copyAttachments, messageDir, readOutcome, recordOutcome, removeMessage, type Step, sweep, writeJson } from "./store.ts";
+import { claimOutcome, copyAttachments, messageDir, readOutcome, recordOutcome, removeMessage, type Step, sweep, writeJson } from "./store.ts";
 import type { Outgoing, SendResult, Sender, Session } from "./types.ts";
 
 const usage = `cross-agent: send a message into another Agent session on this machine.
@@ -19,7 +19,7 @@ const usage = `cross-agent: send a message into another Agent session on this ma
       id, host, state, last active, name, folder.
       --folder keeps the sessions working in that folder or below it.
 
-  cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply] [--json] <text>
+  cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply] [--id <uuid>] [--json] <text>
       Delivers <text> into that one session's conversation; an idle session starts a turn on it.
       Use - as <text> to read it from stdin. A unique id prefix is enough.
       The sender is the session that runs the command; --from-name renames it, --as <name> sends as
@@ -27,6 +27,8 @@ const usage = `cross-agent: send a message into another Agent session on this ma
       The message ends with a line saying how to answer through cross-agent; --reply replaces it, --no-reply leaves it out.
       Ends within 90 seconds. Exits 0 when delivered, 1 when not delivered, 3 when a runner still
       starts the session to run it. --json prints {messageId, state, detail}.
+      --id gives the message an id of your own, a lowercase UUID, so you can follow it with status
+      even before send ends.
 
   cross-agent status <message id> [--json]
       What became of a message sent in the last 7 days: pending, waiting, started, queued,
@@ -44,7 +46,7 @@ function parse(args: string[]) {
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "--all" || a === "--json" || a === "--no-reply") flags[a] = ["1"];
-    else if (a === "--file" || a === "--from-name" || a === "--as" || a === "--folder" || a === "--reply") (flags[a] ??= []).push(args[++i] ?? "");
+    else if (a === "--file" || a === "--from-name" || a === "--as" || a === "--folder" || a === "--reply" || a === "--id") (flags[a] ??= []).push(args[++i] ?? "");
     else rest.push(a);
   }
   return { flags, rest };
@@ -97,6 +99,14 @@ function detach(args: string[], log: string): void {
 }
 
 // A sandboxed sender may be unable to write the store; the message goes all the same.
+function claim(msgId: string, to: string): boolean {
+  try {
+    return claimOutcome(msgId, { state: "pending", detail: "send is checking the session", to, pid: process.pid, sender: true });
+  } catch {
+    return true;
+  }
+}
+
 function note(msgId: string, step: Parameters<typeof recordOutcome>[1]): void {
   try {
     recordOutcome(msgId, step);
@@ -111,8 +121,19 @@ async function send(args: string[]): Promise<number> {
     return 2;
   }
   const json = !!flags["--json"];
-  const msgId = randomUUID();
   const deadline = Date.now() + sendTimeoutMs;
+  const msgId = flags["--id"]?.[0] ?? randomUUID();
+  // The record exists before anything else happens, so a caller that chose the id can always follow it.
+  const why = !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(msgId)
+    ? "--id takes a lowercase UUID."
+    : !claim(msgId, id)
+      ? `Message id ${msgId} is already taken; send with another one.`
+      : "";
+  if (why) {
+    if (json) console.log(JSON.stringify({ messageId: msgId, state: "failed", detail: why }));
+    else console.error(why);
+    return 1;
+  }
   let to: Session | undefined;
   let step: Step;
   let refused = false;
@@ -144,6 +165,7 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
   if (text === "-") text = readFileSync(0, "utf8");
   const to = resolveTarget(id);
   target(to);
+  note(msgId, { state: "pending", detail: "send is checking the session", to: to.id, host: to.host, pid: process.pid, sender: true });
   const from: Sender = flags["--as"] ? { name: flags["--as"][0] || "cross-agent" } : detectSender(flags["--from-name"]?.[0]);
   if (from.id === to.id) throw new Error("That is this session; pick another one.");
   // A stopped session is listed from its transcript; one whose process runs is reached through its inbox.
@@ -180,7 +202,8 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
   };
   const run = async (kind: string, job: object): Promise<Step> => {
     writeJson(join(dir, "job.json"), job);
-    note(msgId, { state: "pending", detail: "the runner is starting the session; it runs the message once the session is up", to: to.id, host: to.host });
+    // send keeps the message until the runner writes its own first step.
+    note(msgId, { state: "pending", detail: "the runner is starting the session; it runs the message once the session is up", pid: process.pid, sender: true });
     detach([kind, dir], log);
     return waitForRunner(msgId, deadline);
   };
@@ -280,7 +303,7 @@ function status(args: string[]): number {
     console.error(`No message ${rest[0]} in the last 7 days. send prints the id of each message it takes.`);
     return 1;
   }
-  const { pid, ...out } = o;
+  const { pid, sender, ...out } = o;
   console.log(flags["--json"] ? JSON.stringify(out) : `${o.state}: ${o.error ?? o.detail ?? ""}`);
   return 0;
 }

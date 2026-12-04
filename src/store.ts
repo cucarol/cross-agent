@@ -35,22 +35,42 @@ export function removeMessage(dir: string): void {
 }
 
 export type OutcomeState = "pending" | "waiting" | "started" | "queued" | "delivered" | "done" | "failed";
-export type Step = { state: OutcomeState; detail?: string; error?: string; pid?: number };
+// pid is the process still working on the message: send itself until it hands the message off, then the runner.
+export type Step = { state: OutcomeState; detail?: string; error?: string; pid?: number; sender?: boolean };
 export type Outcome = Step & { messageId: string; to: string; host?: Host; at: string };
 
 const outcomeFile = (msgId: string) => join(outcomeRoot, `${msgId}.json`);
 
-// Each step replaces the last one's state, detail, error and runner pid; the message's target stays.
-export function recordOutcome(msgId: string, step: Step & { to?: string; host?: Host }): void {
+function outcomeText(msgId: string, step: Step & { to?: string; host?: Host }): string {
   const prev = readOutcome(msgId);
   const next: Outcome = { messageId: msgId, to: step.to ?? prev?.to ?? "", host: step.host ?? prev?.host, state: step.state, at: new Date().toISOString() };
   if (step.detail) next.detail = step.detail;
   if (step.error) next.error = step.error;
   if (step.pid) next.pid = step.pid;
+  if (step.pid && step.sender) next.sender = true;
+  return JSON.stringify(next, null, 2) + "\n";
+}
+
+// An id is taken once it names a record or a message folder; the first record is created only if none exists.
+export function claimOutcome(msgId: string, step: Step & { to?: string }): boolean {
+  if (existsSync(join(storeRoot, msgId))) return false;
+  mkdirSync(outcomeRoot, { recursive: true });
+  try {
+    writeFileSync(outcomeFile(msgId), outcomeText(msgId, step), { flag: "wx" });
+    return true;
+  } catch (e) {
+    if ((e as NodeJS.ErrnoException).code === "EEXIST") return false;
+    throw e;
+  }
+}
+
+// Each step replaces the last one's state, detail, error and pid; the message's target stays.
+export function recordOutcome(msgId: string, step: Step & { to?: string; host?: Host }): void {
+  const text = outcomeText(msgId, step);
   mkdirSync(outcomeRoot, { recursive: true });
   // A reader polls this file while a runner writes it, so the new copy replaces it whole.
   const tmp = `${outcomeFile(msgId)}.${process.pid}.tmp`;
-  writeFileSync(tmp, JSON.stringify(next, null, 2) + "\n");
+  writeFileSync(tmp, text);
   renameSync(tmp, outcomeFile(msgId));
 }
 
@@ -63,7 +83,7 @@ export function alive(pid: number): boolean {
   }
 }
 
-// A record carries the pid of the runner still working on it; a runner that died wrote no last step.
+// A process that died while it held the message wrote no last step.
 export function readOutcome(msgId: string): Outcome | undefined {
   let o: Outcome;
   try {
@@ -71,7 +91,8 @@ export function readOutcome(msgId: string): Outcome | undefined {
   } catch {
     return undefined;
   }
-  if (o.pid && !alive(o.pid)) return { ...o, state: "failed", error: `the runner stopped while the message was ${o.state}` };
+  if (o.pid && !alive(o.pid))
+    return { ...o, state: "failed", error: o.sender ? "the sender stopped before the message was handed off" : `the runner stopped while the message was ${o.state}` };
   return o;
 }
 

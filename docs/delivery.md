@@ -27,7 +27,7 @@ For the first reason, cross-agent's own headless runs into one thread go one at 
 
 ## A runner takes a headless run to its end
 
-A headless run with `claude -p --resume`, `codex exec resume`, or `agy -p --conversation` can take a while to start. cross-agent hands each one to a runner, a process that runs apart from `send`. `send` waits for the runner's first step, up to 90 seconds after `send` started. If the turn hasn't started by then, `send` exits with code 3 and the runner goes on. The runner records each step and how the run ended under the message id, and `cross-agent status` reads that record for 7 days.
+A headless run with `claude -p --resume`, `codex exec resume`, or `agy -p --conversation` can take a while to start. cross-agent hands each one to a runner, a process that runs apart from `send`. `send` waits for the runner's first step, up to 90 seconds after `send` started. If the turn hasn't started by then, `send` exits with code 3 and the runner goes on. `send` starts the record under the message id before it checks the session. The runner then records each step and how the run ended, and `cross-agent status` reads that record for 7 days.
 
 ## A resumed turn has what config files give it
 

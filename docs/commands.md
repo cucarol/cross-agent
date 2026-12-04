@@ -49,7 +49,7 @@ The `state` field has these values:
 
 ## send
 
-`cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply] [--json] <text>`
+`cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply] [--id <uuid>] [--json] <text>`
 
 `send` delivers `<text>` into one session.
 
@@ -62,6 +62,7 @@ The `state` field has these values:
 | `--as <name>` | Sends as a program called `<name>`, with no session. |
 | `--reply <line>` | Ends the message with `<line>` in place of the default reply line. |
 | `--no-reply` | Ends the message with no reply line. |
+| `--id <uuid>` | Gives the message this id, which must be a lowercase UUID. `send` refuses an id that an earlier message has, and sends nothing. |
 | `--json` | Prints the result as a JSON object. |
 
 The message names its sender. The sender is the session that runs `send`, with its session id. Outside any session, the sender is `cross-agent`. A message from a session ends with a line that tells the receiver how to answer through cross-agent.
@@ -81,6 +82,8 @@ A program that a session starts inherits the session's environment. Without `--a
 
 With code 3 the message is on its way, and `cross-agent status` reports how it ends.
 
+`send` writes the message's record as `pending` before it does anything else. A program that picks the id with `--id` and keeps it first can follow the message with `status`, even if the program stops before `send` ends.
+
 `--json` prints one object with the fields `messageId`, `state`, and `detail`. `detail` is the line's explanation, or the reason for a failure.
 
 ## status
@@ -91,13 +94,19 @@ With code 3 the message is on its way, and `cross-agent status` reports how it e
 
 | State | Meaning |
 |---|---|
-| `pending` | A runner is starting the session. |
+| `pending` | `send` is checking the session, or a runner is starting it. |
 | `waiting` | The runner waits for an earlier message to the same session. |
 | `started` | The turn on the message is running. |
 | `queued` | The program that has the conversation open runs the message as its next turn. |
 | `delivered` | The running session has the message. |
 | `done` | The turn that ran the message has ended. |
 | `failed` | The message was not delivered. `error` gives the reason. |
+
+A Codex `queued` moves on: to `done` when the turn that ran the message ends, or to a headless run when nobody takes the message from the queue. An Antigravity `queued` is final. The message waits in an inbox, and cross-agent doesn't learn when the conversation reads it.
+
+If `send` or its runner stops before it records how the message ended, `status` reads `failed`. The error is "the sender stopped before the message was handed off" or "the runner stopped while the message was" followed by the last state.
+
+`status` exits with code 1 when it has no record of the id: the id was never sent, or its record is older than 7 days. Such a message is no longer known. The exit code doesn't mean that the message failed.
 
 ## self
 
@@ -120,4 +129,4 @@ A program runs cross-agent as `node <cross-agent folder>/bin/cross-agent.mjs <co
 
 A program carries its own copy of cross-agent: the folders `src`, `bin`, and `dsh`, and the file `package.json`. The copy runs as it is, with no install step. To update it, copy the folders again from a newer cross-agent.
 
-A program learns the result from the exit code and from `--json`. `self` exits with code 0 in a session and with code 1 outside one. `send` exits with code 0, 1, or 3, as the table under [send](#send) shows. After code 3, the program asks `cross-agent status <message id>` later for the outcome.
+A program learns the result from the exit code and from `--json`. `self` exits with code 0 in a session and with code 1 outside one. `send` exits with code 0, 1, or 3, as the table under [send](#send) shows. After code 3, the program asks `cross-agent status <message id>` later for the outcome. A program that must not lose track of a message stores an id first and passes it with `--id`.

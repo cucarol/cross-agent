@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -19,11 +19,15 @@ const home = mkdtempSync(join(process.platform === "win32" ? tmpdir() : "/tmp", 
 after(() => rmSync(home, { recursive: true, force: true }));
 
 // Every host's files are looked up under the user's home, so a fresh home holds no sessions.
-function run(args, { env = {}, input } = {}) {
+function testEnv(env) {
   const base = { ...process.env, USERPROFILE: home, HOME: home };
   for (const k of ["CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CONFIG_DIR", "CODEX_THREAD_ID", "CODEX_HOME", "DSH_SESSION_ID", "DSH_HOME", "ANTIGRAVITY_CONVERSATION_ID"]) delete base[k];
+  return { ...base, ...env };
+}
+
+function run(args, { env = {}, input } = {}) {
   return new Promise((resolve) => {
-    const child = execFile(process.execPath, [bin, ...args], { env: { ...base, ...env } }, (err, stdout, stderr) =>
+    const child = execFile(process.execPath, [bin, ...args], { env: testEnv(env) }, (err, stdout, stderr) =>
       resolve({ code: err ? err.code : 0, stdout, stderr }),
     );
     if (input !== undefined) child.stdin.end(input);
@@ -812,4 +816,87 @@ test("a woken turn that fails: send exits 1 with the reason, and status keeps it
   const s = JSON.parse((await run(["status", id, "--json"], { env })).stdout);
   assert.equal(s.state, "failed");
   assert.equal(s.error, "the fake turn broke");
+});
+
+test("send --id names the message with the caller's id, once", async () => {
+  const sessionId = randomUUID();
+  const pipe = pipeName("claude-id");
+  const { server } = await pipeServer(pipe, 2);
+  const cleanup = writeClaudeRecord(sessionId, pipe);
+  const msgId = randomUUID();
+  try {
+    const first = await run(["send", sessionId, "--as", "tester", "--id", msgId, "hello"]);
+    assert.equal(first.code, 0, first.stderr);
+    assert.match(first.stdout.trim(), new RegExp(`Message ${msgId}\\.$`));
+    const again = await run(["send", sessionId, "--as", "tester", "--id", msgId, "--json", "hello twice"]);
+    assert.equal(again.code, 1);
+    assert.deepEqual(JSON.parse(again.stdout), { messageId: msgId, state: "failed", detail: `Message id ${msgId} is already taken; send with another one.` });
+    assert.equal(JSON.parse((await run(["status", msgId, "--json"])).stdout).state, "delivered");
+
+    const upper = await run(["send", sessionId, "--as", "tester", "--id", randomUUID().toUpperCase(), "hello"]);
+    assert.equal(upper.code, 1);
+    assert.equal(upper.stderr.trim(), "--id takes a lowercase UUID.");
+  } finally {
+    server.close();
+    cleanup();
+  }
+
+  const refusedId = randomUUID();
+  const missing = await run(["send", "no-such-session", "--id", refusedId, "hi"]);
+  assert.equal(missing.code, 1);
+  const record = JSON.parse((await run(["status", refusedId, "--json"])).stdout);
+  assert.equal(record.state, "failed");
+  assert.match(record.error, /^No session no-such-session/);
+});
+
+// A stopped Claude Code session whose Claude CLI never answers \`auth status\`: on Windows a copy of
+// Node named claude.exe runs the script named "auth" in its folder; elsewhere a script on PATH sleeps.
+function hangingClaude() {
+  const dir = join(home, `hanging-claude-${randomBytes(4).toString("hex")}`);
+  mkdirSync(dir, { recursive: true });
+  const env = {};
+  if (process.platform === "win32") {
+    try {
+      linkSync(process.execPath, join(dir, "claude.exe"));
+    } catch {
+      copyFileSync(process.execPath, join(dir, "claude.exe"));
+    }
+    // It ends with the send that started it, so the test home can be removed.
+    writeFileSync(join(dir, "auth"), "setInterval(() => { try { process.kill(process.ppid, 0); } catch { process.exit(); } }, 100);\n");
+    env.PATH = dir;
+  } else {
+    writeFileSync(join(dir, "claude"), "#!/bin/sh\nsleep 20\n", { mode: 0o755 });
+    env.PATH = `${dir}:${process.env.PATH}`;
+  }
+  return { dir, env };
+}
+
+test("the record is pending from the start of send, and reads failed if send dies before handing off", async () => {
+  const sessionId = randomUUID();
+  writeTranscript("A-project", sessionId, [{ type: "user", sessionId, cwd: home, message: { role: "user", content: "hi" } }]);
+  const { dir, env } = hangingClaude();
+  const msgId = randomUUID();
+  const sender = spawn(process.execPath, [bin, "send", sessionId, "--as", "tester", "--id", msgId, "hello"], { cwd: dir, env: testEnv(env), stdio: "ignore" });
+  try {
+    const file = join(home, ".cross-agent", "outcomes", `${msgId}.json`);
+    const until = Date.now() + 15_000;
+    let seen;
+    while (Date.now() < until) {
+      seen = existsSync(file) && JSON.parse(readFileSync(file, "utf8"));
+      if (seen?.host) break;
+      await new Promise((r) => setTimeout(r, 100));
+    }
+    assert.equal(seen.state, "pending");
+    assert.equal(seen.pid, sender.pid);
+    assert.equal(seen.to, sessionId);
+    const live = JSON.parse((await run(["status", msgId, "--json"])).stdout);
+    assert.equal(live.state, "pending");
+    assert.equal(live.pid, undefined);
+  } finally {
+    sender.kill();
+    await new Promise((r) => sender.once("exit", r));
+  }
+  const dead = JSON.parse((await run(["status", msgId, "--json"])).stdout);
+  assert.equal(dead.state, "failed");
+  assert.equal(dead.error, "the sender stopped before the message was handed off");
 });
