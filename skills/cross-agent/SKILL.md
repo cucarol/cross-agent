@@ -17,3 +17,5 @@ cross-agent send <id> [--file <path>]... "<text>"
 ```
 
 `-` as the text reads it from stdin. The output of `send` says how the session takes the message: it starts a turn on it, reads it during or after its current turn, or gets it from the program that has it open. A session missing from the list cannot be reached right now.
+
+A reply arrives as a new message in this session, and some hosts hand it over only once the current turn ends. So after sending a message that needs an answer, end the turn instead of waiting, sleeping or polling for the reply.
