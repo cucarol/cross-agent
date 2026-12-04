@@ -16,6 +16,8 @@ cross-agent list [--folder <path>]
 cross-agent send <id> [--file <path>]... "<text>"
 ```
 
-`-` as the text reads it from stdin. The output of `send` says how the session takes the message: it starts a turn on it, reads it during or after its current turn, or gets it from the program that has it open. A session missing from the list cannot be reached right now. `send` exits with code 3 when the message is accepted but the session is still starting: it will run the message, so don't send it again.
+`-` as the text reads it from stdin. A session missing from the list cannot be reached right now.
 
-A reply arrives as a new message in this session, and some hosts hand it over only once the current turn ends. So after sending a message that needs an answer, end the turn instead of waiting, sleeping or polling for the reply.
+The output of `send` says how the session takes the message: it starts a turn on it, reads it during or after its current turn, or gets it from the program that has it open. `send` exits with code 3 when the session is still starting. The message is accepted and will run, so don't send it again.
+
+A reply arrives as a new message in this session, and some hosts hand it over only once the current turn ends. So after sending a message that needs an answer, end the turn. Don't wait, sleep or poll for the reply.
