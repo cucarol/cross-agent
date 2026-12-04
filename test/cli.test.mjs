@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -744,9 +744,31 @@ function fakeCodex() {
   writeFileSync(rollout, "");
   d.prepare("insert into threads values (?, ?, '', ?, ?, ?, ?, '', '', 0, 'cli')").run(threadId, "Fake thread", home, rollout, Date.now(), Math.floor(Date.now() / 1000));
   d.close();
-  const script = `let text = "";
+  const q = new DatabaseSync(join(codexHome, "queue_1.sqlite"));
+  q.exec(`create table if not exists queued_items (id text primary key not null, thread_id text not null, payload_json text not null,
+    queue_order integer not null, created_at_ms integer not null, updated_at_ms integer not null)`);
+  q.close();
+  // With FAKE_CODEX_HELD another program holds every thread: \`exec resume\` is refused and \`queue\` adds a row.
+  const script = `const args = process.argv.slice(2);
+if (args[0] === "queue") {
+  const { DatabaseSync } = require("node:sqlite");
+  const thread = args[args.indexOf("--thread") + 1];
+  const id = require("node:crypto").randomUUID();
+  const q = new DatabaseSync(require("node:path").join(process.env.CODEX_HOME, "queue_1.sqlite"));
+  const order = q.prepare("select coalesce(max(queue_order), 0) + 1 n from queued_items where thread_id = ?").get(thread).n;
+  const payload = JSON.stringify({ UserInput: { content: [{ type: "text", text: args[args.indexOf("--message") + 1] }] } });
+  q.prepare("insert into queued_items values (?, ?, ?, ?, ?, ?)").run(id, thread, payload, order, Date.now(), Date.now());
+  q.close();
+  console.log("Queued message " + id + " for thread " + thread);
+  return;
+}
+let text = "";
 process.stdin.on("data", (d) => (text += d));
 process.stdin.on("end", () => {
+  if (process.env.FAKE_CODEX_HELD) {
+    console.error("thread has an active writer");
+    process.exit(1);
+  }
   if (text.includes("FAIL")) {
     console.error("the fake turn broke");
     process.exit(1);
@@ -767,7 +789,40 @@ process.stdin.on("end", () => {
     writeFileSync(join(dir, "codex"), `#!/usr/bin/env node\n${script}`, { mode: 0o755 });
     env.PATH = `${dir}:${process.env.PATH}`;
   }
-  return { threadId, env };
+  return { threadId, env, rollout };
+}
+
+// The Codex app holding a thread: it reads a queued item as soon as the row appears and runs it as
+// the thread's next turn about 3.5 seconds later, whether or not the row is still there by then.
+function fakeCodexApp(threadId, rollout) {
+  const seen = new Map();
+  const ran = [];
+  const line = (type, payload) => JSON.stringify({ timestamp: new Date().toISOString(), type, payload }) + "\n";
+  const timer = setInterval(() => {
+    let q;
+    try {
+      q = new DatabaseSync(join(home, ".codex", "queue_1.sqlite"));
+      for (const r of q.prepare("select id, payload_json from queued_items where thread_id = ?").all(threadId))
+        if (!seen.has(r.id)) seen.set(r.id, { text: JSON.parse(r.payload_json).UserInput.content[0].text, at: Date.now() });
+      for (const [id, item] of seen) {
+        if (item.ran || Date.now() - item.at < 3500) continue;
+        item.ran = true;
+        q.prepare("delete from queued_items where id = ?").run(id);
+        ran.push(id);
+        appendFileSync(
+          rollout,
+          line("event_msg", { type: "task_started", turn_attribution: { turn_trigger: "queue" } }) +
+            line("response_item", { type: "message", role: "user", content: [{ type: "input_text", text: item.text }] }) +
+            line("response_item", { type: "message", role: "assistant", content: [{ type: "output_text", text: "ok" }] }) +
+            line("event_msg", { type: "task_complete" }),
+        );
+      }
+    } catch {
+    } finally {
+      q?.close();
+    }
+  }, 100);
+  return { ran, stop: () => clearInterval(timer) };
 }
 
 async function statusOnce(messageId, wanted, env) {
@@ -899,4 +954,20 @@ test("the record is pending from the start of send, and reads failed if send die
   const dead = JSON.parse((await run(["status", msgId, "--json"])).stdout);
   assert.equal(dead.state, "failed");
   assert.equal(dead.error, "the sender stopped before the message was handed off");
+});
+
+test("a message queued for the app that holds a Codex thread reaches the thread once", async () => {
+  const { threadId, env, rollout } = fakeCodex();
+  const app = fakeCodexApp(threadId, rollout);
+  try {
+    const r = await run(["send", threadId, "--as", "tester", "--json", "once only"], { env: { ...env, FAKE_CODEX_HELD: "1" } });
+    assert.equal(r.code, 0, r.stderr);
+    const out = JSON.parse(r.stdout);
+    assert.equal(out.state, "queued");
+    assert.equal((await statusOnce(out.messageId, "done", env)).state, "done");
+    await new Promise((res) => setTimeout(res, 4000));
+    assert.equal(app.ran.length, 1);
+  } finally {
+    app.stop();
+  }
 });

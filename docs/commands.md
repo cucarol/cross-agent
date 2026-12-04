@@ -102,7 +102,7 @@ With code 3 the message is on its way, and `cross-agent status` reports how it e
 | `done` | The turn that ran the message has ended. |
 | `failed` | The message was not delivered. `error` gives the reason. |
 
-A Codex `queued` moves on: to `done` when the turn that ran the message ends, or to a headless run when nobody takes the message from the queue. An Antigravity `queued` is final. The message waits in an inbox, and cross-agent doesn't learn when the conversation reads it.
+A Codex `queued` moves on to `done` when the turn that ran the message ends. It stays `queued` while no program takes the message, until a program opens the thread. An Antigravity `queued` is final. The message waits in an inbox, and cross-agent doesn't learn when the conversation reads it.
 
 If `send` or its runner stops before it records how the message ended, `status` reads `failed`. The error is "the sender stopped before the message was handed off" or "the runner stopped while the message was" followed by the last state.
 

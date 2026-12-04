@@ -191,31 +191,20 @@ function queuedTurnEnd(rolloutPath: string, since: number, text: string): "answe
   return "answered";
 }
 
-// Takes a queued item back. Deleting the row succeeds only while nobody has taken it.
-function unqueue(itemId: string): boolean {
-  const d = new DatabaseSync(join(codexHome, "queue_1.sqlite"));
-  try {
-    d.exec("PRAGMA busy_timeout = 5000");
-    return d.prepare("delete from queued_items where id = ?").run(itemId).changes === 1;
-  } finally {
-    d.close();
-  }
-}
+const watchMs = 24 * 3600 * 1000;
 
-// "answered" once a holder ran the item; "unread" when nobody will: the item sat while the thread
-// stayed idle (a live holder takes one within a fraction of a second of going idle), or the holder
-// took it and aborted the turn as it exited.
-async function watchQueued(rolloutPath: string, itemId: string, queuedAt: number, text: string): Promise<"answered" | "unread"> {
-  for (;;) {
+// "answered" once the program holding the thread ran the item; "unread" when that program was a
+// \`codex exec\` run that took the item and aborted the turn as it exited; "waiting" when nobody took
+// it within a day. The item stays in the queue until some program takes it: the Codex app reads an
+// item as soon as it is queued and runs it even if the row is deleted meanwhile, so taking it back
+// to deliver it another way would reach the thread twice.
+async function watchQueued(rolloutPath: string, itemId: string, queuedAt: number, text: string): Promise<"answered" | "unread" | "waiting"> {
+  while (stillQueued(itemId)) {
+    if (Date.now() - queuedAt > watchMs) return "waiting";
     await sleep(1000);
-    if (stillQueued(itemId)) {
-      const quiet = Date.now() - statSync(plainPath(rolloutPath)).mtimeMs > 3000;
-      if (Date.now() - queuedAt > 3000 && quiet && rolloutState(rolloutPath) === "idle" && unqueue(itemId)) return "unread";
-      continue;
-    }
-    await untilIdleAfter(rolloutPath, queuedAt);
-    return queuedTurnEnd(rolloutPath, queuedAt, text) === "aborted" ? "unread" : "answered";
   }
+  await untilIdleAfter(rolloutPath, queuedAt);
+  return queuedTurnEnd(rolloutPath, queuedAt, text) === "aborted" ? "unread" : "answered";
 }
 
 async function runHeadless(t: Row, job: CodexJob, status: (s: Step) => void, log: (s: string) => void): Promise<"done" | "held"> {
@@ -245,17 +234,19 @@ async function runHeadless(t: Row, job: CodexJob, status: (s: Step) => void, log
 // Runs detached from the sender. A headless `codex exec resume` runs the turn as the thread itself;
 // when another program (Codex desktop) holds the thread, that program gets the message through `codex queue`.
 // Never both at once: a headless run would also drain a queued copy and the message would be handled twice.
-// A queued message nobody will read is taken back and run headless.
-export async function deliverCodex(job: CodexJob, status: (s: Step) => void, log: (s: string) => void): Promise<void> {
+// A queued message that a \`codex exec\` holder took and dropped runs headless.
+export async function deliverCodex(job: CodexJob, status: (s: Step) => void, log: (s: string) => void): Promise<"done" | "queued"> {
   const t = findThread(job.threadId);
   if (!t) throw new Error(`Codex thread ${job.threadId} not found`);
   for (;;) {
-    if ((await runHeadless(t, job, status, log)) === "done") return;
+    if ((await runHeadless(t, job, status, log)) === "done") return "done";
     const itemId = await queueMessage(t.id, job.text);
     const queuedAt = Date.now();
     log(`queued as item ${itemId}`);
     status({ state: "queued", detail: "another app has the thread open; it runs the message as its next turn" });
-    if ((await watchQueued(t.rollout_path, itemId, queuedAt, job.text)) === "answered") return;
-    log(`queued item ${itemId} had no reader; running it headless`);
+    const end = await watchQueued(t.rollout_path, itemId, queuedAt, job.text);
+    if (end === "answered") return "done";
+    if (end === "waiting") return "queued";
+    log(`queued item ${itemId} was taken by a run that ended without answering it; running it headless`);
   }
 }

@@ -18,12 +18,9 @@ Codex lets one program at a time write a thread. If another program holds the th
 
 cross-agent never takes both routes for one message. A headless run takes whatever is queued for its thread, so the thread would get the message twice.
 
-A queued message can still go unanswered in two cases, and cross-agent runs the message headless in both:
+A queued message stays in the queue until a program takes it. The Codex app reads a message as soon as it is queued and runs it even if it leaves the queue meanwhile, so cross-agent never takes a queued message back. If the program that held the thread closes it first, the message runs when a program next opens the thread.
 
-- A `codex exec` run that holds the thread takes the queued message when its turn ends, then exits without answering it.
-- The program that held the thread lets go of it before it takes the message. cross-agent takes the message back out of the queue first.
-
-For the first reason, cross-agent's own headless runs into one thread go one at a time, in the order you sent them.
+A `codex exec` run that holds the thread takes the queued message when its turn ends, then exits without answering it. cross-agent then runs the message headless. For this reason, cross-agent's own headless runs into one thread go one at a time, in the order you sent them.
 
 ## A runner takes a headless run to its end
 

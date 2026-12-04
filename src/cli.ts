@@ -284,10 +284,7 @@ const claudeRun = (dir: string) =>
   });
 
 const codexRun = (dir: string) =>
-  runJob<CodexJob>(dir, async (job, status, log) => {
-    await deliverCodex(job, status, log);
-    return "done";
-  });
+  runJob<CodexJob>(dir, (job, status, log) => deliverCodex(job, status, log));
 
 const agyRun = (dir: string) =>
   runJob<AgyJob>(dir, async (job, status, log) => ((await deliverAgyHeadless(job, status, log)) === "ran" ? "done" : "queued"));
