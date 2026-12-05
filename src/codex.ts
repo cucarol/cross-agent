@@ -149,62 +149,20 @@ async function untilIdleAfter(rolloutPath: string, since: number): Promise<void>
   }
 }
 
-// Lines of the rollout written at or after `since`, from its last 4 MB.
-function rolloutSince(rolloutPath: string, since: number): any[] {
-  const file = plainPath(rolloutPath);
-  const size = statSync(file).size;
-  const len = Math.min(size, 4 * 1024 * 1024);
-  const buf = Buffer.alloc(len);
-  const fd = openSync(file, "r");
-  readSync(fd, buf, 0, len, size - len);
-  closeSync(fd);
-  const out: any[] = [];
-  for (const l of buf.toString("utf8").split("\n")) {
-    try {
-      const j = JSON.parse(l);
-      if (Date.parse(j.timestamp) >= since) out.push(j);
-    } catch {}
-  }
-  return out;
-}
-
-// How the queued turn that carried `text` ended: "aborted" when it ended before any output, which
-// is what a headless `codex exec` holder does to an item it takes while exiting.
-function queuedTurnEnd(rolloutPath: string, since: number, text: string): "answered" | "aborted" {
-  const lines = rolloutSince(rolloutPath, since);
-  for (let i = 0; i < lines.length; i++) {
-    const p = lines[i].payload;
-    if (lines[i].type !== "event_msg" || p?.type !== "task_started" || p.turn_attribution?.turn_trigger !== "queue") continue;
-    let ours = false;
-    let output = false;
-    for (let k = i + 1; k < lines.length; k++) {
-      const q = lines[k].payload;
-      if (lines[k].type === "event_msg" && (q?.type === "task_complete" || q?.type === "turn_aborted" || q?.type === "task_started")) {
-        if (ours) return q.type === "turn_aborted" && !output ? "aborted" : "answered";
-        break;
-      }
-      if (lines[k].type !== "response_item") continue;
-      if (q?.type === "message" && q.role === "user" && q.content?.some((c: any) => c.text === text)) ours = true;
-      else if (q?.type !== "message" || q.role === "assistant") output = true;
-    }
-  }
-  return "answered";
-}
-
 const watchMs = 24 * 3600 * 1000;
 
-// "answered" once the program holding the thread ran the item; "unread" when that program was a
-// \`codex exec\` run that took the item and aborted the turn as it exited; "waiting" when nobody took
-// it within a day. The item stays in the queue until some program takes it: the Codex app reads an
-// item as soon as it is queued and runs it even if the row is deleted meanwhile, so taking it back
-// to deliver it another way would reach the thread twice.
-async function watchQueued(rolloutPath: string, itemId: string, queuedAt: number, text: string): Promise<"answered" | "unread" | "waiting"> {
+// "taken" once a program took the item from the queue and the thread went idle after it; "waiting"
+// when nobody took it within a day. Whatever happens to the item after that, cross-agent never sends
+// the message again: the Codex app reads an item as soon as it is queued and runs it even if the row
+// is deleted meanwhile, and a turn it stops looks the same as one a `codex exec` run dropped, so a
+// second delivery could reach the thread twice.
+async function watchQueued(rolloutPath: string, itemId: string, queuedAt: number): Promise<"taken" | "waiting"> {
   while (stillQueued(itemId)) {
     if (Date.now() - queuedAt > watchMs) return "waiting";
     await sleep(1000);
   }
   await untilIdleAfter(rolloutPath, queuedAt);
-  return queuedTurnEnd(rolloutPath, queuedAt, text) === "aborted" ? "unread" : "answered";
+  return "taken";
 }
 
 async function runHeadless(t: Row, job: CodexJob, status: (s: Step) => void, log: (s: string) => void): Promise<"done" | "held"> {
@@ -233,20 +191,14 @@ async function runHeadless(t: Row, job: CodexJob, status: (s: Step) => void, log
 
 // Runs detached from the sender. A headless `codex exec resume` runs the turn as the thread itself;
 // when another program (Codex desktop) holds the thread, that program gets the message through `codex queue`.
-// Never both at once: a headless run would also drain a queued copy and the message would be handled twice.
-// A queued message that a \`codex exec\` holder took and dropped runs headless.
+// Never both, and never twice: a headless run would also drain a queued copy.
 export async function deliverCodex(job: CodexJob, status: (s: Step) => void, log: (s: string) => void): Promise<"done" | "queued"> {
   const t = findThread(job.threadId);
   if (!t) throw new Error(`Codex thread ${job.threadId} not found`);
-  for (;;) {
-    if ((await runHeadless(t, job, status, log)) === "done") return "done";
-    const itemId = await queueMessage(t.id, job.text);
-    const queuedAt = Date.now();
-    log(`queued as item ${itemId}`);
-    status({ state: "queued", detail: "another app has the thread open; it runs the message as its next turn" });
-    const end = await watchQueued(t.rollout_path, itemId, queuedAt, job.text);
-    if (end === "answered") return "done";
-    if (end === "waiting") return "queued";
-    log(`queued item ${itemId} was taken by a run that ended without answering it; running it headless`);
-  }
+  if ((await runHeadless(t, job, status, log)) === "done") return "done";
+  const itemId = await queueMessage(t.id, job.text);
+  const queuedAt = Date.now();
+  log(`queued as item ${itemId}`);
+  status({ state: "queued", detail: "another app has the thread open; it runs the message as its next turn" });
+  return (await watchQueued(t.rollout_path, itemId, queuedAt)) === "taken" ? "done" : "queued";
 }

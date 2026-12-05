@@ -794,7 +794,8 @@ process.stdin.on("end", () => {
 
 // The Codex app holding a thread: it reads a queued item as soon as the row appears and runs it as
 // the thread's next turn about 3.5 seconds later, whether or not the row is still there by then.
-function fakeCodexApp(threadId, rollout) {
+// It waits while \`ready\` says no (a turn in progress); with \`abort\` the turn stops before any answer.
+function fakeCodexApp(threadId, rollout, { abort = false, ready = () => true } = {}) {
   const seen = new Map();
   const ran = [];
   const line = (type, payload) => JSON.stringify({ timestamp: new Date().toISOString(), type, payload }) + "\n";
@@ -805,7 +806,7 @@ function fakeCodexApp(threadId, rollout) {
       for (const r of q.prepare("select id, payload_json from queued_items where thread_id = ?").all(threadId))
         if (!seen.has(r.id)) seen.set(r.id, { text: JSON.parse(r.payload_json).UserInput.content[0].text, at: Date.now() });
       for (const [id, item] of seen) {
-        if (item.ran || Date.now() - item.at < 3500) continue;
+        if (item.ran || Date.now() - item.at < 3500 || !ready()) continue;
         item.ran = true;
         q.prepare("delete from queued_items where id = ?").run(id);
         ran.push(id);
@@ -813,8 +814,10 @@ function fakeCodexApp(threadId, rollout) {
           rollout,
           line("event_msg", { type: "task_started", turn_attribution: { turn_trigger: "queue" } }) +
             line("response_item", { type: "message", role: "user", content: [{ type: "input_text", text: item.text }] }) +
-            line("response_item", { type: "message", role: "assistant", content: [{ type: "output_text", text: "ok" }] }) +
-            line("event_msg", { type: "task_complete" }),
+            (abort
+              ? line("event_msg", { type: "turn_aborted" })
+              : line("response_item", { type: "message", role: "assistant", content: [{ type: "output_text", text: "ok" }] }) +
+                line("event_msg", { type: "task_complete" })),
         );
       }
     } catch {
@@ -966,6 +969,41 @@ test("a message queued for the app that holds a Codex thread reaches the thread 
     assert.equal(out.state, "queued");
     assert.equal((await statusOnce(out.messageId, "done", env)).state, "done");
     await new Promise((res) => setTimeout(res, 4000));
+    assert.equal(app.ran.length, 1);
+  } finally {
+    app.stop();
+  }
+});
+
+test("a queued message whose turn the app stops before any answer is not queued again", async () => {
+  const { threadId, env, rollout } = fakeCodex();
+  const app = fakeCodexApp(threadId, rollout, { abort: true });
+  try {
+    const r = await run(["send", threadId, "--as", "tester", "--json", "stopped once"], { env: { ...env, FAKE_CODEX_HELD: "1" } });
+    assert.equal(JSON.parse(r.stdout).state, "queued", r.stderr);
+    assert.equal((await statusOnce(JSON.parse(r.stdout).messageId, "done", env)).state, "done");
+    await new Promise((res) => setTimeout(res, 5000));
+    assert.equal(app.ran.length, 1);
+  } finally {
+    app.stop();
+  }
+});
+
+test("a message queued while the thread is busy runs once, after the turn in progress", async () => {
+  const { threadId, env, rollout } = fakeCodex();
+  const line = (payload) => JSON.stringify({ timestamp: new Date().toISOString(), type: "event_msg", payload }) + "\n";
+  appendFileSync(rollout, line({ type: "task_started", turn_attribution: { turn_trigger: "composer" } }));
+  let busy = true;
+  const app = fakeCodexApp(threadId, rollout, { ready: () => !busy });
+  try {
+    const r = await run(["send", threadId, "--as", "tester", "--json", "after the turn"], { env: { ...env, FAKE_CODEX_HELD: "1" } });
+    const out = JSON.parse(r.stdout);
+    assert.equal(out.state, "queued", r.stderr);
+    await new Promise((res) => setTimeout(res, 6000));
+    appendFileSync(rollout, line({ type: "task_complete" }));
+    busy = false;
+    assert.equal((await statusOnce(out.messageId, "done", env)).state, "done");
+    await new Promise((res) => setTimeout(res, 5000));
     assert.equal(app.ran.length, 1);
   } finally {
     app.stop();

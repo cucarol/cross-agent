@@ -16,11 +16,11 @@ If no program has the thread open, cross-agent runs the message as the thread's 
 
 Codex lets one program at a time write a thread. If another program holds the thread, Codex refuses the headless run. That program is usually Codex desktop with the thread open. cross-agent then puts the message in Codex's queue with `codex queue`. The program that holds the thread runs the message as the thread's next turn. It runs the message at once if the thread is idle, or after the current turn if the thread is busy. The message shows as a user message that starts with "Message from". A queued message carries pictures as file paths, because `codex queue` takes only text.
 
-cross-agent never takes both routes for one message. A headless run takes whatever is queued for its thread, so the thread would get the message twice.
+cross-agent delivers each message to a thread once. It never takes both routes for one message, because a headless run takes whatever is queued for its thread.
 
-A queued message stays in the queue until a program takes it. The Codex app reads a message as soon as it is queued and runs it even if it leaves the queue meanwhile, so cross-agent never takes a queued message back. If the program that held the thread closes it first, the message runs when a program next opens the thread.
+A queued message stays in the queue until a program takes it, and cross-agent never sends it again. The Codex app reads a message as soon as it is queued and runs it even if it leaves the queue meanwhile. If the program that held the thread closes it first, the message runs when a program next opens the thread. A `codex exec` run that holds the thread can take the queued message as its turn ends and exit without answering it. The message then waits in the thread's history until the thread's next turn.
 
-A `codex exec` run that holds the thread takes the queued message when its turn ends, then exits without answering it. cross-agent then runs the message headless. For this reason, cross-agent's own headless runs into one thread go one at a time, in the order you sent them.
+cross-agent's own headless runs into one thread go one at a time, in the order you sent them.
 
 ## A runner takes a headless run to its end
 
