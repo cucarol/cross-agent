@@ -34,7 +34,7 @@ export function removeMessage(dir: string): void {
   rmSync(dir, { recursive: true, force: true });
 }
 
-export type OutcomeState = "pending" | "waiting" | "started" | "queued" | "delivered" | "done" | "failed";
+export type OutcomeState = "pending" | "waiting" | "started" | "queued" | "delivered" | "done" | "held" | "failed";
 // pid is the process still working on the message: send itself until it hands the message off, then the runner.
 export type Step = { state: OutcomeState; detail?: string; error?: string; pid?: number; sender?: boolean };
 export type Outcome = Step & { messageId: string; to: string; host?: Host; at: string };

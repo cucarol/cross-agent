@@ -25,14 +25,14 @@ const usage = `cross-agent: send a message into another Agent session on this ma
       The sender is the session that runs the command; --from-name renames it, --as <name> sends as
       a program of that name instead, with no session.
       The message ends with a line saying how to answer through cross-agent; --reply replaces it, --no-reply leaves it out.
-      Ends within 90 seconds. Exits 0 when delivered, 1 when not delivered, 3 when a runner still
-      starts the session to run it. --json prints {messageId, state, detail}.
+      Ends within 90 seconds. Exits 0 when delivered, 1 when not delivered or held for the user's
+      approval, 3 when a runner still starts the session to run it. --json prints {messageId, state, detail}.
       --id gives the message an id of your own, a lowercase UUID, so you can follow it with status
       even before send ends.
 
   cross-agent status <message id> [--json]
       What became of a message sent in the last 7 days: pending, waiting, started, queued,
-      delivered, done or failed.
+      delivered, done, held or failed.
 
   cross-agent self [--json]
       The session this command runs in: id, host, name. Exits 1 outside any session.`;
@@ -77,7 +77,7 @@ function composeBody(text: string, from: Sender, header: boolean, files: string[
 
 // The whole of send, its checks included, ends within this; a runner still at work then keeps going.
 const sendTimeoutMs = 90_000;
-const exitCode = { delivered: 0, started: 0, queued: 0, done: 0, pending: 3, waiting: 3, failed: 1 } as const;
+const exitCode = { delivered: 0, started: 0, queued: 0, done: 0, pending: 3, waiting: 3, held: 1, failed: 1 } as const;
 
 async function waitForRunner(msgId: string, deadline: number): Promise<Step> {
   for (;;) {
@@ -151,7 +151,7 @@ async function send(args: string[]): Promise<number> {
   }
   const who = to && `${to.name ?? "(untitled)"} (${hostLabel[to.host]} ${to.id})`;
   if (refused) console.error(detail);
-  else if (step.state === "failed") console.error(`Not delivered to ${who}: ${detail}. Message ${msgId}.`);
+  else if (exitCode[step.state] === 1) console.error(`Not delivered to ${who}: ${detail}. Message ${msgId}.`);
   else if (exitCode[step.state] === 3)
     console.log(`Accepted for ${who}: ${detail}. Message ${msgId}; its outcome: cross-agent status ${msgId}`);
   else console.log(`Sent to ${who}: ${detail}. Message ${msgId}.`);
@@ -196,7 +196,7 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
   const o: Outgoing = { to, from, body: composeBody(text, from, to.host !== "claude-code" || headless, files, reply), files, msgId };
   const log = join(dir, "log.txt");
   const sent = (r: SendResult): Step => {
-    const step: Step = { state: "delivered", detail: r.note };
+    const step: Step = { state: r.held ? "held" : "delivered", detail: r.note };
     note(msgId, { ...step, to: to.id, host: to.host });
     return step;
   };

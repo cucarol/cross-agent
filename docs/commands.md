@@ -78,9 +78,12 @@ A program that a session starts inherits the session's environment. Without `--a
 | 0 | `queued` | The program that has the conversation open runs the message as its next turn. |
 | 3 | `pending` | A runner is starting the session to run the message. |
 | 3 | `waiting` | A runner runs the message after an earlier message to the same session. |
+| 1 | `held` | The running session holds the message until the user approves it there. Its agent has not read it. |
 | 1 | `failed` | The message was not delivered. `send` prints the reason. |
 
 With code 3 the message is on its way, and `cross-agent status` reports how it ends.
+
+A Claude Code session that doesn't run in bypass mode holds a message from cross-agent and asks the user whether to deliver it. `send` reads this from the session's transcript within a few seconds of writing the message. Sending the message again adds a second held copy. A session started in bypass mode takes messages without asking.
 
 `send` writes the message's record as `pending` before it does anything else. A program that picks the id with `--id` and keeps it first can follow the message with `status`, even if the program stops before `send` ends.
 
@@ -100,7 +103,10 @@ With code 3 the message is on its way, and `cross-agent status` reports how it e
 | `queued` | The program that has the conversation open runs the message as its next turn. |
 | `delivered` | The running session has the message. |
 | `done` | The turn that ran the message has ended. |
+| `held` | The running session holds the message until the user approves it there. |
 | `failed` | The message was not delivered. `error` gives the reason. |
+
+A `held` is final. cross-agent doesn't learn whether the user delivers the message or denies it.
 
 A Codex `queued` moves on to `done` once a program takes the message and the thread's turn ends. It stays `queued` while no program takes the message, until a program opens the thread. An Antigravity `queued` is final. The message waits in an inbox, and cross-agent doesn't learn when the conversation reads it.
 

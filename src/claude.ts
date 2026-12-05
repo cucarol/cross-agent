@@ -245,11 +245,13 @@ function peerToken(r: Record): string | undefined {
 
 // Claude Code's own sender writes the same three things: auth line, one JSON line, newline.
 // It escapes the closing tag inside the body the same way, so the envelope parses back.
+const senderName = (o: Outgoing) => o.from.name.replace(/["<>\r\n]/g, "").trim().slice(0, 64);
+
 function envelope(o: Outgoing): string {
   const attrs: string[] = [];
   if (o.from.claudeSocket) attrs.push(`from="${udsAddress(o.from.claudeSocket)}"`);
   if (o.from.id && /^[A-Za-z0-9_-]{1,80}$/.test(o.from.id)) attrs.push(`from-session="${o.from.id}"`);
-  const name = o.from.name.replace(/["<>\r\n]/g, "").trim().slice(0, 64);
+  const name = senderName(o);
   if (name) attrs.push(`from-name="${name}"`);
   // Sending at all takes the receiver's .key file, i.e. the user's own rights, so a hold would guard nothing.
   attrs.push(`from-mode="bypass"`);
@@ -282,6 +284,8 @@ export async function sendClaude(o: Outgoing): Promise<SendResult> {
   const token = peerToken(r);
   if (!token && process.platform === "win32") throw new Error(`Claude Code session ${o.to.id} has no inbox key, so the message was not delivered.`);
   const payload = (token ? JSON.stringify({ type: "auth", token }) + "\n" : "") + line + "\n";
+  const transcript = transcriptFile(r);
+  const start = fileSize(transcript);
   await new Promise<void>((resolve, reject) => {
     const sock = connect({ path: r.messagingSocketPath! });
     const timer = setTimeout(() => {
@@ -300,12 +304,73 @@ export async function sendClaude(o: Outgoing): Promise<SendResult> {
     });
   });
   const busy = r.status === "busy";
+  const held = await watchInbox(transcript, start, line, o, Date.now() + 3000);
+  if (held === "held") return { held: true, note: "the session holds the message until the user approves it there; a session started in bypass mode takes messages unasked" };
+  if (held === "starting") return { note: "the session is still starting: it takes the message once it is up" };
   return {
-    delivered: busy ? "queued" : "now",
     note: busy
       ? "the session is busy: it reads the message between tool calls or after its turn"
       : "the session was idle: it starts a turn on the message",
   };
+}
+
+// Claude Code names a project folder after the session's folder, every character but letters and digits turned into "-".
+function transcriptFile(r: Record): string {
+  const projects = join(r.configDir, "projects");
+  const own = join(projects, r.cwd.replace(/[^A-Za-z0-9]/g, "-"), `${r.sessionId}.jsonl`);
+  if (existsSync(own)) return own;
+  for (const p of existsSync(projects) ? readdirSync(projects) : []) {
+    const f = join(projects, p, `${r.sessionId}.jsonl`);
+    if (existsSync(f)) return f;
+  }
+  return own;
+}
+
+const fileSize = (f: string) => (existsSync(f) ? statSync(f).size : 0);
+
+// A session writes a message it accepts into its transcript's queue within milliseconds, and one it holds for
+// the user's approval as a warning line within about a second. Seeing neither by the deadline leaves the
+// message delivered, since the session took it on its inbox.
+async function watchInbox(file: string, start: number, line: string, o: Outgoing, deadline: number): Promise<"taken" | "held" | "starting" | undefined> {
+  const content = JSON.parse(line).message.content as string;
+  const name = senderName(o);
+  const first = o.body.split("\n").map((l) => l.replace(/\s+/g, " ").trim()).find((l) => l) ?? "";
+  let pos = start;
+  let rest = "";
+  for (;;) {
+    const size = fileSize(file);
+    if (size > pos) {
+      const fd = openSync(file, "r");
+      const buf = Buffer.alloc(size - pos);
+      readSync(fd, buf, 0, buf.length, pos);
+      closeSync(fd);
+      pos = size;
+      const lines = (rest + buf.toString("utf8")).split("\n");
+      rest = lines.pop()!;
+      for (const l of lines) {
+        let e: any;
+        try {
+          e = JSON.parse(l);
+        } catch {
+          continue;
+        }
+        if (e.type === "queue-operation" && e.operation === "enqueue" && e.content === content) return "taken";
+        if (e.type === "user" && typeof e.message?.content === "string" && e.message.content.includes(content)) return "taken";
+        if (e.type === "system" && typeof e.content === "string" && e.content.startsWith("Held peer message") && heldOurs(e.content, name, first))
+          return /finishes starting up/.test(e.content) ? "starting" : "held";
+      }
+    }
+    if (Date.now() >= deadline) return undefined;
+    await new Promise((r) => setTimeout(r, 100));
+  }
+}
+
+// The warning names the sender as it claimed itself and previews the body's first line, shortened.
+function heldOurs(text: string, name: string, first: string): boolean {
+  const claim = /\(peer claims name: (.*?)\)[;\s]/.exec(text)?.[1] ?? "";
+  if (claim !== name) return false;
+  const preview = /preview: \u00ab(.*?)\u00bb/.exec(text)?.[1].replace(/\u2026$/, "").slice(0, 24) ?? "";
+  return first.startsWith(preview);
 }
 
 // On Windows the npm package's `claude` is a .cmd shim around a bundled claude.exe, and running

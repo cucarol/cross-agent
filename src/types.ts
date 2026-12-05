@@ -25,4 +25,5 @@ export type Outgoing = {
   msgId: string;
 };
 
-export type SendResult = { delivered: "now" | "queued"; note: string };
+// held: the session took the message but keeps it from its agent until the user approves it there.
+export type SendResult = { note: string; held?: boolean };

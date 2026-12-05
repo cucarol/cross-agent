@@ -236,7 +236,6 @@ export async function sendDsh(o: Outgoing): Promise<SendResult> {
     }
     if (r.ok) {
       return {
-        delivered: "now",
         note:
           r.how === "busy"
             ? "the session is busy: it reads the message at its next step"
