@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { appendFileSync, copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, constants, copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -812,6 +812,17 @@ process.stdin.on("end", () => {
     console.error("the fake turn broke");
     process.exit(1);
   }
+  // With LOCK in the message, another program holds the message's record shut while the turn starts.
+  if (text.includes("LOCK")) {
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const msgId = path.basename(path.dirname(process.env.CROSS_AGENT_LOG));
+    const fd = fs.openSync(path.join(process.env.USERPROFILE || process.env.HOME, ".cross-agent", "outcomes", msgId + ".json"), fs.constants.O_RDONLY | 0x10000000);
+    setTimeout(() => fs.closeSync(fd), 2500);
+    console.log(JSON.stringify({ type: "turn.started" }));
+    setTimeout(() => process.exit(0), 4000);
+    return;
+  }
   console.log(JSON.stringify({ type: "turn.started" }));
   setTimeout(() => process.exit(0), 1500);
 });
@@ -886,6 +897,67 @@ test("a woken turn: send exits 0 once it starts, and status reads done when it e
   assert.equal(s.state, "done");
   assert.equal(s.pid, undefined);
   assert.equal(existsSync(join(home, ".cross-agent", "messages", out.messageId)), false);
+});
+
+// Windows refuses to replace a file another process has open; an exclusive open stands in for a
+// reader that holds the record at the wrong moment.
+const exclusive = (file) => openSync(file, constants.O_RDONLY | 0x10000000);
+
+test("a runner whose record is held shut while the turn starts still runs the message to done", { skip: process.platform !== "win32" }, async () => {
+  const { threadId, env } = fakeCodex();
+  const r = await run(["send", threadId, "--as", "tester", "--json", "LOCK this"], { env });
+  assert.equal(r.code, 0, r.stderr);
+  const out = JSON.parse(r.stdout);
+  assert.notEqual(out.state, "failed");
+  assert.equal((await statusOnce(out.messageId, "done", env)).state, "done");
+});
+
+test("a record held shut for a moment after delivery is written once it is free", { skip: process.platform !== "win32" }, async () => {
+  const sessionId = randomUUID();
+  const msgId = randomUUID();
+  const file = join(home, ".cross-agent", "outcomes", `${msgId}.json`);
+  const pipe = pipeName("claude-lock");
+  const answer = claudeAnswers(sessionId, "taken");
+  const { server } = await pipeServer(pipe, 2, (sock, lines) => {
+    const fd = exclusive(file);
+    setTimeout(() => closeSync(fd), 300);
+    answer(sock, lines);
+  });
+  const cleanup = writeClaudeRecord(sessionId, pipe);
+  try {
+    const r = await run(["send", sessionId, "--as", "tester", "--id", msgId, "--json", "hello"]);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(JSON.parse(r.stdout).state, "delivered");
+    assert.equal(r.stderr, "");
+    assert.equal(JSON.parse((await run(["status", msgId, "--json"])).stdout).state, "delivered");
+  } finally {
+    server.close();
+    cleanup();
+  }
+});
+
+test("a record that stays shut after delivery leaves a warning, and send still reports delivered", { skip: process.platform !== "win32" }, async () => {
+  const sessionId = randomUUID();
+  const msgId = randomUUID();
+  const file = join(home, ".cross-agent", "outcomes", `${msgId}.json`);
+  const pipe = pipeName("claude-shut");
+  const answer = claudeAnswers(sessionId, "taken");
+  let fd;
+  const { server } = await pipeServer(pipe, 2, (sock, lines) => {
+    fd = exclusive(file);
+    answer(sock, lines);
+  });
+  const cleanup = writeClaudeRecord(sessionId, pipe);
+  try {
+    const r = await run(["send", sessionId, "--as", "tester", "--id", msgId, "--json", "hello"]);
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(JSON.parse(r.stdout).state, "delivered");
+    assert.match(r.stderr, new RegExp(`^Warning: the record of message ${msgId} was not written`));
+  } finally {
+    if (fd !== undefined) closeSync(fd);
+    server.close();
+    cleanup();
+  }
 });
 
 test("a message behind an earlier one: send exits 3 and the runner still delivers it", async () => {

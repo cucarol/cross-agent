@@ -71,7 +71,27 @@ export function recordOutcome(msgId: string, step: Step & { to?: string; host?: 
   // A reader polls this file while a runner writes it, so the new copy replaces it whole.
   const tmp = `${outcomeFile(msgId)}.${process.pid}.tmp`;
   writeFileSync(tmp, text);
-  renameSync(tmp, outcomeFile(msgId));
+  try {
+    replaceFile(tmp, outcomeFile(msgId));
+  } catch (e) {
+    rmSync(tmp, { force: true });
+    throw e;
+  }
+}
+
+// Windows refuses to replace a file that another process has open, as a reader polling a record
+// does for a moment every few hundred milliseconds. graceful-fs retries its async rename the same way.
+export function replaceFile(from: string, to: string): void {
+  const until = Date.now() + 2000;
+  for (let wait = 5; ; wait = Math.min(wait * 2, 100)) {
+    try {
+      return renameSync(from, to);
+    } catch (e) {
+      const code = (e as NodeJS.ErrnoException).code ?? "";
+      if (!["EPERM", "EACCES", "EBUSY"].includes(code) || Date.now() >= until) throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait);
+    }
+  }
 }
 
 export function alive(pid: number): boolean {
@@ -83,7 +103,8 @@ export function alive(pid: number): boolean {
   }
 }
 
-// A process that died while it held the message wrote no last step.
+// A process that died while it held the message wrote no last step. Once a turn has started on the
+// message, or the message waits in a queue, the session has it whatever became of the runner.
 export function readOutcome(msgId: string): Outcome | undefined {
   let o: Outcome;
   try {
@@ -91,9 +112,10 @@ export function readOutcome(msgId: string): Outcome | undefined {
   } catch {
     return undefined;
   }
-  if (o.pid && !alive(o.pid))
-    return { ...o, state: "failed", error: o.sender ? "the sender stopped before the message was handed off" : `the runner stopped while the message was ${o.state}` };
-  return o;
+  if (!o.pid || alive(o.pid)) return o;
+  const { pid, sender, ...rest } = o;
+  if (o.state === "started" || o.state === "queued") return { ...rest, detail: `${o.detail ?? o.state}; the runner stopped before it learned more` };
+  return { ...rest, state: "failed", error: o.sender ? "the sender stopped before the message was handed off" : `the runner stopped while the message was ${o.state}` };
 }
 
 // A watcher that died leaves its copies behind; they go two days later. Outcomes stay a week.

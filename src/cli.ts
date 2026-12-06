@@ -99,18 +99,24 @@ function detach(args: string[], log: string): void {
 }
 
 // A sandboxed sender may be unable to write the store; the message goes all the same.
+let recording = true;
 function claim(msgId: string, to: string): boolean {
   try {
     return claimOutcome(msgId, { state: "pending", detail: "send is checking the session", to, pid: process.pid, sender: true });
   } catch {
+    recording = false;
     return true;
   }
 }
 
+// What send prints follows the message; a record it fails to write only leaves status behind.
 function note(msgId: string, step: Parameters<typeof recordOutcome>[1]): void {
   try {
     recordOutcome(msgId, step);
-  } catch {}
+  } catch (e) {
+    if (recording) console.error(`Warning: the record of message ${msgId} was not written (${(e as Error).message}); status may not know how it went.`);
+    recording = false;
+  }
 }
 
 async function send(args: string[]): Promise<number> {
@@ -255,8 +261,16 @@ function logger(): (s: string) => void {
 async function runJob<J>(dir: string, work: (job: J, status: (s: Step) => void, log: (s: string) => void) => Promise<"done" | "queued">): Promise<number> {
   const log = logger();
   const msgId = basename(dir);
+  // A record the runner fails to write must not end the run: the message's fate is the session's.
+  const keep = (s: Step) => {
+    try {
+      recordOutcome(msgId, s);
+    } catch (e) {
+      log(`the record of the ${s.state} step was not written: ${(e as Error).message}`);
+    }
+  };
   const status = (s: Step) => {
-    recordOutcome(msgId, { ...s, pid: process.pid });
+    keep({ ...s, pid: process.pid });
     log(JSON.stringify(s));
   };
   status({ state: "pending", detail: "the runner is starting the session; it runs the message once the session is up" });
@@ -264,14 +278,14 @@ async function runJob<J>(dir: string, work: (job: J, status: (s: Step) => void, 
     const job = JSON.parse(readFileSync(join(dir, "job.json"), "utf8")) as J;
     if ((await work(job, status, log)) === "queued") {
       // A message left in an inbox may name attachments in this folder; the sweep takes them later.
-      recordOutcome(msgId, { state: "queued", detail: readOutcome(msgId)?.detail });
+      keep({ state: "queued", detail: readOutcome(msgId)?.detail });
       return 0;
     }
-    recordOutcome(msgId, { state: "done", detail: "the turn that read the message ended" });
+    keep({ state: "done", detail: "the turn that read the message ended" });
     removeMessage(dir);
     return 0;
   } catch (e) {
-    recordOutcome(msgId, { state: "failed", error: (e as Error).message });
+    keep({ state: "failed", error: (e as Error).message });
     log(`failed: ${(e as Error).message}`);
     return 1;
   }

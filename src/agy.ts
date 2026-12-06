@@ -1,11 +1,11 @@
 import { spawn } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { takeTurn } from "./turns.ts";
 import type { Outgoing, SendResult, Session } from "./types.ts";
-import type { Step } from "./store.ts";
+import { replaceFile, type Step } from "./store.ts";
 
 // agy keeps the conversations of its terminal (the CLI) and of the Antigravity app in two stores.
 const gemini = join(homedir(), ".gemini");
@@ -216,7 +216,7 @@ function leaveInInbox(id: string, msgId: string, body: string): void {
   mkdirSync(dir, { recursive: true });
   const tmp = join(dir, `${msgId}.tmp`);
   writeFileSync(tmp, body);
-  renameSync(tmp, join(dir, `${msgId}.txt`));
+  replaceFile(tmp, join(dir, `${msgId}.txt`));
 }
 
 // The app's language server holds every app conversation while the app runs, whether a window

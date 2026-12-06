@@ -21,6 +21,20 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
+// Windows refuses to replace a file that another process has open, as a sender reading the record
+// does for a moment. graceful-fs retries its async rename the same way.
+function replaceFile(from, to) {
+  const until = Date.now() + 2000;
+  for (let wait = 5; ; wait = Math.min(wait * 2, 100)) {
+    try {
+      return renameSync(from, to);
+    } catch (err) {
+      if (!['EPERM', 'EACCES', 'EBUSY'].includes(err?.code) || Date.now() >= until) throw err;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, wait);
+    }
+  }
+}
+
 export const name = 'cross-agent';
 export const inject = ['agents', 'tools'];
 
@@ -229,7 +243,7 @@ export function apply(ctx) {
       try {
         // A copy taking over rewrites the record while senders may read it, so it lands whole.
         writeFileSync(`${record}.tmp`, JSON.stringify({ pid: process.pid, pipe, token, startedAt: Date.now() }), { mode: 0o600 });
-        renameSync(`${record}.tmp`, record);
+        replaceFile(`${record}.tmp`, record);
       } catch (err) {
         warn(`cross-agent: could not write ${record}: ${err?.message ?? err}`);
       }

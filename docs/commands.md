@@ -110,7 +110,9 @@ A `held` is final. cross-agent doesn't learn whether the user delivers the messa
 
 A Codex `queued` moves on to `done` once a program takes the message and the thread's turn ends. It stays `queued` while no program takes the message, until a program opens the thread. An Antigravity `queued` is final. The message waits in an inbox, and cross-agent doesn't learn when the conversation reads it.
 
-If `send` or its runner stops before it records how the message ended, `status` reads `failed`. The error is "the sender stopped before the message was handed off" or "the runner stopped while the message was" followed by the last state.
+If `send` or its runner stops before it records how the message ended, `status` reads `failed`. The error is "the sender stopped before the message was handed off" or "the runner stopped while the message was" followed by the last state. A runner that stops after `started` or `queued` leaves that state, since the session has the message.
+
+The exit code and state of `send` follow what happened to the message. If `send` can't write the message's record, it prints a warning on standard error, and `status` may lag behind.
 
 `status` exits with code 1 when it has no record of the id: the id was never sent, or its record is older than 7 days. Such a message is no longer known. The exit code doesn't mean that the message failed.
 

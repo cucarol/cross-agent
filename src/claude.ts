@@ -1,13 +1,13 @@
 import { spawn, spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { homedir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { takeTurn } from "./turns.ts";
 import type { Outgoing, SendResult, Session } from "./types.ts";
-import type { Step } from "./store.ts";
+import { replaceFile, type Step } from "./store.ts";
 
 const defaultHome = join(homedir(), ".claude");
 const samePath = (p: string) => (process.platform === "win32" ? resolve(p).toLowerCase() : resolve(p));
@@ -108,7 +108,7 @@ function saveCache() {
     mkdirSync(join(homedir(), ".cross-agent"), { recursive: true });
     const tmp = `${cacheFile}.${process.pid}`;
     writeFileSync(tmp, JSON.stringify(live));
-    renameSync(tmp, cacheFile);
+    replaceFile(tmp, cacheFile);
   } catch {}
 }
 
