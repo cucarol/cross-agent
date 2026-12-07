@@ -13,20 +13,20 @@ A Claude Code session, a Codex thread, and a conversation in the Antigravity app
 
 ### Install in Claude Code
 
-Add the cross-agent marketplace, then install the plugin:
+Add the cucai marketplace, then install the plugin:
 
 ```shell
-claude plugin marketplace add cucarol/cross-agent
-claude plugin install cross-agent@cross-agent
+claude plugin marketplace add cucarol/cucai
+claude plugin install cross-agent@cucai
 ```
 
 ### Install in Codex
 
-Add the cross-agent marketplace, then install the plugin:
+Add the cucai marketplace, then install the plugin:
 
 ```shell
-codex plugin marketplace add cucarol/cross-agent
-codex plugin add cross-agent@cross-agent
+codex plugin marketplace add cucarol/cucai
+codex plugin add cross-agent@cucai
 ```
 
 ### Install in DeepSeek Harness
@@ -66,7 +66,7 @@ The plugin gives Antigravity agents the `cross-agent` skill. It also gives a con
 
 ### Put cross-agent on your PATH
 
-To run `cross-agent` from a terminal, run `npm link` in your clone.
+To run `cross-agent` from a terminal, clone the repository and run `npm link` in the clone.
 
 ## Send a message
 
@@ -96,17 +96,19 @@ cross-agent has these requirements:
 
 CI runs the tests on Windows, macOS, and Linux, with Node 24 and Node 25. cross-agent was checked with the real hosts on Windows 11, with these versions:
 
-- Claude Code 2.1.331, in Claude desktop 7.37095.0.
-- Codex CLI 0.172.0 and Codex desktop 26.1120.6357.0.
+- Claude Code 2.1.336, in Claude desktop 18.35363.2.0.
+- Codex CLI 0.172.0 and Codex desktop 26.1201.5006.0.
 - DeepSeek Harness CLI 0.2.1-rc.2 and DeepSeek Harness Desktop 0.2.1-rc.3.
 - Antigravity CLI 1.5.20 and the Antigravity app 2.36.0.
 - Node 24.21 and Node 25.2.
+
+The route through the Codex desktop app was checked on Windows only.
 
 cross-agent reads files that the hosts don't document, so a host update can break it.
 
 ## Development
 
-`npm test` runs the tests. `npm run typecheck` installs TypeScript and Node's types into `node_modules` without adding them to `package.json`, then checks the source files.
+`npm test` runs the tests. `npm run typecheck` installs TypeScript and Node's types into `node_modules` without adding them to `package.json`, then checks the source files. CI runs both on Windows, macOS, and Linux when you start it with `gh workflow run ci.yml`.
 
 ## License
 

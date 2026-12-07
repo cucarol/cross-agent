@@ -135,6 +135,6 @@ A DSH agent's shell can't run cross-agent. The DSH plugin gives each DSH session
 
 A program runs cross-agent as `node <cross-agent folder>/bin/cross-agent.mjs <command>`, with Node 24 or later. This starts without a shell, for example with Node's `execFile`. The `cross-agent` command that npm installs is a `.cmd` file on Windows, and only a shell can start it.
 
-A program carries its own copy of cross-agent: the folders `src`, `bin`, and `dsh`, and the file `package.json`. The copy runs as it is, with no install step. To update it, copy the folders again from a newer cross-agent.
+A program carries its own copy of cross-agent: the folders `src`, `bin`, and `dsh`, and the files `package.json` and `LICENSE`. The copy runs as it is, with no install step. To update it, copy the folders again from a newer cross-agent.
 
 A program learns the result from the exit code and from `--json`. `self` exits with code 0 in a session and with code 1 outside one. `send` exits with code 0, 1, or 3, as the table under [send](#send) shows. After code 3, the program asks `cross-agent status <message id>` later for the outcome. A program that must not lose track of a message stores an id first and passes it with `--id`.
