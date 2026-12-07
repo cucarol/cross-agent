@@ -1,0 +1,14 @@
+{
+  "name": "cross-agent",
+  "owner": {
+    "name": "cucarol"
+  },
+  "description": "Send a message from one Agent session into another on this machine, across Claude Code, Codex, DeepSeek Harness and Antigravity.",
+  "plugins": [
+    {
+      "name": "cross-agent",
+      "source": "./",
+      "description": "Send a message from one Agent session into another on this machine, across Claude Code, Codex, DeepSeek Harness and Antigravity."
+    }
+  ]
+}

@@ -6,8 +6,7 @@
   "license": "MIT",
   "repository": {
     "type": "git",
-    "url": "git+https://github.com/cucarol/cucai.git",
-    "directory": "cross-agent"
+    "url": "git+https://github.com/cucarol/cross-agent.git"
   },
   "type": "module",
   "bin": {

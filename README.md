@@ -13,20 +13,20 @@ A Claude Code session, a Codex thread, and a conversation in the Antigravity app
 
 ### Install in Claude Code
 
-Add the cucai marketplace, then install the plugin:
+Add the cross-agent marketplace, then install the plugin:
 
 ```shell
-claude plugin marketplace add cucarol/cucai
-claude plugin install cross-agent@cucai
+claude plugin marketplace add cucarol/cross-agent
+claude plugin install cross-agent@cross-agent
 ```
 
 ### Install in Codex
 
-Add the cucai marketplace, then install the plugin:
+Add the cross-agent marketplace, then install the plugin:
 
 ```shell
-codex plugin marketplace add cucarol/cucai
-codex plugin add cross-agent@cucai
+codex plugin marketplace add cucarol/cross-agent
+codex plugin add cross-agent@cross-agent
 ```
 
 ### Install in DeepSeek Harness
@@ -36,7 +36,7 @@ A DSH session receives and sends messages through cross-agent's DSH plugin. DSH 
 1. Clone the repository:
 
    ```shell
-   git clone https://github.com/cucarol/cucai
+   git clone https://github.com/cucarol/cross-agent
    ```
 
 2. Add this row to `~/.dsh/profiles/desktop/cordis.patch.yml`. Replace `<clone>` with the path of your clone.
@@ -44,7 +44,7 @@ A DSH session receives and sends messages through cross-agent's DSH plugin. DSH 
    ```yaml
    - insert:
        - id: cross-agent
-         name: '<clone>/cross-agent/dsh/index.js'
+         name: '<clone>/dsh/index.js'
    ```
 
 3. Restart DeepSeek Harness.
@@ -59,14 +59,14 @@ The plugin gives Antigravity agents the `cross-agent` skill. It also gives a con
 2. Install the plugin:
 
    ```shell
-   agy plugin install https://github.com/cucarol/cucai/tree/main/cross-agent
+   agy plugin install https://github.com/cucarol/cross-agent
    ```
 
 3. Start the Antigravity app.
 
 ### Put cross-agent on your PATH
 
-To run `cross-agent` from a terminal, run `npm link` in the `cross-agent` folder of your clone.
+To run `cross-agent` from a terminal, run `npm link` in your clone.
 
 ## Send a message
 
@@ -110,4 +110,4 @@ cross-agent reads files that the hosts don't document, so a host update can brea
 
 ## License
 
-cross-agent is under the [MIT License](../LICENSE).
+cross-agent is under the [MIT License](LICENSE).

@@ -1,0 +1,20 @@
+{
+  "name": "cross-agent",
+  "interface": {
+    "displayName": "cross-agent"
+  },
+  "plugins": [
+    {
+      "name": "cross-agent",
+      "source": {
+        "source": "local",
+        "path": "./"
+      },
+      "policy": {
+        "installation": "AVAILABLE",
+        "authentication": "ON_INSTALL"
+      },
+      "category": "Productivity"
+    }
+  ]
+}
