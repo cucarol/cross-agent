@@ -1,7 +1,7 @@
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createInterface } from "node:readline";
 import { takeTurn } from "./turns.ts";
@@ -189,16 +189,54 @@ async function runHeadless(t: Row, job: CodexJob, status: (s: Step) => void, log
   throw new Error(err.trim().split("\n").pop() ?? `codex exec resume exited ${code}`);
 }
 
-// Runs detached from the sender. A headless `codex exec resume` runs the turn as the thread itself;
-// when another program (Codex desktop) holds the thread, that program gets the message through `codex queue`.
+// The Codex desktop app's app-server names the Codex home it serves in its command line. The app
+// loads a thread that has queued items, in its own app-server, when it opens codex://threads/wake/<id>.
+export function servesHome(commandLine: string, home: string, platform = process.platform): boolean {
+  const win = platform === "win32";
+  const app = win ? /\\WindowsApps\\OpenAI\.Codex_/i.test(commandLine) : commandLine.includes("/Codex.app/");
+  if (!app || !/\sapp-server(\s|$)/.test(commandLine)) return false;
+  const line = win ? commandLine.toLowerCase() : commandLine;
+  const want = win ? home.toLowerCase() : home;
+  for (let i = line.indexOf(want); i !== -1; i = line.indexOf(want, i + 1)) {
+    const next = line[i + want.length];
+    if (next === undefined || next === " " || next === '"') return true;
+  }
+  return false;
+}
+
+function desktopAppRunning(): boolean {
+  const r =
+    process.platform === "win32"
+      ? spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "Get-CimInstance Win32_Process -Filter \"Name='codex.exe'\" | ForEach-Object { $_.CommandLine }"], { encoding: "utf8", windowsHide: true, timeout: 15_000 })
+      : process.platform === "darwin"
+        ? spawnSync("ps", ["-axww", "-o", "command="], { encoding: "utf8", timeout: 15_000 })
+        : undefined;
+  return !!r?.stdout?.split(/\r?\n/).some((l) => servesHome(l, resolve(codexHome)));
+}
+
+function wakeDesktopApp(threadId: string): void {
+  const url = `codex://threads/wake/${threadId}`;
+  if (process.platform === "win32") spawnSync("cmd.exe", ["/d", "/c", "start", '""', url], { windowsHide: true, windowsVerbatimArguments: true });
+  else spawnSync("open", ["-g", url]);
+}
+
+// Runs detached from the sender. With the Codex desktop app running, the message goes through
+// `codex queue` and the app runs it, so a headless run never shuts the app out of the thread.
+// Otherwise a headless `codex exec resume` runs the turn as the thread itself, unless another
+// program holds the thread, which then gets the message through the queue.
 // Never both, and never twice: a headless run would also drain a queued copy.
 export async function deliverCodex(job: CodexJob, status: (s: Step) => void, log: (s: string) => void): Promise<"done" | "queued"> {
   const t = findThread(job.threadId);
   if (!t) throw new Error(`Codex thread ${job.threadId} not found`);
-  if ((await runHeadless(t, job, status, log)) === "done") return "done";
+  const app = desktopAppRunning();
+  if (!app && (await runHeadless(t, job, status, log)) === "done") return "done";
   const itemId = await queueMessage(t.id, job.text);
   const queuedAt = Date.now();
   log(`queued as item ${itemId}`);
-  status({ state: "queued", detail: "another app has the thread open; it runs the message as its next turn" });
+  if (app) wakeDesktopApp(t.id);
+  status({
+    state: "queued",
+    detail: app ? "the Codex app runs the message as the thread's next turn" : "another app has the thread open; it runs the message as its next turn",
+  });
   return (await watchQueued(t.rollout_path, itemId, queuedAt)) === "taken" ? "done" : "queued";
 }

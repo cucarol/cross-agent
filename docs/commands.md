@@ -75,7 +75,7 @@ A program that a session starts inherits the session's environment. Without `--a
 |---|---|---|
 | 0 | `delivered` | The running session has the message. It reads it at its next step, or starts a turn on it. |
 | 0 | `started` | The session was not running. A turn on the message has started. |
-| 0 | `queued` | The program that has the conversation open runs the message as its next turn. |
+| 0 | `queued` | The Codex app, or the program that has the conversation open, runs the message as its next turn. |
 | 3 | `pending` | A runner is starting the session to run the message. |
 | 3 | `waiting` | A runner runs the message after an earlier message to the same session. |
 | 1 | `held` | The running session holds the message until the user approves it there. Its agent has not read it. |
@@ -100,7 +100,7 @@ A Claude Code session that doesn't run in bypass mode holds a message from cross
 | `pending` | `send` is checking the session, or a runner is starting it. |
 | `waiting` | The runner waits for an earlier message to the same session. |
 | `started` | The turn on the message is running. |
-| `queued` | The program that has the conversation open runs the message as its next turn. |
+| `queued` | The Codex app, or the program that has the conversation open, runs the message as its next turn. |
 | `delivered` | The running session has the message. |
 | `done` | The turn that ran the message has ended. |
 | `held` | The running session holds the message until the user approves it there. |

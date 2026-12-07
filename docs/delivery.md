@@ -14,9 +14,9 @@ The Claude desktop app stops an idle session's process after a while. A stopped 
 
 ## Codex runs the message as the thread's next turn
 
-If no program has the thread open, cross-agent runs the message as the thread's next turn with `codex exec resume`. Pictures go along as images. The turn uses the thread's own sandbox and approval settings.
+Codex lets one program at a time write a thread. While Codex desktop runs, cross-agent puts the message in Codex's queue with `codex queue` and opens `codex://threads/wake/<thread id>`. The app then loads the thread if it hasn't yet and runs the message as the thread's next turn, so the conversation stays in the app. cross-agent finds the app by its app-server process, which names the Codex home it serves.
 
-Codex lets one program at a time write a thread. If another program holds the thread, Codex refuses the headless run. That program is usually Codex desktop with the thread open. cross-agent then puts the message in Codex's queue with `codex queue`. The program that holds the thread runs the message as the thread's next turn. It runs the message at once if the thread is idle, or after the current turn if the thread is busy. The message shows as a user message that starts with "Message from". A queued message carries pictures as file paths, because `codex queue` takes only text.
+Without the app, cross-agent runs the message as the thread's next turn with `codex exec resume`. Pictures go along as images. The turn uses the thread's own sandbox and approval settings. If another program holds the thread, Codex refuses the headless run, and cross-agent puts the message in the queue instead. The program that holds the thread runs the message as the thread's next turn. It runs the message at once if the thread is idle, or after the current turn if the thread is busy. The message shows as a user message that starts with "Message from". A queued message carries pictures as file paths, because `codex queue` takes only text.
 
 cross-agent delivers each message to a thread once. It never takes both routes for one message, because a headless run takes whatever is queued for its thread.
 
