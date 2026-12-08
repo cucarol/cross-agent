@@ -55,7 +55,7 @@ To load the plugin for one `dsh web` run instead, put the row in a file of its o
 
 The plugin gives Antigravity agents the `cross-agent` skill. It also gives a conversation that an agy terminal has open the hooks that read its messages.
 
-1. Close the Antigravity app.
+1. Quit the Antigravity app. Closing its window leaves it running in the notification area, so quit it there too.
 2. Install the plugin:
 
    ```shell
