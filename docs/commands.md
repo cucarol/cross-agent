@@ -6,7 +6,7 @@ This page lists the commands and options of `cross-agent`. If cross-agent is on 
 
 `cross-agent list [--folder <path>] [--all] [--json]`
 
-`list` prints the sessions that `send` can reach, one line each, with the id, host, state, last activity, name, and working folder. It prints them in this order:
+`list` prints the recent sessions of each host, one line each, with the id, host, state, last activity, name, and working folder. It prints them in this order:
 
 1. Every running Claude Code session.
 2. The 15 most recently active Claude Code sessions whose process has stopped.
@@ -14,7 +14,7 @@ This page lists the commands and options of `cross-agent`. If cross-agent is on 
 4. The 15 most recently active DSH sessions.
 5. The 15 most recently active Antigravity conversations, from the agy terminal and the Antigravity app together.
 
-Claude Code sessions come from every Claude account on the computer: `~/.claude`, the folder in `CLAUDE_CONFIG_DIR`, and each `~/.claude-<name>` folder. A stopped session's `native.configDir` names its account's folder.
+Claude Code sessions come from every Claude account on the computer: `~/.claude`, the folder in `CLAUDE_CONFIG_DIR`, and each `~/.claude-<name>` folder. A stopped session's `native.configDir` names its account's folder. `send` runs a message to a stopped session with the Claude CLI, logged in to that account. The Claude desktop app signs in on its own, so its account may have no CLI login. A stopped session of the app then takes a message only after you open the session in the app.
 
 An Antigravity conversation's `native.store` is `cli` for a conversation of the agy terminal and `app` for a conversation of the Antigravity app.
 
@@ -87,7 +87,17 @@ A Claude Code session that doesn't run in bypass mode holds a message from cross
 
 `send` writes the message's record as `pending` before it does anything else. A program that picks the id with `--id` and keeps it first can follow the message with `status`, even if the program stops before `send` ends.
 
-`--json` prints one object with the fields `messageId`, `state`, and `detail`. `detail` is the line's explanation, or the reason for a failure.
+`--json` prints one object with the fields `messageId`, `state`, and `detail`. `detail` is the line's explanation, or the reason for a failure. When `send` refuses a message for one of these reasons, the object also has `reason`:
+
+| Reason | Meaning |
+|---|---|
+| `no-session` | No session has that id. |
+| `no-inbox` | The Claude Code session runs but has no inbox right now. |
+| `claude-missing` | The Claude Code session is stopped and the Claude CLI is not installed. |
+| `claude-no-answer` | The Claude Code session is stopped and `claude auth status` did not answer in time. |
+| `claude-signed-out` | The Claude Code session is stopped and the Claude CLI is not logged in to its account. |
+| `desktop-app` | The Claude Code session is stopped, belongs to the Claude desktop app, and its account has no Claude CLI login. Open the session in the app, then send again. |
+| `no-dsh` | No DeepSeek Harness host with the cross-agent plugin runs. |
 
 ## status
 

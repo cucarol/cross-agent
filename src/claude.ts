@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { takeTurn } from "./turns.ts";
-import type { Outgoing, SendResult, Session } from "./types.ts";
+import { type Outgoing, Refused, type SendResult, type Session } from "./types.ts";
 import { replaceFile, type Step } from "./store.ts";
 
 const defaultHome = join(homedir(), ".claude");
@@ -271,7 +271,7 @@ function udsAddress(socket: string): string {
 
 export async function sendClaude(o: Outgoing): Promise<SendResult> {
   const r = readRecord(o.to.id);
-  if (!r) throw new Error(`Claude Code session ${o.to.id} has no inbox right now, so the message was not delivered. Run: cross-agent list`);
+  if (!r) throw new Refused(`Claude Code session ${o.to.id} has no inbox right now, so the message was not delivered. Run: cross-agent list`, "no-inbox");
   const line = JSON.stringify({
     msgV: 1,
     msg_id: randomUUID(),
@@ -403,6 +403,19 @@ export function claudeLogin(exe: string, configDir: string, timeoutMs: number): 
     return JSON.parse(r.stdout).loggedIn === true ? "in" : "out";
   } catch {
     return "out";
+  }
+}
+
+// The program that ran a session, as its transcript records it: "claude-desktop" for the Claude desktop app.
+export function claudeEntrypoint(transcript: string): string | undefined {
+  try {
+    const fd = openSync(transcript, "r");
+    const buf = Buffer.alloc(64 * 1024);
+    const n = readSync(fd, buf, 0, buf.length, 0);
+    closeSync(fd);
+    return /"entrypoint":"([^"]+)"/.exec(buf.toString("utf8", 0, n))?.[1];
+  } catch {
+    return undefined;
   }
 }
 

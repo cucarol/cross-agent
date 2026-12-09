@@ -25,9 +25,9 @@ function testEnv(env) {
   return { ...base, ...env };
 }
 
-function run(args, { env = {}, input } = {}) {
+function run(args, { env = {}, input, cwd } = {}) {
   return new Promise((resolve) => {
-    const child = execFile(process.execPath, [bin, ...args], { env: testEnv(env) }, (err, stdout, stderr) =>
+    const child = execFile(process.execPath, [bin, ...args], { env: testEnv(env), cwd }, (err, stdout, stderr) =>
       resolve({ code: err ? err.code : 0, stdout, stderr }),
     );
     if (input !== undefined) child.stdin.end(input);
@@ -1016,6 +1016,8 @@ test("send --id names the message with the caller's id, once", async () => {
   const record = JSON.parse((await run(["status", refusedId, "--json"])).stdout);
   assert.equal(record.state, "failed");
   assert.match(record.error, /^No session no-such-session/);
+  const refused = JSON.parse((await run(["send", "no-such-session", "--json", "hi"])).stdout);
+  assert.equal(refused.reason, "no-session");
 });
 
 // A stopped Claude Code session whose Claude CLI never answers \`auth status\`: on Windows a copy of
@@ -1039,6 +1041,51 @@ function hangingClaude() {
   }
   return { dir, env };
 }
+
+// A Claude CLI that answers \`auth status\` as logged out, made the same way as hangingClaude.
+function signedOutClaude() {
+  const dir = join(home, `signed-out-claude-${randomBytes(4).toString("hex")}`);
+  mkdirSync(dir, { recursive: true });
+  const env = {};
+  if (process.platform === "win32") {
+    try {
+      linkSync(process.execPath, join(dir, "claude.exe"));
+    } catch {
+      copyFileSync(process.execPath, join(dir, "claude.exe"));
+    }
+    writeFileSync(join(dir, "auth"), 'console.log(JSON.stringify({ loggedIn: false })); process.exitCode = 1;\n');
+    env.PATH = dir;
+  } else {
+    writeFileSync(join(dir, "claude"), '#!/bin/sh\necho \'{"loggedIn":false}\'\nexit 1\n', { mode: 0o755 });
+    env.PATH = `${dir}:${process.env.PATH}`;
+  }
+  return { dir, env };
+}
+
+test("a stopped session the CLI cannot run is refused with a reason, and one from the desktop app says where to reach it", async () => {
+  const { dir, env } = signedOutClaude();
+  const desktop = randomUUID();
+  writeTranscript("A-project", desktop, [{ type: "user", sessionId: desktop, cwd: home, entrypoint: "claude-desktop", message: { role: "user", content: "hi" } }]);
+  const cli = randomUUID();
+  writeTranscript("A-project", cli, [{ type: "user", sessionId: cli, cwd: home, entrypoint: "cli", message: { role: "user", content: "hi" } }]);
+
+  const fromApp = await run(["send", desktop, "--as", "tester", "--json", "hello"], { env, cwd: dir });
+  assert.equal(fromApp.code, 1);
+  const a = JSON.parse(fromApp.stdout);
+  assert.equal(a.state, "failed");
+  assert.equal(a.reason, "desktop-app");
+  assert.match(a.detail, /belongs to the Claude desktop app/);
+  assert.ok(a.detail.includes(join(home, ".claude")), a.detail);
+  assert.match(a.detail, /Open the session in the app, then send again/);
+
+  const fromCli = JSON.parse((await run(["send", cli, "--as", "tester", "--json", "hello"], { env, cwd: dir })).stdout);
+  assert.equal(fromCli.reason, "claude-signed-out");
+  assert.match(fromCli.detail, /not logged in to its account/);
+
+  const text = await run(["send", desktop, "--as", "tester", "hello"], { env, cwd: dir });
+  assert.equal(text.code, 1);
+  assert.match(text.stderr, /belongs to the Claude desktop app/);
+});
 
 test("the record is pending from the start of send, and reads failed if send dies before handing off", async () => {
   const sessionId = randomUUID();

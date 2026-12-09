@@ -3,7 +3,7 @@ import { connect } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { zstdDecompressSync } from "node:zlib";
-import type { Outgoing, SendResult, Session } from "./types.ts";
+import { type Outgoing, Refused, type SendResult, type Session } from "./types.ts";
 
 const dshHome = process.env.DSH_HOME ?? join(homedir(), ".dsh");
 const inboxDir = join(homedir(), ".cross-agent", "dsh");
@@ -224,7 +224,7 @@ function ask(inbox: Inbox, session: string, text: string): Promise<Reply> {
 export async function sendDsh(o: Outgoing): Promise<SendResult> {
   const hosts = inboxes().sort((a, b) => a.startedAt - b.startedAt);
   if (!hosts.length)
-    throw new Error("No DeepSeek Harness host with the cross-agent plugin is running, so the session cannot be reached. Start DeepSeek Harness, then send again.");
+    throw new Refused("No DeepSeek Harness host with the cross-agent plugin is running, so the session cannot be reached. Start DeepSeek Harness, then send again.", "no-dsh");
   const refusals: string[] = [];
   for (const h of hosts) {
     let r: Reply;

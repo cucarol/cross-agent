@@ -4,12 +4,12 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { basename, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type AgyJob, deliverAgyHeadless, findAgy, listAgy, noteAgyShell, sendAgy } from "./agy.ts";
-import { type ClaudeJob, claudeExe, claudeLogin, deliverClaudeHeadless, findClaude, listClaude, readRecord, sendClaude } from "./claude.ts";
+import { type ClaudeJob, claudeEntrypoint, claudeExe, claudeLogin, deliverClaudeHeadless, findClaude, listClaude, readRecord, sendClaude } from "./claude.ts";
 import { type CodexJob, deliverCodex, findThreads, listCodex } from "./codex.ts";
 import { dshTurnEnded, findDsh, listDsh, sendDsh } from "./dsh.ts";
 import { detectSender } from "./sender.ts";
 import { claimOutcome, copyAttachments, messageDir, readOutcome, recordOutcome, removeMessage, type Step, sweep, writeJson } from "./store.ts";
-import type { Outgoing, SendResult, Sender, Session } from "./types.ts";
+import { type Outgoing, Refused, type SendResult, type Sender, type Session } from "./types.ts";
 
 const usage = `cross-agent: send a message into another Agent session on this machine.
 
@@ -26,7 +26,7 @@ const usage = `cross-agent: send a message into another Agent session on this ma
       a program of that name instead, with no session.
       The message ends with a line saying how to answer through cross-agent; --reply replaces it, --no-reply leaves it out.
       Ends within 90 seconds. Exits 0 when delivered, 1 when not delivered or held for the user's
-      approval, 3 when a runner still starts the session to run it. --json prints {messageId, state, detail}.
+      approval, 3 when a runner still starts the session to run it. --json prints {messageId, state, detail}, and a reason code when the message is refused.
       --id gives the message an id of your own, a lowercase UUID, so you can follow it with status
       even before send ends.
 
@@ -55,7 +55,7 @@ function parse(args: string[]) {
 function resolveTarget(id: string): Session {
   const all = [...findClaude(id), ...findThreads(id).map((t) => t.session), ...findDsh(id), ...findAgy(id)];
   if (all.length === 1) return all[0];
-  if (all.length === 0) throw new Error(`No session ${id}. Run: cross-agent list --all`);
+  if (all.length === 0) throw new Refused(`No session ${id}. Run: cross-agent list --all`, "no-session");
   throw new Error(`${id} matches ${all.length} sessions; give more of the id.`);
 }
 
@@ -147,12 +147,12 @@ async function send(args: string[]): Promise<number> {
     step = await deliver(flags, id, words, msgId, deadline, (t) => (to = t));
   } catch (e) {
     refused = true;
-    step = { state: "failed", error: (e as Error).message };
+    step = { state: "failed", error: (e as Error).message, ...(e instanceof Refused && { reason: e.reason }) };
     note(msgId, { ...step, to: to?.id ?? id, host: to?.host });
   }
   const detail = step.error ?? step.detail ?? "";
   if (json) {
-    console.log(JSON.stringify({ messageId: msgId, state: step.state, detail }));
+    console.log(JSON.stringify({ messageId: msgId, state: step.state, detail, ...(step.reason && { reason: step.reason }) }));
     return exitCode[step.state];
   }
   const who = to && `${to.name ?? "(untitled)"} (${hostLabel[to.host]} ${to.id})`;
@@ -181,14 +181,16 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
     const exe = claudeExe();
     const timeout = Math.min(30_000, Math.max(1000, deadline - Date.now()));
     const login = exe ? claudeLogin(exe, configDir, timeout) : "";
-    const why = !exe
-      ? "the Claude CLI is not installed"
-      : login === "out"
-        ? "the Claude CLI is not logged in"
-        : login === "no answer"
-          ? `\`claude auth status\` did not answer within ${Math.round(timeout / 1000)} seconds`
-          : "";
-    if (why) throw new Error(`Claude Code session ${to.id} is not running and ${why}, so the message was not delivered.`);
+    const stopped = `Claude Code session ${to.id} is not running`;
+    if (!exe) throw new Refused(`${stopped} and the Claude CLI is not installed, so the message was not delivered.`, "claude-missing");
+    if (login === "no answer")
+      throw new Refused(`${stopped} and \`claude auth status\` did not answer within ${Math.round(timeout / 1000)} seconds, so the message was not delivered.`, "claude-no-answer");
+    if (login === "out" && claudeEntrypoint((to.native as { transcript: string }).transcript) === "claude-desktop")
+      throw new Refused(
+        `${stopped}, so the message was not delivered. The session belongs to the Claude desktop app, and the Claude CLI is not logged in to its account (${configDir}). Open the session in the app, then send again.`,
+        "desktop-app",
+      );
+    if (login === "out") throw new Refused(`${stopped}, and the Claude CLI is not logged in to its account (${configDir}), so the message was not delivered.`, "claude-signed-out");
   }
   const attach = flags["--file"] ?? [];
   // Only attachments and headless runs need the store; a sandboxed sender may not be able to write it.

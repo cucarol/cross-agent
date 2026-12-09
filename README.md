@@ -1,6 +1,6 @@
 # cross-agent
 
-cross-agent sends a message from one agent session into another on the same computer. It works across Claude Code, Codex, DeepSeek Harness (DSH), and Antigravity. The message appears in the receiving session's conversation with the sender's name, and an idle session starts a turn on it. Each message goes to one session, which you pick by its id.
+cross-agent sends a message from one agent session into another on the same computer. It works across Claude Code, Codex, DeepSeek Harness (DSH), and Antigravity. The message appears in the receiving session's conversation with the sender's name. A session that is open and idle starts a turn on the message. For a session that no program has open, cross-agent runs the message as the session's next turn with the host's command-line tool. Each message goes to one session, which you pick by its id.
 
 - [Commands](docs/commands.md) lists every command, option, and output field.
 - [How a message reaches each host](docs/delivery.md) explains what each host does with a message.
@@ -70,7 +70,7 @@ To run `cross-agent` from a terminal, clone the repository and run `npm link` in
 
 ## Send a message
 
-1. List the sessions that cross-agent can reach:
+1. List the sessions:
 
    ```shell
    cross-agent list

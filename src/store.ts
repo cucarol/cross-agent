@@ -36,7 +36,7 @@ export function removeMessage(dir: string): void {
 
 export type OutcomeState = "pending" | "waiting" | "started" | "queued" | "delivered" | "done" | "held" | "failed";
 // pid is the process still working on the message: send itself until it hands the message off, then the runner.
-export type Step = { state: OutcomeState; detail?: string; error?: string; pid?: number; sender?: boolean };
+export type Step = { state: OutcomeState; detail?: string; error?: string; reason?: string; pid?: number; sender?: boolean };
 export type Outcome = Step & { messageId: string; to: string; host?: Host; at: string };
 
 const outcomeFile = (msgId: string) => join(outcomeRoot, `${msgId}.json`);

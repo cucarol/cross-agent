@@ -25,5 +25,14 @@ export type Outgoing = {
   msgId: string;
 };
 
+// A message refused before anything was sent. The reason is a fixed code a program can act on.
+export class Refused extends Error {
+  reason: string;
+  constructor(message: string, reason: string) {
+    super(message);
+    this.reason = reason;
+  }
+}
+
 // held: the session took the message but keeps it from its agent until the user approves it there.
 export type SendResult = { note: string; held?: boolean };

@@ -10,7 +10,7 @@ cross-agent sends every message as from a session in bypass mode, so a receiver 
 
 A session in another permission mode holds the message and shows it to the user, who delivers it or denies it. The session writes the hold to its transcript, and `send` reports the message as `held` with exit code 1. A message the session takes appears in the transcript's queue within milliseconds. When `send` sees neither within three seconds, it reports the message as delivered, since the session took it on its inbox.
 
-The Claude desktop app stops an idle session's process after a while. A stopped session has no inbox, so cross-agent runs the message as the session's next turn with `claude -p --resume`. The turn runs in the session's folder, with its last permission mode, and under the account whose folder holds the session. This route needs the Claude CLI, logged in to that account. If the CLI is missing or isn't logged in, `send` says so in one line and delivers nothing.
+The Claude desktop app stops an idle session's process after a while. A stopped session has no inbox, so cross-agent runs the message as the session's next turn with `claude -p --resume`. The turn runs in the session's folder, with its last permission mode, and under the account whose folder holds the session. This route needs the Claude CLI, logged in to that account. If the CLI is missing or isn't logged in, `send` says so in one line and delivers nothing. The turn runs without a window. The Claude desktop app doesn't show the turn while it runs. The app signs in on its own, so its account may have no CLI login. For a stopped session of the app, `send` then says to open the session in the app and send again.
 
 ## Codex runs the message as the thread's next turn
 
