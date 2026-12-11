@@ -18,8 +18,8 @@ cross-agent send <id> [--file <path>]... "<text>"
 
 To read the text from standard input, give `-` as the text.
 
-`send` prints one line that says how the session takes the message. The session starts a turn on it, reads it during or after its current turn, or gets it from the program that has the session open. If `send` refuses the message, the line says why, and nothing was sent.
+`send` prints one line that says how the session takes the message. If `send` refuses the message, the line says why, and nothing was sent.
 
-Exit code 3 means that the session is still starting. The message is accepted and will run, so don't send it again.
+Two results are not failures. Exit code 3 means that a runner runs the message when the session starts or when an earlier message ends. Exit code 1 with a line that says the session holds the message means that the message waits there for the user's approval. In both cases the message is on its way. Don't send it again, because a second send delivers it twice.
 
 A reply arrives as a new message in this session. Some hosts deliver it only after your current turn ends. So after you send a message that needs an answer, end your turn. Don't wait, sleep, or poll for the reply.
