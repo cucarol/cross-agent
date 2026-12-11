@@ -3,6 +3,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, 
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { agentEnv } from "./agent-env.ts";
 import { takeTurn } from "./turns.ts";
 import type { Outgoing, SendResult, Session } from "./types.ts";
 import { replaceFile, type Step } from "./store.ts";
@@ -322,7 +323,7 @@ export async function deliverAgyHeadless(job: AgyJob, status: (s: Step) => void,
     const cwd = job.cwd && existsSync(job.cwd) ? job.cwd : homedir();
     const exe = agyExe();
     if (!exe) throw new Error("the agy CLI is not installed");
-    const child = spawn(exe, ["-p", job.text, "--conversation", job.conversationId, "--output-format", "json"], { cwd, windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(exe, ["-p", job.text, "--conversation", job.conversationId, "--output-format", "json"], { cwd, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: agentEnv() });
     let out = "";
     let err = "";
     child.stdout.on("data", (d) => (out += d));

@@ -4,17 +4,20 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createInterface } from "node:readline";
+import { agentEnv } from "./agent-env.ts";
 import { takeTurn } from "./turns.ts";
 import type { Session } from "./types.ts";
 import type { Step } from "./store.ts";
 
 const codexHome = process.env.CODEX_HOME ?? join(homedir(), ".codex");
 
-// On Windows the npm shim is a .cmd; running its JS entry with this node avoids a shell, so message
-// text reaches Codex unchanged. Elsewhere `codex` on PATH runs as it is.
+// On Windows the npm shim is a .cmd; running its JS entry with node avoids a shell, so message
+// text reaches Codex unchanged. Elsewhere `codex` on PATH runs as it is. In an Electron host this
+// process's executable is the host app, which runs JS only with ELECTRON_RUN_AS_NODE, a variable
+// Codex would hand on to everything it runs; the node on PATH, which installed Codex, needs none.
 function codexCommand(args: string[]): [string, string[]] {
   const entry = process.platform === "win32" && process.env.APPDATA && join(process.env.APPDATA, "npm", "node_modules", "@openai", "codex", "bin", "codex.js");
-  return entry && existsSync(entry) ? [process.execPath, [entry, ...args]] : ["codex", args];
+  return entry && existsSync(entry) ? [process.versions.electron ? "node" : process.execPath, [entry, ...args]] : ["codex", args];
 }
 const listedSources = ["vscode", "cli", "exec", "appServer"];
 
@@ -116,7 +119,7 @@ export function queueMessage(threadId: string, text: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const [cmd, args] = codexCommand(["queue", "--thread", threadId, "--message", text]);
     // An open stdin pipe can keep `codex queue` waiting, so it gets none.
-    const child = spawn(cmd, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"] });
+    const child = spawn(cmd, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: agentEnv() });
     let out = "";
     let err = "";
     child.stdout.on("data", (d) => {
@@ -174,7 +177,7 @@ async function runHeadless(t: Row, job: CodexJob, status: (s: Step) => void, log
   const release = await takeTurn(t.id, () =>
     status({ state: "waiting", detail: "an earlier message to this thread is still running; this one runs right after it" }),
   );
-  const child = spawn(cmd, args, { cwd: plainPath(t.cwd), windowsHide: true, stdio: ["pipe", "pipe", "pipe"] });
+  const child = spawn(cmd, args, { cwd: plainPath(t.cwd), windowsHide: true, stdio: ["pipe", "pipe", "pipe"], env: agentEnv() });
   child.stdin.end(job.text);
   let err = "";
   child.stderr.on("data", (d) => (err += d));
@@ -216,8 +219,8 @@ function desktopAppRunning(): boolean {
 
 function wakeDesktopApp(threadId: string): void {
   const url = `codex://threads/wake/${threadId}`;
-  if (process.platform === "win32") spawnSync("cmd.exe", ["/d", "/c", "start", '""', url], { windowsHide: true, windowsVerbatimArguments: true });
-  else spawnSync("open", ["-g", url]);
+  if (process.platform === "win32") spawnSync("cmd.exe", ["/d", "/c", "start", '""', url], { windowsHide: true, windowsVerbatimArguments: true, env: agentEnv() });
+  else spawnSync("open", ["-g", url], { env: agentEnv() });
 }
 
 // Runs detached from the sender. With the Codex desktop app running, the message goes through

@@ -804,6 +804,10 @@ if (args[0] === "queue") {
 let text = "";
 process.stdin.on("data", (d) => (text += d));
 process.stdin.on("end", () => {
+  if (process.env.ELECTRON_RUN_AS_NODE) {
+    console.error("the turn inherited ELECTRON_RUN_AS_NODE");
+    process.exit(1);
+  }
   if (process.env.FAKE_CODEX_HELD) {
     console.error("thread has an active writer");
     process.exit(1);
@@ -897,6 +901,14 @@ test("a woken turn: send exits 0 once it starts, and status reads done when it e
   assert.equal(s.state, "done");
   assert.equal(s.pid, undefined);
   assert.equal(existsSync(join(home, ".cross-agent", "messages", out.messageId)), false);
+});
+
+test("a woken agent does not inherit ELECTRON_RUN_AS_NODE from an Electron host", async () => {
+  const { threadId, env } = fakeCodex();
+  const r = await run(["send", threadId, "--as", "tester", "--json", "wake up"], { env: { ...env, ELECTRON_RUN_AS_NODE: "1" } });
+  assert.equal(r.code, 0, r.stderr);
+  const out = JSON.parse(r.stdout);
+  assert.equal((await statusOnce(out.messageId, "done", env)).state, "done");
 });
 
 // Windows refuses to replace a file another process has open; an exclusive open stands in for a

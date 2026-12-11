@@ -5,6 +5,7 @@ import { connect } from "node:net";
 import { homedir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
+import { agentEnv } from "./agent-env.ts";
 import { takeTurn } from "./turns.ts";
 import { type Outgoing, Refused, type SendResult, type Session } from "./types.ts";
 import { replaceFile, type Step } from "./store.ts";
@@ -389,7 +390,7 @@ export function claudeExe(): string | undefined {
 // The headless run starts from a session's process, which marks itself as running in Claude Code.
 // It runs under the account whose folder holds the session; the default folder is left unset, as Claude Code expects.
 function headlessEnv(configDir: string): NodeJS.ProcessEnv {
-  const env = { ...process.env };
+  const env = agentEnv();
   for (const k of ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CONFIG_DIR"]) delete env[k];
   if (samePath(configDir) !== samePath(defaultHome)) env.CLAUDE_CONFIG_DIR = configDir;
   return env;
