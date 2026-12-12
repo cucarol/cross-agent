@@ -5,10 +5,10 @@ import { basename, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type AgyJob, deliverAgyHeadless, findAgy, listAgy, noteAgyShell, sendAgy } from "./agy.ts";
 import { type ClaudeJob, claudeEntrypoint, claudeExe, claudeLogin, deliverClaudeHeadless, findClaude, listClaude, readRecord, sendClaude } from "./claude.ts";
-import { type CodexJob, deliverCodex, findThreads, listCodex } from "./codex.ts";
+import { type CodexJob, deliverCodex, findThreads, listCodex, queuedTurnEnded } from "./codex.ts";
 import { dshTurnEnded, findDsh, listDsh, sendDsh } from "./dsh.ts";
 import { detectSender } from "./sender.ts";
-import { claimOutcome, copyAttachments, messageDir, readOutcome, recordOutcome, removeMessage, type Step, sweep, writeJson } from "./store.ts";
+import { claimOutcome, copyAttachments, messageDir, readOutcome, recordOutcome, removeMessage, type Step, storeRoot, sweep, writeJson } from "./store.ts";
 import { type Outgoing, Refused, type SendResult, type Sender, type Session } from "./types.ts";
 
 const usage = `cross-agent: send a message into another Agent session on this machine.
@@ -280,7 +280,8 @@ async function runJob<J>(dir: string, work: (job: J, status: (s: Step) => void, 
     const job = JSON.parse(readFileSync(join(dir, "job.json"), "utf8")) as J;
     if ((await work(job, status, log)) === "queued") {
       // A message left in an inbox may name attachments in this folder; the sweep takes them later.
-      keep({ state: "queued", detail: readOutcome(msgId)?.detail });
+      const o = readOutcome(msgId);
+      keep({ state: "queued", detail: o?.detail, queue: o?.queue });
       return 0;
     }
     keep({ state: "done", detail: "the turn that read the message ended" });
@@ -311,12 +312,17 @@ function status(args: string[]): number {
     console.error(usage);
     return 2;
   }
-  const o = readOutcome(rest[0]);
+  let o = readOutcome(rest[0]);
   if (!o) {
     console.error(`No message ${rest[0]} in the last 7 days. send prints the id of each message it takes.`);
     return 1;
   }
-  const { pid, sender, ...out } = o;
+  if (o.state === "queued" && o.queue && queuedTurnEnded(o.queue)) {
+    recordOutcome(rest[0], { state: "done", detail: "the turn that read the message ended" });
+    removeMessage(join(storeRoot, rest[0]));
+    o = readOutcome(rest[0]) ?? o;
+  }
+  const { pid, sender, queue, ...out } = o;
   console.log(flags["--json"] ? JSON.stringify(out) : `${o.state}: ${o.error ?? o.detail ?? ""}`);
   return 0;
 }

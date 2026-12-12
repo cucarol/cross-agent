@@ -119,7 +119,7 @@ A Claude Code session that doesn't run in bypass mode holds a message from cross
 
 A `held` is final. cross-agent doesn't learn whether the user delivers the message or denies it.
 
-A Codex `queued` moves on to `done` once a program takes the message and the thread's turn ends. It stays `queued` while no program takes the message, until a program opens the thread. An Antigravity `queued` is final. The message waits in an inbox, and cross-agent doesn't learn when the conversation reads it.
+A Codex `queued` moves on to `done` once a program takes the message and the thread's turn ends. `status` checks this when you ask, so no process waits on the thread. It stays `queued` while no program takes the message, until a program opens the thread. An Antigravity `queued` is final. The message waits in an inbox, and cross-agent doesn't learn when the conversation reads it.
 
 If `send` or its runner stops before it records how the message ended, `status` reads `failed`. The error is "the sender stopped before the message was handed off" or "the runner stopped while the message was" followed by the last state. A runner that stops after `started` or `queued` leaves that state, since the session has the message.
 

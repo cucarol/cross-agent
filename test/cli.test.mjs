@@ -1159,7 +1159,7 @@ test("a queued message whose turn the app stops before any answer is not queued 
   }
 });
 
-test("a message queued while the thread is busy runs once, after the turn in progress", async () => {
+test("a message queued while the thread is busy runs once, after the turn in progress, with no process waiting on it", async () => {
   const { threadId, env, rollout } = fakeCodex();
   const line = (payload) => JSON.stringify({ timestamp: new Date().toISOString(), type: "event_msg", payload }) + "\n";
   appendFileSync(rollout, line({ type: "task_started", turn_attribution: { turn_trigger: "composer" } }));
@@ -1170,6 +1170,11 @@ test("a message queued while the thread is busy runs once, after the turn in pro
     const out = JSON.parse(r.stdout);
     assert.equal(out.state, "queued", r.stderr);
     await new Promise((res) => setTimeout(res, 6000));
+    // The runner is gone once the message is queued: no process waits on the thread's turn.
+    const record = JSON.parse(readFileSync(join(home, ".cross-agent", "outcomes", `${out.messageId}.json`), "utf8"));
+    assert.equal(record.state, "queued");
+    assert.equal(record.pid, undefined);
+    assert.equal(JSON.parse((await run(["status", out.messageId, "--json"], { env })).stdout).state, "queued");
     appendFileSync(rollout, line({ type: "task_complete" }));
     busy = false;
     assert.equal((await statusOnce(out.messageId, "done", env)).state, "done");

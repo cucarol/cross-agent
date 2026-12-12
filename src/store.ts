@@ -36,7 +36,9 @@ export function removeMessage(dir: string): void {
 
 export type OutcomeState = "pending" | "waiting" | "started" | "queued" | "delivered" | "done" | "held" | "failed";
 // pid is the process still working on the message: send itself until it hands the message off, then the runner.
-export type Step = { state: OutcomeState; detail?: string; error?: string; reason?: string; pid?: number; sender?: boolean };
+// queue names the Codex queue item a `queued` message waits as, so `status` can tell when its turn ended.
+export type Queued = { item: string; rollout: string; at: number };
+export type Step = { state: OutcomeState; detail?: string; error?: string; reason?: string; pid?: number; sender?: boolean; queue?: Queued };
 export type Outcome = Step & { messageId: string; to: string; host?: Host; at: string };
 
 const outcomeFile = (msgId: string) => join(outcomeRoot, `${msgId}.json`);
@@ -46,6 +48,7 @@ function outcomeText(msgId: string, step: Step & { to?: string; host?: Host }): 
   const next: Outcome = { messageId: msgId, to: step.to ?? prev?.to ?? "", host: step.host ?? prev?.host, state: step.state, at: new Date().toISOString() };
   if (step.detail) next.detail = step.detail;
   if (step.error) next.error = step.error;
+  if (step.queue) next.queue = step.queue;
   if (step.pid) next.pid = step.pid;
   if (step.pid && step.sender) next.sender = true;
   return JSON.stringify(next, null, 2) + "\n";

@@ -7,7 +7,7 @@ import { createInterface } from "node:readline";
 import { agentEnv } from "./agent-env.ts";
 import { takeTurn } from "./turns.ts";
 import type { Session } from "./types.ts";
-import type { Step } from "./store.ts";
+import type { Queued, Step } from "./store.ts";
 
 const codexHome = process.env.CODEX_HOME ?? join(homedir(), ".codex");
 
@@ -143,29 +143,29 @@ export function stillQueued(itemId: string): boolean {
   return row !== undefined;
 }
 
-const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
-
-async function untilIdleAfter(rolloutPath: string, since: number): Promise<void> {
-  for (;;) {
-    await sleep(3000);
-    if (rolloutState(rolloutPath) === "idle" && statSync(plainPath(rolloutPath)).mtimeMs > since) return;
+// A queued message's turn has ended once the queue no longer holds its item and the thread's last
+// turn event is an end, after a turn that started since the message was queued. cross-agent never
+// sends the message again: the Codex app reads an item as soon as it is queued and runs it even if
+// the row is deleted meanwhile, so a second delivery could reach the thread twice.
+export function queuedTurnEnded(q: Queued): boolean {
+  if (stillQueued(q.item)) return false;
+  const file = plainPath(q.rollout);
+  if (!existsSync(file)) return false;
+  const size = statSync(file).size;
+  const len = Math.min(size, 512 * 1024);
+  const buf = Buffer.alloc(len);
+  const fd = openSync(file, "r");
+  readSync(fd, buf, 0, len, size - len);
+  closeSync(fd);
+  let startedSince = false;
+  let last = "";
+  for (const l of buf.toString("utf8").split("\n")) {
+    const m = l.match(/"type":"event_msg","payload":\{"type":"(task_started|task_complete|turn_aborted)"/);
+    if (!m) continue;
+    last = m[1];
+    if (last === "task_started" && Date.parse(/"timestamp":"([^"]+)"/.exec(l)?.[1] ?? "") >= q.at) startedSince = true;
   }
-}
-
-const watchMs = 24 * 3600 * 1000;
-
-// "taken" once a program took the item from the queue and the thread went idle after it; "waiting"
-// when nobody took it within a day. Whatever happens to the item after that, cross-agent never sends
-// the message again: the Codex app reads an item as soon as it is queued and runs it even if the row
-// is deleted meanwhile, and a turn it stops looks the same as one a `codex exec` run dropped, so a
-// second delivery could reach the thread twice.
-async function watchQueued(rolloutPath: string, itemId: string, queuedAt: number): Promise<"taken" | "waiting"> {
-  while (stillQueued(itemId)) {
-    if (Date.now() - queuedAt > watchMs) return "waiting";
-    await sleep(1000);
-  }
-  await untilIdleAfter(rolloutPath, queuedAt);
-  return "taken";
+  return startedSince && last !== "task_started";
 }
 
 async function runHeadless(t: Row, job: CodexJob, status: (s: Step) => void, log: (s: string) => void): Promise<"done" | "held"> {
@@ -233,13 +233,14 @@ export async function deliverCodex(job: CodexJob, status: (s: Step) => void, log
   if (!t) throw new Error(`Codex thread ${job.threadId} not found`);
   const app = desktopAppRunning();
   if (!app && (await runHeadless(t, job, status, log)) === "done") return "done";
-  const itemId = await queueMessage(t.id, job.text);
-  const queuedAt = Date.now();
-  log(`queued as item ${itemId}`);
+  const at = Date.now();
+  const item = await queueMessage(t.id, job.text);
+  log(`queued as item ${item}`);
   if (app) wakeDesktopApp(t.id);
   status({
     state: "queued",
     detail: app ? "the Codex app runs the message as the thread's next turn" : "another app has the thread open; it runs the message as its next turn",
+    queue: { item, rollout: t.rollout_path, at },
   });
-  return (await watchQueued(t.rollout_path, itemId, queuedAt)) === "taken" ? "done" : "queued";
+  return "queued";
 }
