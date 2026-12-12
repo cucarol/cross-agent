@@ -761,6 +761,9 @@ test("a message the session holds for the user's approval is reported held, not 
     assert.match(out.detail, /until the user approves it there/);
     assert.equal((await run(["status", out.messageId])).stdout.trim(), `held: ${out.detail}`);
 
+    const held = await run(["send", sessionId, "--as", "tester", "--wait", "120", "--json", "still held"]);
+    assert.equal(held.code, 1);
+    assert.equal(JSON.parse(held.stdout).state, "held");
     const plain = await run(["send", sessionId, "--as", "tester", "hold this too"]);
     assert.equal(plain.code, 1);
     assert.match(plain.stderr, /^Not delivered to .*: the session holds the message until the user approves it there/);
@@ -849,7 +852,7 @@ process.stdin.on("end", () => {
 // The Codex app holding a thread: it reads a queued item as soon as the row appears and runs it as
 // the thread's next turn about 3.5 seconds later, whether or not the row is still there by then.
 // It waits while \`ready\` says no (a turn in progress); with \`abort\` the turn stops before any answer.
-function fakeCodexApp(threadId, rollout, { abort = false, ready = () => true } = {}) {
+function fakeCodexApp(threadId, rollout, { abort = false, ready = () => true, answer = () => "ok" } = {}) {
   const seen = new Map();
   const ran = [];
   const line = (type, payload) => JSON.stringify({ timestamp: new Date().toISOString(), type, payload }) + "\n";
@@ -870,7 +873,7 @@ function fakeCodexApp(threadId, rollout, { abort = false, ready = () => true } =
             line("response_item", { type: "message", role: "user", content: [{ type: "input_text", text: item.text }] }) +
             (abort
               ? line("event_msg", { type: "turn_aborted" })
-              : line("response_item", { type: "message", role: "assistant", content: [{ type: "output_text", text: "ok" }] }) +
+              : line("response_item", { type: "message", role: "assistant", content: [{ type: "output_text", text: answer(item.text) }] }) +
                 line("event_msg", { type: "task_complete" })),
         );
       }
@@ -885,7 +888,9 @@ function fakeCodexApp(threadId, rollout, { abort = false, ready = () => true } =
 async function statusOnce(messageId, wanted, env) {
   const until = Date.now() + 20_000;
   for (;;) {
-    const s = JSON.parse((await run(["status", messageId, "--json"], { env })).stdout);
+    const result = await run(["status", messageId, "--json"], { env });
+    assert.equal(result.code, 0, result.stderr);
+    const s = JSON.parse(result.stdout);
     if (s.state === wanted || Date.now() > until) return s;
     await new Promise((r) => setTimeout(r, 300));
   }
@@ -1127,6 +1132,90 @@ test("the record is pending from the start of send, and reads failed if send die
   const dead = JSON.parse((await run(["status", msgId, "--json"])).stdout);
   assert.equal(dead.state, "failed");
   assert.equal(dead.error, "the sender stopped before the message was handed off");
+});
+
+function marked(question, text) {
+  const tag = question.match(/<answer-([a-f0-9-]{36})>/)?.[1];
+  assert.ok(tag, question);
+  return `<answer-${tag}>${text}</answer-${tag}>`;
+}
+
+test("--wait returns only the requested Claude answer, including after a timeout", async () => {
+  const id = randomUUID();
+  const pipe = pipeName("claude-answer");
+  const take = claudeAnswers(id, "taken");
+  const file = join(home, ".claude", "projects", home.replace(/[^A-Za-z0-9]/g, "-"), id + ".jsonl");
+  const reply = (text, role = "assistant") => appendFileSync(file, JSON.stringify({ type: role, message: { role, content: [{ type: "text", text }] } }) + "\n");
+  const { server, got } = await pipeServer(pipe, 2, (sock, lines) => {
+    take(sock, lines);
+    const question = lines[1].message.content;
+    reply(marked(question, "do not echo the question"), "user");
+    reply("unrelated final answer");
+    if (question.includes("immediate")) reply(marked(question, "你好\nline two"));
+  });
+  const cleanup = writeClaudeRecord(id, pipe);
+  try {
+    const r = await run(["send", id, "--as", "tester", "--wait", "8", "--json", "immediate"]);
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    assert.equal(JSON.parse(r.stdout).answer, "你好\nline two");
+    const later = await run(["send", id, "--as", "tester", "--wait", "0", "--json", "later"]);
+    const o = JSON.parse(later.stdout);
+    assert.equal(later.code, 3);
+    assert.equal(o.answer, undefined);
+    reply(marked(got[0][1].message.content, "different request"));
+    assert.equal(JSON.parse((await run(["status", o.messageId, "--json"])).stdout).answer, undefined);
+    reply(marked(got[1][1].message.content, "late reply"));
+    const answer = JSON.parse((await run(["status", o.messageId, "--json"])).stdout);
+    assert.equal(answer.answer, "late reply");
+    assert.equal(answer.receipt, undefined);
+    assert.equal((await run(["status", o.messageId])).stdout.trim(), "late reply");
+    assert.equal(got.length, 2);
+  } finally {
+    server.close();
+    cleanup();
+  }
+});
+
+test("status stays queued while the app has the queue database locked", async () => {
+  const { env, threadId, rollout } = fakeCodex();
+  const id = randomUUID();
+  const dir = join(home, ".cross-agent", "outcomes");
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, id + ".json"), JSON.stringify({
+    messageId: id, to: threadId, state: "queued", queue: { item: "locked", rollout, at: Date.now() }
+  }));
+  const db = new DatabaseSync(join(env.CODEX_HOME, "queue_1.sqlite"));
+  try {
+    db.exec("begin exclusive");
+    const r = await run(["status", id, "--json"], { env });
+    assert.equal(r.code, 0, r.stderr);
+    assert.equal(JSON.parse(r.stdout).state, "queued");
+  } finally {
+    db.close();
+  }
+});
+
+test("--wait on a queued Codex thread reads its marked answer once without another send", async () => {
+  const { threadId, env, rollout } = fakeCodex();
+  const app = fakeCodexApp(threadId, rollout, { answer: (text) => marked(text, "from Codex") });
+  try {
+    const r = await run(["send", threadId, "--wait", "25", "--json", "question"], { env: { ...env, FAKE_CODEX_HELD: "1" } });
+    assert.equal(r.code, 0, r.stdout + r.stderr);
+    const o = JSON.parse(r.stdout);
+    assert.equal(o.answer, "from Codex");
+    assert.equal((await run(["status", o.messageId], { env })).stdout.trim(), "from Codex");
+    assert.equal(app.ran.length, 1);
+  } finally {
+    app.stop();
+  }
+});
+
+test("--wait rejects conflicting instructions and invalid durations before delivery", async () => {
+  for (const args of [["-1"], ["3", "--reply", "custom"], ["4", "--no-reply"], ["5", "--wait", "5"]]) {
+    const r = await run(["send", "missing", "--json", "question", "--wait", ...args]);
+    assert.equal(r.code, 2);
+    assert.equal(JSON.parse(r.stdout).state, "failed");
+  }
 });
 
 test("a message queued for the app that holds a Codex thread reaches the thread once", async () => {

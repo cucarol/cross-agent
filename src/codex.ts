@@ -138,9 +138,11 @@ export function queueMessage(threadId: string, text: string): Promise<string> {
 
 export function stillQueued(itemId: string): boolean {
   const d = new DatabaseSync(join(codexHome, "queue_1.sqlite"), { readOnly: true });
-  const row = d.prepare("select 1 from queued_items where id = ?").get(itemId);
-  d.close();
-  return row !== undefined;
+  try {
+    return d.prepare("select 1 from queued_items where id = ?").get(itemId) !== undefined;
+  } finally {
+    d.close();
+  }
 }
 
 // A queued message's turn has ended once the queue no longer holds its item and the thread's last
@@ -148,7 +150,13 @@ export function stillQueued(itemId: string): boolean {
 // sends the message again: the Codex app reads an item as soon as it is queued and runs it even if
 // the row is deleted meanwhile, so a second delivery could reach the thread twice.
 export function queuedTurnEnded(q: Queued): boolean {
-  if (stillQueued(q.item)) return false;
+  try {
+    if (stillQueued(q.item)) return false;
+  } catch (e) {
+    // SQLITE_BUSY while the app removes the item tells us nothing about completion.
+    if ((e as { errcode?: number }).errcode === 5) return false;
+    throw e;
+  }
   const file = plainPath(q.rollout);
   if (!existsSync(file)) return false;
   const size = statSync(file).size;

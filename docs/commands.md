@@ -50,7 +50,7 @@ The `state` field has these values:
 
 ## send
 
-`cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply] [--id <uuid>] [--json] <text>`
+`cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply | --wait <seconds>] [--id <uuid>] [--json] <text>`
 
 `send` delivers `<text>` into one session.
 
@@ -63,6 +63,7 @@ The `state` field has these values:
 | `--as <name>` | Sends as a program called `<name>`, with no session. |
 | `--reply <line>` | Ends the message with `<line>` in place of the default reply line. |
 | `--no-reply` | Ends the message with no reply line. |
+| `--wait <seconds>` | Ask Claude Code or Codex for a direct answer. Use a non-negative whole number, with 0 for later collection. |
 | `--id <uuid>` | Gives the message this id, which must be a lowercase UUID. `send` refuses an id that an earlier message has, and sends nothing. |
 | `--json` | Prints the result as a JSON object. |
 
@@ -70,7 +71,7 @@ The message names its sender. The sender is the session that runs `send`, with i
 
 A program that a session starts inherits the session's environment. Without `--as`, the program's messages name that session as their sender.
 
-`send` finishes within 90 seconds, its checks included. For a message it takes, it prints one line that says how the session takes it, with the message id. The exit code and the state give the result:
+Without `--wait`, `send` finishes within 90 seconds, its checks included. For a message it takes, it prints one line that says how the session takes it, with the message id. The exit code and the state give the result:
 
 | Exit code | State | Meaning |
 |---|---|---|
@@ -92,6 +93,7 @@ A Claude Code session that doesn't run in bypass mode holds a message from cross
 
 | Reason | Meaning |
 |---|---|
+| `wait-unsupported` | The recipient cannot take direct questions. Nothing was sent. |
 | `no-session` | No session has that id. |
 | `no-inbox` | The Claude Code session runs but has no inbox right now. |
 | `claude-missing` | The Claude Code session is stopped and the Claude CLI is not installed. |
@@ -100,11 +102,21 @@ A Claude Code session that doesn't run in bypass mode holds a message from cross
 | `desktop-app` | The Claude Code session is stopped, belongs to the Claude desktop app, and its account has no Claude CLI login. Open the session in the app, then send again. |
 | `no-dsh` | No DeepSeek Harness host with the cross-agent plugin runs. |
 
+## Direct answers
+
+`cross-agent send <id> --wait 120 --json "What changed?"` asks for one answer in this call. Use either `--wait`, `--reply` or `--no-reply`. The timer starts at invocation. Session lookup and delivery checks still run to completion even with a zero or short wait.
+
+- Exit 0 prints the answer. JSON includes `answer` and the message id.
+- Exit 3 means the message was accepted but there is no direct answer yet. Save the id and run `cross-agent status <message-id> --json` later. Never resend on timeout. No process stays alive just to collect a delayed answer.
+- A held message returns immediately with exit 1. Check the same id after approval. A failure also gives exit 1.
+
+For a stopped Claude Code session the runner keeps the result of its own invocation. For running Claude Code and Codex, cross-agent asks for a unique pair of tags around the reply. Only matching assistant text written after delivery began qualifies. A busy session may receive the question later or omit the tags. A finished turn without an `answer` does not establish what the recipient said. Direct answers are stored locally with the message status for seven days. They do not wake the sender when the sender has already left.
+
 ## status
 
 `cross-agent status <message id> [--json]`
 
-`status` prints what became of a message that `send` took in the last 7 days. `--json` prints the record as a JSON object with the fields `messageId`, `to`, `host`, `state`, `detail`, `error`, and `at`. `at` is the time of the last change. For an id it doesn't know, `status` exits with code 1.
+For a direct answer, `status` prints the answer as text or includes it in the JSON field `answer`. Otherwise `status` prints what became of a message that `send` took in the last 7 days. `--json` prints the record as a JSON object with the fields `messageId`, `to`, `host`, `state`, `detail`, `error`, and `at`. `at` is the time of the last change. For an id it doesn't know, `status` exits with code 1.
 
 | State | Meaning |
 |---|---|

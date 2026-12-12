@@ -1,6 +1,7 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
+import type { Receipt } from "./answers.ts";
 import type { Host } from "./types.ts";
 
 export const storeRoot = join(homedir(), ".cross-agent", "messages");
@@ -38,7 +39,7 @@ export type OutcomeState = "pending" | "waiting" | "started" | "queued" | "deliv
 // pid is the process still working on the message: send itself until it hands the message off, then the runner.
 // queue names the Codex queue item a `queued` message waits as, so `status` can tell when its turn ended.
 export type Queued = { item: string; rollout: string; at: number };
-export type Step = { state: OutcomeState; detail?: string; error?: string; reason?: string; pid?: number; sender?: boolean; queue?: Queued };
+export type Step = { state: OutcomeState; detail?: string; error?: string; reason?: string; pid?: number; sender?: boolean; queue?: Queued; receipt?: Receipt; answer?: string };
 export type Outcome = Step & { messageId: string; to: string; host?: Host; at: string };
 
 const outcomeFile = (msgId: string) => join(outcomeRoot, `${msgId}.json`);
@@ -49,6 +50,8 @@ function outcomeText(msgId: string, step: Step & { to?: string; host?: Host }): 
   if (step.detail) next.detail = step.detail;
   if (step.error) next.error = step.error;
   if (step.queue) next.queue = step.queue;
+  if (step.answer) next.answer = step.answer;
+  else if (step.receipt ?? prev?.receipt) next.receipt = step.receipt ?? prev?.receipt;
   if (step.pid) next.pid = step.pid;
   if (step.pid && step.sender) next.sender = true;
   return JSON.stringify(next, null, 2) + "\n";

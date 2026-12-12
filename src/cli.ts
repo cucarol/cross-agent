@@ -4,7 +4,8 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { basename, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type AgyJob, deliverAgyHeadless, findAgy, listAgy, noteAgyShell, sendAgy } from "./agy.ts";
-import { type ClaudeJob, claudeEntrypoint, claudeExe, claudeLogin, deliverClaudeHeadless, findClaude, listClaude, readRecord, sendClaude } from "./claude.ts";
+import { instruction, readAnswer, receipt, type Receipt } from "./answers.ts";
+import { type ClaudeJob, claudeTranscript, claudeEntrypoint, claudeExe, claudeLogin, deliverClaudeHeadless, findClaude, listClaude, readRecord, sendClaude } from "./claude.ts";
 import { type CodexJob, deliverCodex, findThreads, listCodex, queuedTurnEnded } from "./codex.ts";
 import { dshTurnEnded, findDsh, listDsh, sendDsh } from "./dsh.ts";
 import { detectSender } from "./sender.ts";
@@ -19,13 +20,15 @@ const usage = `cross-agent: send a message into another Agent session on this ma
       id, host, state, last active, name, folder.
       --folder keeps the sessions working in that folder or below it.
 
-  cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply] [--id <uuid>] [--json] <text>
+  cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply | --wait <seconds>] [--id <uuid>] [--json] <text>
       Delivers <text> into that one session's conversation; an idle session starts a turn on it.
       Use - as <text> to read it from stdin. A unique id prefix is enough.
       The sender is the session that runs the command; --from-name renames it, --as <name> sends as
       a program of that name instead, with no session.
       The message ends with a line saying how to answer through cross-agent; --reply replaces it, --no-reply leaves it out.
-      Ends within 90 seconds. Exits 0 when delivered, 1 when not delivered or held for the user's
+      --wait asks Claude Code or Codex for a direct answer. Wait up to that many seconds (0 to collect later).
+      With --wait, exit 0 includes the answer, 3 means no answer yet. Use status with the same id; do not resend.
+      Ordinary delivery waits up to 90 seconds. Exits 0 when delivered, 1 when not delivered or held for the user's
       approval, 3 when a runner still starts the session to run it. --json prints {messageId, state, detail}, and a reason code when the message is refused.
       --id gives the message an id of your own, a lowercase UUID, so you can follow it with status
       even before send ends.
@@ -46,7 +49,7 @@ function parse(args: string[]) {
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "--all" || a === "--json" || a === "--no-reply") flags[a] = ["1"];
-    else if (a === "--file" || a === "--from-name" || a === "--as" || a === "--folder" || a === "--reply" || a === "--id") (flags[a] ??= []).push(args[++i] ?? "");
+    else if (a === "--file" || a === "--from-name" || a === "--as" || a === "--folder" || a === "--reply" || a === "--id" || a === "--wait") (flags[a] ??= []).push(args[++i] ?? "");
     else rest.push(a);
   }
   return { flags, rest };
@@ -75,7 +78,7 @@ function composeBody(text: string, from: Sender, header: boolean, files: string[
   return parts.join("\n");
 }
 
-// The whole of send, its checks included, ends within this; a runner still at work then keeps going.
+// Bound the handoff even if the sender allows more time for the answer.
 const sendTimeoutMs = 90_000;
 const exitCode = { delivered: 0, started: 0, queued: 0, done: 0, pending: 3, waiting: 3, held: 1, failed: 1 } as const;
 
@@ -127,6 +130,14 @@ async function send(args: string[]): Promise<number> {
     return 2;
   }
   const json = !!flags["--json"];
+  const wait = flags["--wait"];
+  if (wait && (wait.length !== 1 || !/^\d+$/.test(wait[0]) || !Number.isSafeInteger(Number(wait[0]) * 1000 + Date.now()) || flags["--no-reply"] || flags["--reply"])) {
+    const detail = "--wait takes one non-negative integer in seconds and cannot be combined with --reply or --no-reply.";
+    if (json) console.log(JSON.stringify({ state: "failed", detail }));
+    else console.error(detail);
+    return 2;
+  }
+  const until = wait ? Date.now() + Number(wait[0]) * 1000 : undefined;
   const deadline = Date.now() + sendTimeoutMs;
   const msgId = flags["--id"]?.[0] ?? randomUUID();
   // The record exists before anything else happens, so a caller that chose the id can always follow it.
@@ -144,24 +155,30 @@ async function send(args: string[]): Promise<number> {
   let step: Step;
   let refused = false;
   try {
+    if (wait && !recording) throw new Error("--wait needs a writable cross-agent message store.");
     step = await deliver(flags, id, words, msgId, deadline, (t) => (to = t));
   } catch (e) {
     refused = true;
     step = { state: "failed", error: (e as Error).message, ...(e instanceof Refused && { reason: e.reason }) };
     note(msgId, { ...step, to: to?.id ?? id, host: to?.host });
   }
+  if (until !== undefined && !refused && step.state !== "held" && step.state !== "failed") step = await waitForAnswer(msgId, step, until);
+  const unanswered = !!wait && !step.answer && exitCode[step.state] !== 1;
+  const code = unanswered ? 3 : exitCode[step.state];
   const detail = step.error ?? step.detail ?? "";
   if (json) {
-    console.log(JSON.stringify({ messageId: msgId, state: step.state, detail, ...(step.reason && { reason: step.reason }) }));
-    return exitCode[step.state];
+    console.log(JSON.stringify({ messageId: msgId, state: step.state, detail, ...(step.answer && { answer: step.answer }), ...(step.reason && { reason: step.reason }) }));
+    return code;
   }
   const who = to && `${to.name ?? "(untitled)"} (${hostLabel[to.host]} ${to.id})`;
   if (refused) console.error(detail);
   else if (exitCode[step.state] === 1) console.error(`Not delivered to ${who}: ${detail}. Message ${msgId}.`);
+  else if (step.answer) console.log(step.answer);
+  else if (unanswered) console.log(`No direct answer yet (${step.state}). Do not resend. Run: cross-agent status ${msgId}`);
   else if (exitCode[step.state] === 3)
     console.log(`Accepted for ${who}: ${detail}. Message ${msgId}; its outcome: cross-agent status ${msgId}`);
   else console.log(`Sent to ${who}: ${detail}. Message ${msgId}.`);
-  return exitCode[step.state];
+  return code;
 }
 // Delivers the message, or hands it to a detached runner and waits for the runner's first step.
 // Throws when the message is refused before anything was sent.
@@ -176,6 +193,8 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
   if (from.id === to.id) throw new Error("That is this session; pick another one.");
   // A stopped session is listed from its transcript; one whose process runs is reached through its inbox.
   const headless = to.host === "claude-code" && "transcript" in to.native;
+  if (flags["--wait"] && to.host !== "codex" && to.host !== "claude-code")
+    throw new Refused("--wait supports Claude Code and Codex only. Nothing was sent.", "wait-unsupported");
   const configDir = headless ? (to.native as { configDir: string }).configDir : "";
   if (headless) {
     const exe = claudeExe();
@@ -196,8 +215,13 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
   // Only attachments and headless runs need the store; a sandboxed sender may not be able to write it.
   const dir = attach.length || to.host === "codex" || to.host === "agy" || headless ? messageDir(msgId) : "";
   const files = copyAttachments(dir, attach);
+  let source: Receipt | undefined;
+  if (flags["--wait"] && !headless) {
+    source = receipt(to.host === "codex" ? String(to.native.rollout_path) : claudeTranscript(to));
+    recordOutcome(msgId, { state: "pending", receipt: source, pid: process.pid, sender: true });
+  }
   // A DSH session's shell cannot reach the inboxes, so it answers with the plugin's tool.
-  const reply = flags["--no-reply"]
+  const reply = flags["--wait"] ? instruction(source) : flags["--no-reply"]
     ? null
     : flags["--reply"]?.[0] ??
       (!from.id ? null : to.host === "dsh" ? `To reply: call cross_agent_send with to "${from.id}".` : `To reply: node "${binPath.replaceAll("\\", "/")}" send ${from.id} "<text>"`);
@@ -213,12 +237,12 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
     // send keeps the message until the runner writes its own first step.
     note(msgId, { state: "pending", detail: "the runner is starting the session; it runs the message once the session is up", pid: process.pid, sender: true });
     detach([kind, dir], log);
-    return waitForRunner(msgId, deadline);
+    return flags["--wait"] ? { state: "pending" } : waitForRunner(msgId, deadline);
   };
 
   if (headless) {
     const n = to.native as { permissionMode?: string };
-    return run("_claude-run", { sessionId: to.id, text: o.body, cwd: to.folder, configDir, permissionMode: n.permissionMode } satisfies ClaudeJob);
+    return run("_claude-run", { sessionId: to.id, text: o.body, cwd: to.folder, configDir, permissionMode: n.permissionMode, returnAnswer: !!flags["--wait"] } satisfies ClaudeJob);
   }
 
   if (to.host === "claude-code" || to.host === "dsh") {
@@ -260,7 +284,7 @@ function logger(): (s: string) => void {
 
 // A runner keeps the message's outcome record: each step with its own pid while it works, then
 // how it ended. The message folder goes once the turn that read the message has ended.
-async function runJob<J>(dir: string, work: (job: J, status: (s: Step) => void, log: (s: string) => void) => Promise<"done" | "queued">): Promise<number> {
+async function runJob<J>(dir: string, work: (job: J, status: (s: Step) => void, log: (s: string) => void) => Promise<"done" | "queued" | { answer?: string }>): Promise<number> {
   const log = logger();
   const msgId = basename(dir);
   // A record the runner fails to write must not end the run: the message's fate is the session's.
@@ -278,13 +302,14 @@ async function runJob<J>(dir: string, work: (job: J, status: (s: Step) => void, 
   status({ state: "pending", detail: "the runner is starting the session; it runs the message once the session is up" });
   try {
     const job = JSON.parse(readFileSync(join(dir, "job.json"), "utf8")) as J;
-    if ((await work(job, status, log)) === "queued") {
+    const completed = await work(job, status, log);
+    if (completed === "queued") {
       // A message left in an inbox may name attachments in this folder; the sweep takes them later.
       const o = readOutcome(msgId);
       keep({ state: "queued", detail: o?.detail, queue: o?.queue });
       return 0;
     }
-    keep({ state: "done", detail: "the turn that read the message ended" });
+    keep({ state: "done", detail: "the turn that read the message ended", ...(typeof completed === "object" ? completed : {}) });
     removeMessage(dir);
     return 0;
   } catch (e) {
@@ -296,8 +321,7 @@ async function runJob<J>(dir: string, work: (job: J, status: (s: Step) => void, 
 
 const claudeRun = (dir: string) =>
   runJob<ClaudeJob>(dir, async (job, status, log) => {
-    await deliverClaudeHeadless(job, status, log);
-    return "done";
+    return { answer: await deliverClaudeHeadless(job, status, log) };
   });
 
 const codexRun = (dir: string) =>
@@ -306,24 +330,58 @@ const codexRun = (dir: string) =>
 const agyRun = (dir: string) =>
   runJob<AgyJob>(dir, async (job, status, log) => ((await deliverAgyHeadless(job, status, log)) === "ran" ? "done" : "queued"));
 
+// The sender alone waits. The receiver's runner exits on delivery as usual.
+async function waitForAnswer(id: string, first: Step, until: number): Promise<Step> {
+  let step = first;
+  let cursor: Receipt | undefined;
+  for (;;) {
+    step = outcome(id, cursor) ?? step;
+    cursor ??= step.receipt;
+    if (step.answer || step.state === "done" || step.state === "failed" || step.state === "held" || Date.now() >= until) break;
+    await new Promise((resolve) => setTimeout(resolve, Math.min(350, until - Date.now())));
+  }
+  return step;
+}
+
+function outcome(id: string, cursor?: Receipt) {
+  let o = readOutcome(id);
+  if (!o || o.state === "failed") return o;
+  // The final text precedes the turn-end event in the rollout. Checking for the end
+  // after reading the text could declare a turn done with no answer between the two reads.
+  const finished = o.state === "queued" && o.queue && queuedTurnEnded(o.queue);
+  if (o.receipt && ["held", "delivered", "done", "queued"].includes(o.state)) {
+    try {
+      const answer = readAnswer(cursor ?? { ...o.receipt });
+      if (answer) o = { ...o, answer };
+    } catch {
+      /* A busy or unavailable transcript can be retried with status. */
+    }
+  }
+  if (finished) {
+    recordOutcome(id, { state: "done", detail: "the turn that read the message ended", answer: o.answer });
+    removeMessage(join(storeRoot, id));
+    return readOutcome(id) ?? o;
+  }
+  if (o.answer && o.receipt && o.state !== "queued") {
+    recordOutcome(id, { state: "done", detail: "the requested answer arrived", answer: o.answer });
+    return readOutcome(id) ?? o;
+  }
+  return o;
+}
+
 function status(args: string[]): number {
   const { flags, rest } = parse(args);
   if (rest.length !== 1) {
     console.error(usage);
     return 2;
   }
-  let o = readOutcome(rest[0]);
+  const o = /^[a-f0-9-]{36}$/.test(rest[0]) ? outcome(rest[0]) : undefined;
   if (!o) {
     console.error(`No message ${rest[0]} in the last 7 days. send prints the id of each message it takes.`);
     return 1;
   }
-  if (o.state === "queued" && o.queue && queuedTurnEnded(o.queue)) {
-    recordOutcome(rest[0], { state: "done", detail: "the turn that read the message ended" });
-    removeMessage(join(storeRoot, rest[0]));
-    o = readOutcome(rest[0]) ?? o;
-  }
-  const { pid, sender, queue, ...out } = o;
-  console.log(flags["--json"] ? JSON.stringify(out) : `${o.state}: ${o.error ?? o.detail ?? ""}`);
+  const { pid, sender, queue, receipt, ...out } = o;
+  console.log(flags["--json"] ? JSON.stringify(out) : o.answer ?? `${o.state}: ${o.error ?? o.detail ?? ""}`);
   return 0;
 }
 

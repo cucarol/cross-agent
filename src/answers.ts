@@ -1,0 +1,69 @@
+import { randomUUID } from "node:crypto";
+import { closeSync, openSync, readSync, statSync } from "node:fs";
+
+// A running session can merge several incoming messages into one turn. Only take the
+// text it explicitly addressed to this request. The cursor begins before delivery.
+export type Receipt = { file: string; offset: number; key: string };
+
+export function receipt(file: string): Receipt {
+  return { file, offset: statSync(file, { throwIfNoEntry: false })?.size ?? 0, key: randomUUID() };
+}
+
+export function instruction(r?: Receipt): string {
+  const common = "cross-agent returns your answer directly. Do not send a separate reply or use a tool to reply.";
+  return r ? common + ` Wrap just your answer to this question in <answer-${r.key}> and </answer-${r.key}> in your final text.` : common;
+}
+
+function answerIn(line: string, key: string): string | undefined {
+  const start = `<answer-${key}>`;
+  if (!line.includes(start)) return;
+  let entry;
+  try {
+    entry = JSON.parse(line);
+  } catch {
+    return;
+  }
+  const message =
+    entry.type === "assistant" && !entry.isSidechain
+      ? entry.message
+      : entry.type === "response_item" && entry.payload?.type === "message"
+        ? entry.payload
+        : null;
+  if (message?.role !== "assistant" || !Array.isArray(message.content)) return;
+  const text = message.content
+    .filter((b: { type: string }) => b?.type === "text" || b?.type === "output_text")
+    .map((b: { text: string }) => b.text)
+    .join("");
+  const i = text.indexOf(start);
+  if (i < 0) return;
+  const end = text.indexOf(`</answer-${key}>`, i + start.length);
+  if (end >= 0) return text.slice(i + start.length, end).trim() || undefined;
+}
+
+// Advance only past complete JSONL records. A new status process starts at the original offset.
+export function readAnswer(r: Receipt): string | undefined {
+  const size = statSync(r.file, { throwIfNoEntry: false })?.size ?? 0;
+  if (size <= r.offset) return;
+  const fd = openSync(r.file, "r");
+  try {
+    const buf = Buffer.allocUnsafe(Math.min(65536, size - r.offset));
+    let pos = r.offset;
+    let tail = Buffer.alloc(0);
+    while (pos < size) {
+      const n = readSync(fd, buf, 0, Math.min(buf.length, size - pos), pos);
+      if (!n) break;
+      pos += n;
+      const data = Buffer.concat([tail, buf.subarray(0, n)]);
+      let first = 0;
+      for (let i = data.indexOf(10); i >= 0; i = data.indexOf(10, first)) {
+        const answer = answerIn(data.toString("utf8", first, i), r.key);
+        if (answer) return answer;
+        first = i + 1;
+      }
+      r.offset = pos - (data.length - first);
+      tail = data.subarray(first);
+    }
+  } finally {
+    closeSync(fd);
+  }
+}

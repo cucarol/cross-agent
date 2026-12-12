@@ -315,6 +315,10 @@ export async function sendClaude(o: Outgoing): Promise<SendResult> {
   };
 }
 
+export function claudeTranscript(session: Session): string {
+  return transcriptFile(session.native as Record);
+}
+
 // Claude Code names a project folder after the session's folder, every character but letters and digits turned into "-".
 function transcriptFile(r: Record): string {
   const projects = join(r.configDir, "projects");
@@ -420,11 +424,11 @@ export function claudeEntrypoint(transcript: string): string | undefined {
   }
 }
 
-export type ClaudeJob = { sessionId: string; text: string; cwd: string; configDir: string; permissionMode?: string };
+export type ClaudeJob = { sessionId: string; text: string; cwd: string; configDir: string; permissionMode?: string; returnAnswer?: boolean };
 
 // Runs detached from the sender: the message becomes the session's next turn, in its own folder
 // and with its last permission mode, as `codex exec resume` does for a Codex thread.
-export async function deliverClaudeHeadless(job: ClaudeJob, status: (s: Step) => void, log: (s: string) => void): Promise<void> {
+export async function deliverClaudeHeadless(job: ClaudeJob, status: (s: Step) => void, log: (s: string) => void): Promise<string | undefined> {
   const exe = claudeExe();
   if (!exe) throw new Error("the Claude CLI is not installed");
   const mode =
@@ -440,19 +444,23 @@ export async function deliverClaudeHeadless(job: ClaudeJob, status: (s: Step) =>
   });
   child.stdin.end(job.text);
   let err = "";
-  let result = "";
+  let result: { result?: string; is_error?: boolean } | undefined;
   child.stderr.on("data", (d) => (err += d));
   createInterface({ input: child.stdout }).on("line", (line) => {
     if (line.includes('"type":"system"')) status({ state: "started", detail: "the session was not running; it runs the message now, headless" });
-    if (line.includes('"type":"result"')) result = line;
+    if (!line.includes('"result"')) return;
+    try {
+      const event = JSON.parse(line);
+      if (event.type === "result") result = event;
+    } catch {
+      /* Non-JSON diagnostics are not answers. */
+    }
   });
-  const code: number = await new Promise((r) => child.on("exit", (c) => r(c ?? 1)));
+  // close follows the last line of stdout, even for a large final answer.
+  const code: number = await new Promise((r) => child.on("close", (c) => r(c ?? 1)));
   release();
   log(`claude -p --resume exited ${code}`);
-  if (code === 0) return;
-  let why = err.trim().split("\n").pop();
-  try {
-    why = JSON.parse(result).result || why;
-  } catch {}
+  if (code === 0 && !result?.is_error) return job.returnAnswer && typeof result?.result === "string" ? result.result.trim() || undefined : undefined;
+  const why = result?.result || err.trim().split("\n").pop();
   throw new Error(why || `claude -p --resume exited ${code}`);
 }
