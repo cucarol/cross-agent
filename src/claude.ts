@@ -195,7 +195,7 @@ function stoppedSession(t: Transcript, info: ReturnType<typeof transcriptInfo>):
     host: "claude-code",
     name: info.title || null,
     folder: info.cwd ?? "",
-    state: "idle",
+    state: "stopped",
     lastActive: new Date(t.mtime).toISOString(),
     native: { transcript: t.file, configDir: t.configDir, ...info },
   };

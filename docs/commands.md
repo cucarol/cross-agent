@@ -34,7 +34,7 @@ Each object in the `--json` output has these fields:
 | `host` | `claude-code`, `codex`, `dsh`, or `agy`. |
 | `name` | The host's title for the session, or `null` when it has none. The plain listing prints `(untitled)` for it. |
 | `folder` | The session's working folder. |
-| `state` | `busy`, `idle`, `alive`, or `gone`. The next table describes each value. |
+| `state` | `busy`, `idle`, `stopped`, `alive`, or `gone`. The next table describes each value. |
 | `lastActive` | The time of the session's last activity, in ISO 8601. |
 | `native` | The host's own fields for the session, unchanged. |
 
@@ -43,7 +43,8 @@ The `state` field has these values:
 | State | Meaning |
 |---|---|
 | `busy` | The session is in a turn. An Antigravity app conversation shows `busy` only while the app runs. |
-| `idle` | The session is between turns. A stopped Claude Code session is `idle`. So is a Codex thread, a DSH session, or an agy terminal conversation that no program has open. |
+| `idle` | The session is between turns. A Codex thread, a DSH session, or an agy terminal conversation that no program has open is `idle` too. |
+| `stopped` | The Claude Code session's process is not running. `send` runs the message headless with the Claude CLI, which must be logged in to the session's account. |
 | `alive` | The session's process runs, but its state is unknown. An agy terminal conversation that a terminal has open is `alive`. |
 | `gone` | The Codex thread's files are missing. |
 

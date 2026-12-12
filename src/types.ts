@@ -5,7 +5,7 @@ export type Session = {
   host: Host;
   name: string | null;
   folder: string;
-  state: "busy" | "idle" | "alive" | "gone";
+  state: "busy" | "idle" | "stopped" | "alive" | "gone";
   lastActive: string | null;
   native: { [field: string]: unknown };
 };

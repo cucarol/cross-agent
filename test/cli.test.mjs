@@ -202,7 +202,7 @@ test("lists a stopped Claude Code session from its transcript, once", async () =
   const found = JSON.parse((await run(["list", "--json"])).stdout).filter((x) => x.id === sessionId);
   assert.equal(found.length, 1);
   assert.equal(found[0].host, "claude-code");
-  assert.equal(found[0].state, "idle");
+  assert.equal(found[0].state, "stopped");
   assert.equal(found[0].name, "Stopped session");
   assert.equal(found[0].folder, join(home, "project"));
   assert.equal(found[0].native.permissionMode, "default");
