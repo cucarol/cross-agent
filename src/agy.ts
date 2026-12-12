@@ -3,6 +3,7 @@ import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, 
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { instruction } from "./answers.ts";
 import { agentEnv } from "./agent-env.ts";
 import { takeTurn } from "./turns.ts";
 import type { Outgoing, SendResult, Session } from "./types.ts";
@@ -234,7 +235,7 @@ async function sendApp(o: Outgoing): Promise<SendResult> {
   const got = await getConversation(h, o.to.id);
   if (got.status !== 200) throw new Error(`The Antigravity app does not know conversation ${o.to.id}: ${got.json.message ?? got.status}`);
   // The app drops, without an error, a message into a conversation that has never run a turn.
-  if (!existsSync(join(stores.app, "brain", o.to.id, ".system_generated", "logs", "transcript_full.jsonl")))
+  if (!existsSync(agyTranscript(o.to)))
     throw new Error(`Conversation ${o.to.id} has not started yet, and the Antigravity app takes messages only into a conversation that has run a turn.`);
   const r = await call(h, "exa.language_server_pb.LanguageServerService/SendAgentMessage", { recipient: o.to.id, content: o.body });
   if (r.status !== 200) throw new Error(`The Antigravity app refused the message: ${r.json.message ?? r.status}`);
@@ -297,6 +298,10 @@ async function sendHeldCli(o: Outgoing): Promise<SendResult> {
   return { note: "the conversation is open in an agy terminal: it reads the message at its next step, or when it next starts a turn" };
 }
 
+export function agyTranscript(s: Session): string {
+  return join(stores[s.native.store as Store], "brain", s.id, ".system_generated", "logs", "transcript_full.jsonl");
+}
+
 function agyExe(): string | undefined {
   for (const dir of (process.env.PATH ?? "").split(delimiter)) {
     const exe = join(dir, process.platform === "win32" ? "agy.exe" : "agy");
@@ -305,45 +310,57 @@ function agyExe(): string | undefined {
   return undefined;
 }
 
-export type AgyJob = { conversationId: string; text: string; cwd: string; msgId: string };
+export type AgyJob = { conversationId: string; text: string; cwd: string; msgId: string; inboxReply?: string };
+
+export function agyAnswer(stdout: string, id: string): string {
+  const result = JSON.parse(stdout);
+  if (result.conversation_id !== id) throw new Error("agy returned a different conversation id");
+  if (result.status !== "SUCCESS" || typeof result.response !== "string" || !result.response.trim())
+    throw new Error("agy finished without a successful text answer");
+  return result.response.trim();
+}
 
 // Runs detached from the sender. A second agy process that opens a conversation another one holds
 // makes its own copy of it, so the headless run goes ahead only while nobody holds it, and
 // cross-agent's own runs into one conversation go one at a time.
-export async function deliverAgyHeadless(job: AgyJob, status: (s: Step) => void, log: (s: string) => void): Promise<"ran" | "queued"> {
+export async function deliverAgyHeadless(job: AgyJob, status: (s: Step) => void, log: (s: string) => void): Promise<"done" | "queued" | { answer: string }> {
   const release = await takeTurn(job.conversationId, () =>
     status({ state: "waiting", detail: "an earlier message to this conversation is still running; this one runs right after it" }),
   );
   try {
     if (held(job.conversationId)) {
-      leaveInInbox(job.conversationId, job.msgId, job.text);
+      leaveInInbox(job.conversationId, job.msgId, job.inboxReply ? job.text + "\n\n" + job.inboxReply : job.text);
       status({ state: "queued", detail: "the conversation was opened in an agy terminal meanwhile: it reads the message at its next step, or when it next starts a turn" });
       return "queued";
     }
     const cwd = job.cwd && existsSync(job.cwd) ? job.cwd : homedir();
     const exe = agyExe();
     if (!exe) throw new Error("the agy CLI is not installed");
-    const child = spawn(exe, ["-p", job.text, "--conversation", job.conversationId, "--output-format", "json"], { cwd, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: agentEnv() });
+    const prompt = job.inboxReply ? job.text + "\n\n" + instruction() : job.text;
+    const model = process.env.CROSS_AGENT_AGY_MODEL;
+    const args = ["-p", prompt, "--conversation", job.conversationId, "--output-format", "json"];
+    if (model) args.push("--model", model);
+    const child = spawn(exe, args, { cwd, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: agentEnv() });
     let out = "";
     let err = "";
-    child.stdout.on("data", (d) => (out += d));
+    child.stdout.setEncoding("utf8").on("data", (d) => (out += d));
     child.stderr.on("data", (d) => (err += d));
     const exited = new Promise<number>((r) => {
       child.on("error", (e) => {
         err += e.message;
         r(1);
       });
-      child.on("exit", (c) => r(c ?? 1));
+      child.on("close", (c) => r(c ?? 1));
     });
     // agy has no event for the turn's start in this mode; a run still going after a few seconds has
     // got past the arguments and the login.
-    const early = await Promise.race([exited, new Promise<null>((r) => setTimeout(() => r(null), 5000))]);
+    const early = await Promise.race([exited, new Promise<null>((r) => setTimeout(() => r(null), 5000).unref())]);
     if (early === null) status({ state: "started", detail: "nobody had the conversation open; agy runs the message headless now" });
     const code = early ?? (await exited);
-    log(`agy -p exited ${code}: ${out.slice(0, 500)}`);
+    log(`agy -p exited ${code}`);
     if (code !== 0) throw new Error((err || out).trim().split("\n").pop() || `agy exited ${code}`);
     if (early !== null) status({ state: "started", detail: "nobody had the conversation open; agy ran the message headless" });
-    return "ran";
+    return job.inboxReply ? { answer: agyAnswer(out, job.conversationId) } : "done";
   } finally {
     release();
   }

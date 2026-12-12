@@ -63,7 +63,7 @@ The `state` field has these values:
 | `--as <name>` | Sends as a program called `<name>`, with no session. |
 | `--reply <line>` | Ends the message with `<line>` in place of the default reply line. |
 | `--no-reply` | Ends the message with no reply line. |
-| `--wait <seconds>` | Ask Claude Code or Codex for a direct answer. Use a non-negative whole number, with 0 for later collection. |
+| `--wait <seconds>` | Ask Claude Code, Codex or Antigravity for a direct answer. Use a non-negative whole number, with 0 for later collection. |
 | `--id <uuid>` | Gives the message this id, which must be a lowercase UUID. `send` refuses an id that an earlier message has, and sends nothing. |
 | `--json` | Prints the result as a JSON object. |
 
@@ -110,7 +110,7 @@ A Claude Code session that doesn't run in bypass mode holds a message from cross
 - Exit 3 means the message was accepted but there is no direct answer yet. Save the id and run `cross-agent status <message-id> --json` later. Never resend on timeout. No process stays alive just to collect a delayed answer.
 - A held message returns immediately with exit 1. Check the same id after approval. A failure also gives exit 1.
 
-For a stopped Claude Code session the runner keeps the result of its own invocation. For running Claude Code and Codex, cross-agent asks for a unique pair of tags around the reply. Only matching assistant text written after delivery began qualifies. A busy session may receive the question later or omit the tags. A finished turn without an `answer` does not establish what the recipient said. Direct answers are stored locally with the message status for seven days. They do not wake the sender when the sender has already left.
+For a stopped Claude Code session or a headless agy conversation the runner keeps the result of its own invocation. For running Claude Code, Codex and open Antigravity conversations, cross-agent asks for a unique pair of tags around the reply. Only matching assistant text written after delivery began qualifies. A busy session may receive the question later or omit the tags. A finished turn without an `answer` does not establish what the recipient said. Direct answers are stored locally with the message status for seven days. They do not wake the sender when the sender has already left.
 
 ## status
 
@@ -131,7 +131,7 @@ For a direct answer, `status` prints the answer as text or includes it in the JS
 
 A `held` is final. cross-agent doesn't learn whether the user delivers the message or denies it.
 
-A Codex `queued` moves on to `done` once a program takes the message and the thread's turn ends. `status` checks this when you ask, so no process waits on the thread. It stays `queued` while no program takes the message, until a program opens the thread. An Antigravity `queued` is final. The message waits in an inbox, and cross-agent doesn't learn when the conversation reads it.
+A Codex `queued` moves on to `done` once a program takes the message and the thread's turn ends. `status` checks this when you ask, so no process waits on the thread. It stays `queued` while no program takes the message, until a program opens the thread. An Antigravity `queued` means the message is in an inbox. With `--wait`, a matching answer moves it to `done`. Ordinary messages get no read receipt.
 
 If `send` or its runner stops before it records how the message ended, `status` reads `failed`. The error is "the sender stopped before the message was handed off" or "the runner stopped while the message was" followed by the last state. A runner that stops after `started` or `queued` leaves that state, since the session has the message.
 

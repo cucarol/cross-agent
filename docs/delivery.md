@@ -56,7 +56,7 @@ If the app doesn't run, cross-agent leaves the message in the conversation's inb
 
 ### An agy terminal conversation runs the message or reads it from its inbox
 
-If no agy terminal has the conversation open, cross-agent runs the message as the conversation's next turn with `agy -p --conversation`. cross-agent's own headless runs into one conversation go one at a time.
+If no agy terminal has the conversation open, cross-agent runs the message as the conversation's next turn with `agy -p --conversation`. cross-agent's own headless runs into one conversation go one at a time. Set `CROSS_AGENT_AGY_MODEL` to select a model for headless runs. Open conversations keep their own model.
 
 A second agy process that opens a conversation that a terminal holds makes its own copy of the conversation. The two copies then grow apart. So cross-agent never runs a conversation that a terminal holds. While a terminal has a conversation open, the terminal locks `~/.gemini/antigravity-cli/presence/<id>.lock`, and cross-agent checks that lock.
 

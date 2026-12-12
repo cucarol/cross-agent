@@ -14,6 +14,14 @@ export function instruction(r?: Receipt): string {
   return r ? common + ` Wrap just your answer to this question in <answer-${r.key}> and </answer-${r.key}> in your final text.` : common;
 }
 
+function markedText(text: string, key: string): string | undefined {
+  const start = `<answer-${key}>`;
+  const i = text.indexOf(start);
+  if (i < 0) return;
+  const end = text.indexOf(`</answer-${key}>`, i + start.length);
+  if (end >= 0) return text.slice(i + start.length, end).trim() || undefined;
+}
+
 function answerIn(line: string, key: string): string | undefined {
   const start = `<answer-${key}>`;
   if (!line.includes(start)) return;
@@ -23,6 +31,8 @@ function answerIn(line: string, key: string): string | undefined {
   } catch {
     return;
   }
+  if (entry.type === "PLANNER_RESPONSE" && entry.source === "MODEL" && entry.status === "DONE" && typeof entry.content === "string")
+    return markedText(entry.content, key);
   const message =
     entry.type === "assistant" && !entry.isSidechain
       ? entry.message
@@ -34,10 +44,7 @@ function answerIn(line: string, key: string): string | undefined {
     .filter((b: { type: string }) => b?.type === "text" || b?.type === "output_text")
     .map((b: { text: string }) => b.text)
     .join("");
-  const i = text.indexOf(start);
-  if (i < 0) return;
-  const end = text.indexOf(`</answer-${key}>`, i + start.length);
-  if (end >= 0) return text.slice(i + start.length, end).trim() || undefined;
+  return markedText(text, key);
 }
 
 // Advance only past complete JSONL records. A new status process starts at the original offset.

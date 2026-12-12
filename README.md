@@ -82,7 +82,7 @@ To run `cross-agent` from a terminal, clone the repository and run `npm link` in
    cross-agent send 3fa9c1 "The build passes on main."
    ```
 
-For a direct answer from Claude Code or Codex, run `cross-agent send <id> --wait 120 "What did you find?"`. To collect it later, use `--wait 0 --json` and keep the message id for `cross-agent status <message-id> --json`. The answer stays with the local message record for seven days. [Direct answers](docs/commands.md#direct-answers) explains how busy sessions and timeouts work.
+For a direct answer from Claude Code, Codex or Antigravity, run `cross-agent send <id> --wait 120 "What did you find?"`. To collect it later, use `--wait 0 --json` and keep the message id for `cross-agent status <message-id> --json`. The answer stays with the local message record for seven days. [Direct answers](docs/commands.md#direct-answers) explains how busy sessions and timeouts work.
 
 Ordinary `send` prints one line describing delivery. Agents can run these commands through the `cross-agent` skill.
 

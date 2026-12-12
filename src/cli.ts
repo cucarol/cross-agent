@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { appendFileSync, readFileSync } from "node:fs";
 import { basename, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
-import { type AgyJob, deliverAgyHeadless, findAgy, listAgy, noteAgyShell, sendAgy } from "./agy.ts";
+import { type AgyJob, agyTranscript, deliverAgyHeadless, findAgy, listAgy, noteAgyShell, sendAgy } from "./agy.ts";
 import { instruction, readAnswer, receipt, type Receipt } from "./answers.ts";
 import { type ClaudeJob, claudeTranscript, claudeEntrypoint, claudeExe, claudeLogin, deliverClaudeHeadless, findClaude, listClaude, readRecord, sendClaude } from "./claude.ts";
 import { type CodexJob, deliverCodex, findThreads, listCodex, queuedTurnEnded } from "./codex.ts";
@@ -26,7 +26,7 @@ const usage = `cross-agent: send a message into another Agent session on this ma
       The sender is the session that runs the command; --from-name renames it, --as <name> sends as
       a program of that name instead, with no session.
       The message ends with a line saying how to answer through cross-agent; --reply replaces it, --no-reply leaves it out.
-      --wait asks Claude Code or Codex for a direct answer. Wait up to that many seconds (0 to collect later).
+      --wait asks Claude Code, Codex or Antigravity for a direct answer. Wait up to that many seconds (0 to collect later).
       With --wait, exit 0 includes the answer, 3 means no answer yet. Use status with the same id; do not resend.
       Ordinary delivery waits up to 90 seconds. Exits 0 when delivered, 1 when not delivered or held for the user's
       approval, 3 when a runner still starts the session to run it. --json prints {messageId, state, detail}, and a reason code when the message is refused.
@@ -193,8 +193,8 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
   if (from.id === to.id) throw new Error("That is this session; pick another one.");
   // A stopped session is listed from its transcript; one whose process runs is reached through its inbox.
   const headless = to.host === "claude-code" && "transcript" in to.native;
-  if (flags["--wait"] && to.host !== "codex" && to.host !== "claude-code")
-    throw new Refused("--wait supports Claude Code and Codex only. Nothing was sent.", "wait-unsupported");
+  if (flags["--wait"] && to.host === "dsh")
+    throw new Refused("--wait supports Claude Code, Codex and Antigravity. Nothing was sent.", "wait-unsupported");
   const configDir = headless ? (to.native as { configDir: string }).configDir : "";
   if (headless) {
     const exe = claudeExe();
@@ -217,7 +217,7 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
   const files = copyAttachments(dir, attach);
   let source: Receipt | undefined;
   if (flags["--wait"] && !headless) {
-    source = receipt(to.host === "codex" ? String(to.native.rollout_path) : claudeTranscript(to));
+    source = receipt(to.host === "codex" ? String(to.native.rollout_path) : to.host === "agy" ? agyTranscript(to) : claudeTranscript(to));
     recordOutcome(msgId, { state: "pending", receipt: source, pid: process.pid, sender: true });
   }
   // A DSH session's shell cannot reach the inboxes, so it answers with the plugin's tool.
@@ -267,7 +267,15 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
       if (!files.length) removeMessage(dir);
       return sent(r);
     }
-    return run("_agy-run", { conversationId: to.id, text: o.body, cwd: to.folder, msgId } satisfies AgyJob);
+    // An agy terminal may take the conversation before the runner starts. Only
+    // that shared inbox needs tagged text; a dedicated process returns its own JSON.
+    return run("_agy-run", {
+      conversationId: to.id,
+      text: source ? composeBody(text, from, true, files, null) : o.body,
+      cwd: to.folder,
+      msgId,
+      inboxReply: source ? instruction(source) : undefined,
+    } satisfies AgyJob);
   }
 
   return run("_codex-run", { threadId: to.id, text: o.body, images: files.filter(isImage) } satisfies CodexJob);
@@ -296,7 +304,8 @@ async function runJob<J>(dir: string, work: (job: J, status: (s: Step) => void, 
     }
   };
   const status = (s: Step) => {
-    keep({ ...s, pid: process.pid });
+    // Publish the queue handoff just once. A status reader may already have stored its answer by the time work returns.
+    keep(s.state === "queued" ? s : { ...s, pid: process.pid });
     log(JSON.stringify(s));
   };
   status({ state: "pending", detail: "the runner is starting the session; it runs the message once the session is up" });
@@ -305,8 +314,6 @@ async function runJob<J>(dir: string, work: (job: J, status: (s: Step) => void, 
     const completed = await work(job, status, log);
     if (completed === "queued") {
       // A message left in an inbox may name attachments in this folder; the sweep takes them later.
-      const o = readOutcome(msgId);
-      keep({ state: "queued", detail: o?.detail, queue: o?.queue });
       return 0;
     }
     keep({ state: "done", detail: "the turn that read the message ended", ...(typeof completed === "object" ? completed : {}) });
@@ -327,8 +334,7 @@ const claudeRun = (dir: string) =>
 const codexRun = (dir: string) =>
   runJob<CodexJob>(dir, (job, status, log) => deliverCodex(job, status, log));
 
-const agyRun = (dir: string) =>
-  runJob<AgyJob>(dir, async (job, status, log) => ((await deliverAgyHeadless(job, status, log)) === "ran" ? "done" : "queued"));
+const agyRun = (dir: string) => runJob<AgyJob>(dir, deliverAgyHeadless);
 
 // The sender alone waits. The receiver's runner exits on delivery as usual.
 async function waitForAnswer(id: string, first: Step, until: number): Promise<Step> {
@@ -362,7 +368,7 @@ function outcome(id: string, cursor?: Receipt) {
     removeMessage(join(storeRoot, id));
     return readOutcome(id) ?? o;
   }
-  if (o.answer && o.receipt && o.state !== "queued") {
+  if (o.answer && o.receipt && !o.queue) {
     recordOutcome(id, { state: "done", detail: "the requested answer arrived", answer: o.answer });
     return readOutcome(id) ?? o;
   }

@@ -594,6 +594,33 @@ test("delivers into an app conversation through the app's language server", asyn
   }
 });
 
+test("a busy Antigravity app returns only its marked, completed answer after the sender left", async () => {
+  const id = randomUUID();
+  writeAgyConversation("antigravity", id, { title: "Answer test" });
+  const h = await agyHub({ [id]: "RUN_STATE_RUNNING" });
+  try {
+    const r = await run(["send", id, "--as", "tester", "--wait", "0", "--json", "compare"]);
+    assert.equal(r.code, 3, r.stderr);
+    const { messageId } = JSON.parse(r.stdout);
+    const sent = h.got.filter((g) => g.path.endsWith("/SendAgentMessage"));
+    const question = sent[0].body.content;
+    const file = join(home, ".gemini", "antigravity", "brain", id, ".system_generated", "logs", "transcript_full.jsonl");
+    const line = (fields) => appendFileSync(file, JSON.stringify({ type: "PLANNER_RESPONSE", source: "MODEL", status: "DONE", ...fields }) + "\n");
+    line({ source: "USER_EXPLICIT", content: question });
+    line({ type: "TOOL_RESULT", content: marked(question, "tool") });
+    line({ status: "RUNNING", content: marked(question, "not yet") });
+    line({ content: "other", thinking: marked(question, "ignore") });
+    assert.equal(JSON.parse((await run(["status", messageId, "--json"])).stdout).answer, undefined);
+    line({ content: marked(question, "只收这一条") });
+    const answer = JSON.parse((await run(["status", messageId, "--json"])).stdout);
+    assert.equal(answer.answer, "只收这一条");
+    assert.equal(answer.state, "done");
+    assert.equal(h.got.filter((g) => g.path.endsWith("/SendAgentMessage")).length, 1);
+  } finally {
+    await h.close();
+  }
+});
+
 test("an app conversation the app does not know, or that never ran, is not sent to", async () => {
   const id = randomUUID();
   const fresh = randomUUID();
@@ -659,6 +686,36 @@ function lockPresence(id) {
   const exited = new Promise((r) => ps.on("exit", r));
   return new Promise((resolve) => ps.stdout.once("data", () => resolve(() => (ps.stdin.end("\n"), exited))));
 }
+
+test("if a terminal takes the conversation before the runner starts, only its inbox gets the question", { skip: process.platform !== "win32" }, async () => {
+  const id = randomUUID();
+  writeAgyConversation("antigravity-cli", id, { title: "Took over" });
+  const unlock = await lockPresence(id);
+  const mid = randomUUID();
+  const dir = join(home, ".cross-agent", "messages", mid);
+  const transcript = join(home, ".gemini", "antigravity-cli", "brain", id, ".system_generated", "logs", "transcript_full.jsonl");
+  const key = randomUUID();
+  const store = join(home, ".cross-agent", "outcomes");
+  mkdirSync(dir, { recursive: true });
+  mkdirSync(store, { recursive: true });
+  writeFileSync(
+    join(store, mid + ".json"),
+    JSON.stringify({ messageId: mid, state: "pending", to: id, host: "agy", receipt: { file: transcript, offset: 0, key } }),
+  );
+  writeFileSync(join(dir, "job.json"), JSON.stringify({ conversationId: id, msgId: mid, cwd: home, text: "question", inboxReply: "Use <answer-" + key + ">" }));
+  try {
+    const r = await run(["_agy-run", dir]);
+    assert.equal(r.code, 0, r.stderr);
+    const { injectSteps } = await hook("pre", id);
+    assert.equal(injectSteps.length, 1);
+    const content = marked(injectSteps[0].userMessage, "hello");
+    appendFileSync(transcript, JSON.stringify({ type: "PLANNER_RESPONSE", source: "MODEL", status: "DONE", content }) + "\n");
+    assert.equal((await run(["status", mid])).stdout.trim(), "hello");
+    assert.equal((await hook("pre", id)).injectSteps, undefined);
+  } finally {
+    await unlock();
+  }
+});
 
 test("a conversation open in an agy terminal gets the message through its hooks", { skip: process.platform !== "win32" }, async () => {
   const id = randomUUID();
@@ -797,6 +854,8 @@ if (args[0] === "queue") {
   const thread = args[args.indexOf("--thread") + 1];
   const id = require("node:crypto").randomUUID();
   const q = new DatabaseSync(require("node:path").join(process.env.CODEX_HOME, "queue_1.sqlite"));
+  // The fake app polls this same file. Let its read finish before committing the one insert.
+  q.exec("PRAGMA busy_timeout = 2000");
   const order = q.prepare("select coalesce(max(queue_order), 0) + 1 n from queued_items where thread_id = ?").get(thread).n;
   const payload = JSON.stringify({ UserInput: { content: [{ type: "text", text: args[args.indexOf("--message") + 1] }] } });
   q.prepare("insert into queued_items values (?, ?, ?, ?, ?, ?)").run(id, thread, payload, order, Date.now(), Date.now());
@@ -1239,7 +1298,7 @@ test("a queued message whose turn the app stops before any answer is not queued 
   const app = fakeCodexApp(threadId, rollout, { abort: true });
   try {
     const r = await run(["send", threadId, "--as", "tester", "--json", "stopped once"], { env: { ...env, FAKE_CODEX_HELD: "1" } });
-    assert.equal(JSON.parse(r.stdout).state, "queued", r.stderr);
+    assert.equal(JSON.parse(r.stdout).state, "queued", r.stderr || r.stdout);
     assert.equal((await statusOnce(JSON.parse(r.stdout).messageId, "done", env)).state, "done");
     await new Promise((res) => setTimeout(res, 5000));
     assert.equal(app.ran.length, 1);
@@ -1257,7 +1316,7 @@ test("a message queued while the thread is busy runs once, after the turn in pro
   try {
     const r = await run(["send", threadId, "--as", "tester", "--json", "after the turn"], { env: { ...env, FAKE_CODEX_HELD: "1" } });
     const out = JSON.parse(r.stdout);
-    assert.equal(out.state, "queued", r.stderr);
+    assert.equal(out.state, "queued", r.stderr || r.stdout);
     await new Promise((res) => setTimeout(res, 6000));
     // The runner is gone once the message is queued: no process waits on the thread's turn.
     const record = JSON.parse(readFileSync(join(home, ".cross-agent", "outcomes", `${out.messageId}.json`), "utf8"));
