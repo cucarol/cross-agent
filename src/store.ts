@@ -1,4 +1,6 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { DatabaseSync } from "node:sqlite";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import type { Receipt } from "./answers.ts";
@@ -35,54 +37,215 @@ export function removeMessage(dir: string): void {
   rmSync(dir, { recursive: true, force: true });
 }
 
-export type OutcomeState = "pending" | "waiting" | "started" | "queued" | "delivered" | "done" | "held" | "failed";
-// pid is the process still working on the message: send itself until it hands the message off, then the runner.
-// queue names the Codex queue item a `queued` message waits as, so `status` can tell when its turn ended.
-export type Queued = { item: string; rollout: string; at: number };
-export type Step = { state: OutcomeState; detail?: string; error?: string; reason?: string; pid?: number; sender?: boolean; queue?: Queued; receipt?: Receipt; answer?: string };
-export type Outcome = Step & { messageId: string; to: string; host?: Host; at: string };
+export type OutcomeState = "pending" | "waiting" | "started" | "queued" | "delivered" | "done" | "held" | "failed" | "aborted" | "unknown";
+export type Queued = { item?: string; rollout: string; offset?: number; clientId?: string };
+export type Step = {
+  state: OutcomeState;
+  detail?: string;
+  error?: string;
+  reason?: string;
+  pid?: number;
+  sender?: boolean;
+  queue?: Queued;
+  receipt?: Receipt;
+  answer?: string;
+};
+export type Outcome = Step & {
+  messageId: string;
+  to: string;
+  host?: Host;
+  program?: string;
+  event?: string;
+  handledAt?: string;
+  direct?: boolean;
+  dispatching?: boolean;
+  at: string;
+};
+export type Address = { host: Host; to: string; program: string; event: string };
+type Initial = Step & { to?: string; host?: Host; direct?: boolean };
 
-const outcomeFile = (msgId: string) => join(outcomeRoot, `${msgId}.json`);
-
-function outcomeText(msgId: string, step: Step & { to?: string; host?: Host }): string {
-  const prev = readOutcome(msgId);
-  const next: Outcome = { messageId: msgId, to: step.to ?? prev?.to ?? "", host: step.host ?? prev?.host, state: step.state, at: new Date().toISOString() };
-  if (step.detail) next.detail = step.detail;
-  if (step.error) next.error = step.error;
-  if (step.queue) next.queue = step.queue;
-  if (step.answer) next.answer = step.answer;
-  else if (step.receipt ?? prev?.receipt) next.receipt = step.receipt ?? prev?.receipt;
-  if (step.pid) next.pid = step.pid;
-  if (step.pid && step.sender) next.sender = true;
-  return JSON.stringify(next, null, 2) + "\n";
+const file = join(homedir(), ".cross-agent", "ledger.sqlite");
+let ledger: DatabaseSync | undefined;
+function database(): DatabaseSync {
+  if (ledger) return ledger;
+  mkdirSync(join(homedir(), ".cross-agent"), { recursive: true, mode: 0o700 });
+  const db = new DatabaseSync(file, { timeout: 2500 });
+  try {
+    // WAL keeps status readers independent of program sends and receipts.
+    db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL");
+    if (!db.prepare("PRAGMA user_version").get()?.user_version) {
+      db.exec(`
+        BEGIN IMMEDIATE;
+        CREATE TABLE IF NOT EXISTS messages (
+          id TEXT PRIMARY KEY, address TEXT UNIQUE, updated INTEGER NOT NULL, data TEXT NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS messages_age ON messages(updated);
+        CREATE INDEX IF NOT EXISTS messages_ticket ON messages(json_extract(data, '$.queue.item'))
+          WHERE json_extract(data, '$.queue.item') IS NOT NULL;
+        PRAGMA user_version=1;
+        COMMIT;
+      `);
+    }
+  } catch (e) {
+    db.close();
+    throw e;
+  }
+  ledger = db;
+  return db;
 }
 
-// An id is taken once it names a record or a message folder; the first record is created only if none exists.
-export function claimOutcome(msgId: string, step: Step & { to?: string }): boolean {
-  if (existsSync(join(storeRoot, msgId))) return false;
-  mkdirSync(outcomeRoot, { recursive: true });
+// Only the local decision is transactional. Host calls never hold a database lock.
+function change<T>(body: (db: DatabaseSync) => T): T {
+  const db = database();
+  db.exec("BEGIN IMMEDIATE");
   try {
-    writeFileSync(outcomeFile(msgId), outcomeText(msgId, step), { flag: "wx" });
+    const result = body(db);
+    db.exec("COMMIT");
+    return result;
+  } catch (error) {
+    db.exec("ROLLBACK");
+    throw error;
+  }
+}
+
+function address(o: Partial<Address>): string | null {
+  return o.event ? JSON.stringify([o.host, o.to, o.program, o.event]) : null;
+}
+
+function save(o: Outcome): Outcome {
+  database()
+    .prepare(
+      `INSERT INTO messages (id, address, updated, data) VALUES (?, ?, ?, ?)
+    ON CONFLICT(id) DO UPDATE SET updated=excluded.updated, data=excluded.data`,
+    )
+    .run(o.messageId, address(o), Date.now(), JSON.stringify(o));
+  return o;
+}
+
+function stored(id: string): Outcome | undefined {
+  const row = database().prepare("SELECT data FROM messages WHERE id=?").get(id);
+  if (row) return JSON.parse(String(row.data));
+  // A previous plugin may still own a runner. Its record remains readable until expiry.
+  const legacy = join(outcomeRoot, id + ".json");
+  if (existsSync(legacy)) return JSON.parse(readFileSync(legacy, "utf8"));
+  return undefined;
+}
+
+export type QueueItem = { item: string; clientId?: string };
+
+// A host may generate its own client id. Only a request that supplied our id can
+// use it for recovery. A confirmed ticket is authoritative for older senders.
+export function matchesTicket(q: Queued, row: QueueItem): boolean {
+  if (q.item) return q.item === row.item && (!q.clientId || !row.clientId || q.clientId === row.clientId);
+  return !!q.clientId && q.clientId === row.clientId;
+}
+
+export function queuedOutcomes(items: QueueItem[]): Map<string, Outcome> {
+  const result = new Map<string, Outcome>();
+  if (!items.length) return result;
+  const db = database();
+  const byId = db.prepare("SELECT data FROM messages WHERE id = ?");
+  const byTicket = db.prepare("SELECT data FROM messages WHERE json_extract(data, '$.queue.item') = ?");
+  const legacy = new Set<string>();
+  for (const ticket of items) {
+    const row = byTicket.get(ticket.item) ?? (ticket.clientId ? byId.get(ticket.clientId) : undefined);
+    if (row) {
+      const o: Outcome = JSON.parse(String(row.data));
+      if (o.queue && matchesTicket(o.queue, ticket)) result.set(ticket.item, o);
+    } else legacy.add(ticket.item);
+  }
+  if (legacy.size && existsSync(outcomeRoot)) {
+    for (const file of readdirSync(outcomeRoot)) {
+      if (!file.endsWith(".json")) continue;
+      try {
+        const o: Outcome = JSON.parse(readFileSync(join(outcomeRoot, file), "utf8"));
+        if (o.queue?.item && legacy.has(o.queue.item)) result.set(o.queue.item, o);
+      } catch {
+        /* An older runner can replace its record during this read. */
+      }
+    }
+  }
+  return result;
+}
+
+export function claimOutcome(id: string, initial: Initial): boolean {
+  return change(() => {
+    if (existsSync(join(storeRoot, id)) || stored(id)) return false;
+    save({ ...initial, messageId: id, to: initial.to ?? "", at: new Date().toISOString() });
     return true;
-  } catch (e) {
-    if ((e as NodeJS.ErrnoException).code === "EEXIST") return false;
-    throw e;
-  }
+  });
 }
 
-// Each step replaces the last one's state, detail, error and pid; the message's target stays.
-export function recordOutcome(msgId: string, step: Step & { to?: string; host?: Host }): void {
-  const text = outcomeText(msgId, step);
-  mkdirSync(outcomeRoot, { recursive: true });
-  // A reader polls this file while a runner writes it, so the new copy replaces it whole.
-  const tmp = `${outcomeFile(msgId)}.${process.pid}.tmp`;
-  writeFileSync(tmp, text);
-  try {
-    replaceFile(tmp, outcomeFile(msgId));
-  } catch (e) {
-    rmSync(tmp, { force: true });
-    throw e;
-  }
+const handledEarly = { state: "done", detail: "the recipient handled the event before delivery" } as const;
+
+// Either side can arrive first. A receipt and a send use the same recipient-scoped address.
+export function reserveEvent(a: Address, handled: boolean): { created: boolean; outcome: Outcome } {
+  return change((db) => {
+    const row = db.prepare("SELECT data FROM messages WHERE address=?").get(address(a));
+    const now = new Date().toISOString();
+    if (row) {
+      let o: Outcome = JSON.parse(String(row.data));
+      if (handled && !o.handledAt) o = save({ ...o, handledAt: now, at: now });
+      return { created: false, outcome: o };
+    }
+    const outcome = save({
+      ...a,
+      messageId: randomUUID(),
+      at: now,
+      ...(handled ? { ...handledEarly, handledAt: now } : { state: "pending", pid: process.pid, sender: true }),
+    });
+    return { created: true, outcome };
+  });
+}
+
+export function markHandled(id: string, host: Host, to: string): Outcome {
+  return change(() => {
+    const o = stored(id);
+    if (!o || o.host !== host || o.to !== to) throw new Error("Only the receiving session can acknowledge this message.");
+    if (o.direct || o.receipt) throw new Error("This message needs a direct answer. Follow its reply instructions.");
+    if (o.state === "failed" || o.state === "held") throw new Error("This message has not reached the recipient.");
+    if (o.handledAt) return o;
+    const now = new Date().toISOString();
+    return save({ ...o, at: now, handledAt: now });
+  });
+}
+
+// Check after any wait for the host. A crash after this point has an uncertain delivery.
+export function beginHandoff(id: string, queue?: Queued): boolean {
+  return change(() => {
+    const o = stored(id);
+    if (!o) throw new Error("No record for the pending message.");
+    if (o.handledAt) {
+      const { pid, sender, dispatching, queue, ...rest } = o;
+      save({ ...rest, ...handledEarly, at: new Date().toISOString() });
+      return false;
+    }
+    save({ ...o, queue, dispatching: true, at: new Date().toISOString() });
+    return true;
+  });
+}
+
+export function recordOutcome(id: string, step: Initial): Outcome {
+  return change(() => {
+    const prev = stored(id);
+    if (prev && (prev.state === "done" || prev.state === "aborted")) {
+      return !prev.answer && step.answer ? save({ ...prev, receipt: undefined, answer: step.answer }) : prev;
+    }
+    const next: Outcome = {
+      ...step,
+      messageId: id,
+      to: step.to ?? prev?.to ?? "",
+      host: step.host ?? prev?.host,
+      program: prev?.program,
+      event: prev?.event,
+      direct: prev?.direct ?? step.direct,
+      handledAt: prev?.handledAt,
+      at: new Date().toISOString(),
+    };
+    if (!step.answer && prev?.receipt && !step.receipt) next.receipt = prev.receipt;
+    if (step.state === "unknown" && prev?.queue) next.queue = prev.queue;
+    return save(next);
+  });
 }
 
 // Windows refuses to replace a file that another process has open, as a reader polling a record
@@ -109,24 +272,24 @@ export function alive(pid: number): boolean {
   }
 }
 
-// A process that died while it held the message wrote no last step. Once a turn has started on the
-// message, or the message waits in a queue, the session has it whatever became of the runner.
-export function readOutcome(msgId: string): Outcome | undefined {
-  let o: Outcome;
-  try {
-    o = JSON.parse(readFileSync(outcomeFile(msgId), "utf8"));
-  } catch {
-    return undefined;
-  }
-  if (!o.pid || alive(o.pid)) return o;
-  const { pid, sender, ...rest } = o;
-  if (o.state === "started" || o.state === "queued") return { ...rest, detail: `${o.detail ?? o.state}; the runner stopped before it learned more` };
-  return { ...rest, state: "failed", error: o.sender ? "the sender stopped before the message was handed off" : `the runner stopped while the message was ${o.state}` };
+export function readOutcome(id: string): Outcome | undefined {
+  const o = stored(id);
+  if (!o?.pid || alive(o.pid)) return o;
+  const { pid, sender, dispatching, ...rest } = o;
+  if (dispatching || o.state === "started") return { ...rest, state: "unknown", detail: "the runner stopped during delivery, so the result is unknown" };
+  return { ...rest, state: "failed", error: sender ? "the sender stopped before the message was handed off" : `the runner stopped while the message was ${o.state}` };
 }
 
 // A watcher that died leaves its copies behind; they go two days later. Outcomes stay a week.
 export function sweep(): void {
   const now = Date.now();
+  if (existsSync(file)) {
+    try {
+      const db = database();
+      if (db.prepare("SELECT 1 FROM messages WHERE updated < ? LIMIT 1").get(now - outcomeKeepMs))
+        db.prepare("DELETE FROM messages WHERE updated < ?").run(now - outcomeKeepMs);
+    } catch { /* The next command also sweeps. */ }
+  }
   for (const [root, keep] of [[storeRoot, keepMs], [outcomeRoot, outcomeKeepMs]] as const) {
     if (!existsSync(root)) continue;
     for (const d of readdirSync(root)) {

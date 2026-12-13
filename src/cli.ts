@@ -1,16 +1,17 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync } from "node:fs";
 import { basename, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type AgyJob, agyTranscript, deliverAgyHeadless, findAgy, listAgy, noteAgyShell, sendAgy } from "./agy.ts";
 import { instruction, readAnswer, receipt, type Receipt } from "./answers.ts";
 import { type ClaudeJob, claudeTranscript, claudeEntrypoint, claudeExe, claudeLogin, deliverClaudeHeadless, findClaude, listClaude, readRecord, sendClaude } from "./claude.ts";
-import { type CodexJob, deliverCodex, findThreads, listCodex, queuedItems, queuedTurnEnded, removeQueued } from "./codex.ts";
+import { type CodexJob, deliverCodex, findThreads, listCodex, queueResult } from "./codex.ts";
 import { dshTurnEnded, findDsh, listDsh, sendDsh } from "./dsh.ts";
+import { acknowledge, eventKey, inbox, messageIdPattern, withdraw } from "./receipts.ts";
 import { detectSender } from "./sender.ts";
-import { claimOutcome, copyAttachments, messageDir, readOutcome, recordOutcome, removeMessage, type Step, storeRoot, sweep, writeJson } from "./store.ts";
-import { type Outgoing, Refused, type SendResult, type Sender, type Session } from "./types.ts";
+import { beginHandoff, reserveEvent, claimOutcome, copyAttachments, messageDir, readOutcome, recordOutcome, removeMessage, type Queued, type Step, storeRoot, sweep, writeJson } from "./store.ts";
+import { type Outgoing, Refused, type SendResult, type Sender, type Session, UnconfirmedDelivery } from "./types.ts";
 
 const usage = `cross-agent: send a message into another Agent session on this machine.
 
@@ -20,7 +21,7 @@ const usage = `cross-agent: send a message into another Agent session on this ma
       id, host, state, last active, name, folder.
       --folder keeps the sessions working in that folder or below it.
 
-  cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply | --wait <seconds>] [--id <uuid>] [--json] <text>
+  cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply | --wait <seconds>] [--id <uuid> | --event <key>] [--json] <text>
       Delivers <text> into that one session's conversation; an idle session starts a turn on it.
       Use - as <text> to read it from stdin. A unique id prefix is enough.
       The sender is the session that runs the command; --from-name renames it, --as <name> sends as
@@ -28,26 +29,27 @@ const usage = `cross-agent: send a message into another Agent session on this ma
       The message ends with a line saying how to answer through cross-agent; --reply replaces it, --no-reply leaves it out.
       --wait asks Claude Code, Codex or Antigravity for a direct answer. Wait up to that many seconds (0 to collect later).
       With --wait, exit 0 includes the answer, 3 means no answer yet. Use status with the same id; do not resend.
-      Ordinary delivery waits up to 90 seconds. Exits 0 when delivered, 1 when not delivered or held for the user's
-      approval, 3 when a runner still starts the session to run it. --json prints {messageId, state, detail}, and a reason code when the message is refused.
+      Ordinary delivery waits up to 90 seconds. Exits 0 for delivery or prior handling, 1 for failure, approval
+      hold or interruption, 3 for a pending or uncertain outcome. --json prints {messageId, state, detail}, and a reason code when the message is refused.
       --id gives the message an id of your own, a lowercase UUID, so you can follow it with status
       even before send ends.
+      --as <program> --event <key> sends once per recipient for 7 days, reusing the first delivery or early receipt.
 
   cross-agent status <message id> [--json]
       What became of a message sent in the last 7 days: pending, waiting, started, queued,
-      delivered, done, held or failed.
+      delivered, done, aborted, unknown, held or failed.
 
   cross-agent inbox [--json]
       List ordinary cross-agent messages still queued for this Codex thread. Reading keeps them queued.
 
   cross-agent ack <message id> [--json]
-      In the receiving Codex thread, remove one still-queued message after handling it early.
-      This leaves an existing turn alone. Direct questions require their answer instead.
+  cross-agent ack --as <program> --event <key> [--json]
+      Only the receiver can record successful handling, even before an event arrives.
+      Withdraw a waiting copy where supported. Direct questions require their answer.
 
   cross-agent self [--json]
       The session this command runs in: id, host, name. Exits 1 outside any session.`;
 
-const messageIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const hostLabel = { "claude-code": "Claude Code", codex: "Codex", dsh: "DeepSeek Harness", agy: "Antigravity" } as const;
 const binPath = fileURLToPath(new URL("../bin/cross-agent.mjs", import.meta.url));
 
@@ -57,8 +59,10 @@ function parse(args: string[]) {
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "--all" || a === "--json" || a === "--no-reply") flags[a] = ["1"];
-    else if (a === "--file" || a === "--from-name" || a === "--as" || a === "--folder" || a === "--reply" || a === "--id" || a === "--wait") (flags[a] ??= []).push(args[++i] ?? "");
-    else rest.push(a);
+    else if (a === "--file" || a === "--from-name" || a === "--as" || a === "--folder" || a === "--reply" || a === "--id" || a === "--event" || a === "--wait") {
+      const missing = (a === "--event" || a === "--as") && args[i + 1]?.startsWith("--");
+      (flags[a] ??= []).push(missing ? "" : args[++i] ?? "");
+    } else rest.push(a);
   }
   return { flags, rest };
 }
@@ -88,12 +92,12 @@ function composeBody(text: string, from: Sender, header: boolean, files: string[
 
 // Bound the handoff even if the sender allows more time for the answer.
 const sendTimeoutMs = 90_000;
-const exitCode = { delivered: 0, started: 0, queued: 0, done: 0, pending: 3, waiting: 3, held: 1, failed: 1 } as const;
+const exitCode = { delivered: 0, started: 0, queued: 0, done: 0, pending: 3, waiting: 3, held: 1, failed: 1, aborted: 1, unknown: 3 } as const;
 
 async function waitForRunner(msgId: string, deadline: number): Promise<Step> {
   for (;;) {
     const o = readOutcome(msgId);
-    if (o && o.state !== "pending") return o;
+    if (o && o.state !== "pending") return o.state === "unknown" && o.queue ? outcome(msgId) ?? o : o;
     if (Date.now() >= deadline) return o ?? { state: "pending" };
     await new Promise((r) => setTimeout(r, 300));
   }
@@ -111,9 +115,9 @@ function detach(args: string[], log: string): void {
 
 // A sandboxed sender may be unable to write the store; the message goes all the same.
 let recording = true;
-function claim(msgId: string, to: string): boolean {
+function claim(msgId: string, to: string, direct: boolean): boolean {
   try {
-    return claimOutcome(msgId, { state: "pending", detail: "send is checking the session", to, pid: process.pid, sender: true });
+    return claimOutcome(msgId, { state: "pending", detail: "send is checking the session", to, pid: process.pid, sender: true, direct });
   } catch {
     recording = false;
     return true;
@@ -139,7 +143,14 @@ async function send(args: string[]): Promise<number> {
   }
   const json = !!flags["--json"];
   const wait = flags["--wait"];
-  if (wait && (wait.length !== 1 || !/^\d+$/.test(wait[0]) || !Number.isSafeInteger(Number(wait[0]) * 1000 + Date.now()) || flags["--no-reply"] || flags["--reply"])) {
+  if (
+    wait &&
+    (wait.length !== 1 ||
+      !/^\d+$/.test(wait[0]) ||
+      !Number.isSafeInteger(Number(wait[0]) * 1000 + Date.now()) ||
+      flags["--no-reply"] ||
+      flags["--reply"])
+  ) {
     const detail = "--wait takes one non-negative integer in seconds and cannot be combined with --reply or --no-reply.";
     if (json) console.log(JSON.stringify({ state: "failed", detail }));
     else console.error(detail);
@@ -147,27 +158,58 @@ async function send(args: string[]): Promise<number> {
   }
   const until = wait ? Date.now() + Number(wait[0]) * 1000 : undefined;
   const deadline = Date.now() + sendTimeoutMs;
-  const msgId = flags["--id"]?.[0] ?? randomUUID();
-  // The record exists before anything else happens, so a caller that chose the id can always follow it.
-  const why = !messageIdPattern.test(msgId)
-    ? "--id takes a lowercase UUID."
-    : !claim(msgId, id)
-      ? `Message id ${msgId} is already taken; send with another one.`
-      : "";
-  if (why) {
-    if (json) console.log(JSON.stringify({ messageId: msgId, state: "failed", detail: why }));
-    else console.error(why);
-    return 1;
-  }
+  let event;
   let to: Session | undefined;
+  let msgId = flags["--id"]?.[0] ?? randomUUID();
+  try {
+    event = eventKey(flags);
+  } catch (e) {
+    const detail = (e as Error).message;
+    if (json) console.log(JSON.stringify({ state: "failed", detail }));
+    else console.error(detail);
+    return 2;
+  }
+  if (event) {
+    let reserved;
+    try {
+      to = resolveTarget(id);
+      reserved = reserveEvent({ ...event, host: to.host, to: to.id }, false);
+    } catch (e) {
+      const detail = (e as Error).message;
+      if (json) console.log(JSON.stringify({ state: "failed", detail, ...(e instanceof Refused && { reason: e.reason }) }));
+      else console.error(detail);
+      return 1;
+    }
+    msgId = reserved.outcome.messageId;
+    if (!reserved.created) {
+      const previous = outcome(msgId) ?? reserved.outcome;
+      const detail = previous.error ?? previous.detail ?? previous.state;
+      if (json) console.log(JSON.stringify({ messageId: msgId, state: previous.state, detail, handledAt: previous.handledAt, reused: true }));
+      else console.log(`Already recorded as ${msgId}. ${detail}`);
+      return exitCode[previous.state];
+    }
+  } else {
+    const why =
+      !messageIdPattern.test(msgId) || (flags["--id"]?.length ?? 0) > 1
+        ? "--id takes a lowercase UUID."
+        : !claim(msgId, id, !!wait)
+          ? `Message id ${msgId} is already taken. Check its status before doing anything else.`
+          : !recording && (flags["--id"] || wait)
+            ? "A message with --id or --wait needs a writable cross-agent message store."
+            : "";
+    if (why) {
+      if (json) console.log(JSON.stringify({ messageId: msgId, state: "failed", detail: why }));
+      else console.error(why);
+      return 1;
+    }
+  }
   let step: Step;
   let refused = false;
   try {
-    if (wait && !recording) throw new Error("--wait needs a writable cross-agent message store.");
-    step = await deliver(flags, id, words, msgId, deadline, (t) => (to = t));
+    step = await deliver(flags, id, words, msgId, deadline, (t) => (to = t), to);
   } catch (e) {
-    refused = true;
-    step = { state: "failed", error: (e as Error).message, ...(e instanceof Refused && { reason: e.reason }) };
+    refused = !(e instanceof UnconfirmedDelivery);
+    step = { state: refused ? "failed" : "unknown", error: (e as Error).message, ...(e instanceof Refused && { reason: e.reason }) };
     note(msgId, { ...step, to: to?.id ?? id, host: to?.host });
   }
   if (until !== undefined && !refused && step.state !== "held" && step.state !== "failed") step = await waitForAnswer(msgId, step, until);
@@ -175,26 +217,36 @@ async function send(args: string[]): Promise<number> {
   const code = unanswered ? 3 : exitCode[step.state];
   const detail = step.error ?? step.detail ?? "";
   if (json) {
-    console.log(JSON.stringify({ messageId: msgId, state: step.state, detail, ...(step.answer && { answer: step.answer }), ...(step.reason && { reason: step.reason }) }));
+    console.log(
+      JSON.stringify({
+        messageId: msgId,
+        state: step.state,
+        detail,
+        ...(step.answer && { answer: step.answer }),
+        ...(step.reason && { reason: step.reason }),
+      }),
+    );
     return code;
   }
   const who = to && `${to.name ?? "(untitled)"} (${hostLabel[to.host]} ${to.id})`;
   if (refused) console.error(detail);
+  else if (step.state === "aborted" || step.state === "unknown")
+    console.error(`Message ${msgId} is ${step.state}: ${detail}. Check status before sending anything else.`);
   else if (exitCode[step.state] === 1) console.error(`Not delivered to ${who}: ${detail}. Message ${msgId}.`);
   else if (step.answer) console.log(step.answer);
   else if (unanswered) console.log(`No direct answer yet (${step.state}). Do not resend. Run: cross-agent status ${msgId}`);
-  else if (exitCode[step.state] === 3)
-    console.log(`Accepted for ${who}: ${detail}. Message ${msgId}; its outcome: cross-agent status ${msgId}`);
+  else if (exitCode[step.state] === 3) console.log(`Accepted for ${who}: ${detail}. Message ${msgId}; its outcome: cross-agent status ${msgId}`);
   else console.log(`Sent to ${who}: ${detail}. Message ${msgId}.`);
   return code;
 }
+
 // Delivers the message, or hands it to a detached runner and waits for the runner's first step.
 // Throws when the message is refused before anything was sent.
-async function deliver(flags: Record<string, string[]>, id: string, words: string[], msgId: string, deadline: number, target: (to: Session) => void): Promise<Step> {
+async function deliver(flags: Record<string, string[]>, id: string, words: string[], msgId: string, deadline: number, target: (to: Session) => void, resolved?: Session): Promise<Step> {
   if (flags["--as"] && flags["--from-name"]) throw new Error("--as and --from-name both name the sender; give one.");
   let text = words.join(" ");
   if (text === "-") text = readFileSync(0, "utf8");
-  const to = resolveTarget(id);
+  const to = resolved ?? resolveTarget(id);
   target(to);
   note(msgId, { state: "pending", detail: "send is checking the session", to: to.id, host: to.host, pid: process.pid, sender: true });
   const from: Sender = flags["--as"] ? { name: flags["--as"][0] || "cross-agent" } : detectSender(flags["--from-name"]?.[0]);
@@ -235,6 +287,11 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
       (!from.id ? null : to.host === "dsh" ? `To reply: call cross_agent_send with to "${from.id}".` : `To reply: node "${binPath.replaceAll("\\", "/")}" send ${from.id} "<text>"`);
   const o: Outgoing = { to, from, body: composeBody(text, from, to.host !== "claude-code" || headless, files, reply), files, msgId };
   const log = join(dir, "log.txt");
+  const permit = () => (!recording && !flags["--event"] && !flags["--id"] && !flags["--wait"]) || beginHandoff(msgId);
+  const skipped = (): Step => {
+    if (dir) removeMessage(dir);
+    return { state: "done", detail: "the recipient handled the event before delivery" };
+  };
   const sent = (r: SendResult): Step => {
     const step: Step = { state: r.held ? "held" : "delivered", detail: r.note };
     note(msgId, { ...step, to: to.id, host: to.host });
@@ -254,26 +311,32 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
   }
 
   if (to.host === "claude-code" || to.host === "dsh") {
+    if (!permit()) return skipped();
     const sentAt = Date.now();
     const r = await (to.host === "dsh" ? sendDsh(o) : sendClaude(o)).catch((e) => {
-      if (dir) removeMessage(dir);
+      if (dir && !(e instanceof UnconfirmedDelivery)) removeMessage(dir);
       throw e;
     });
+    const result = sent(r);
     if (files.length) {
-      writeJson(join(dir, "watch.json"), { sessionId: to.id, sentAt });
-      detach([to.host === "dsh" ? "_dsh-watch" : "_claude-watch", dir], log);
+      try {
+        writeJson(join(dir, "watch.json"), { sessionId: to.id, sentAt });
+        detach([to.host === "dsh" ? "_dsh-watch" : "_claude-watch", dir], log);
+      } catch { /* Normal expiry still collects the files. */ }
     }
-    return sent(r);
+    return result;
   }
 
   if (to.host === "agy") {
-    const r = await sendAgy(o).catch((e) => {
-      removeMessage(dir);
+    const r = await sendAgy(o, permit).catch((e) => {
+      if (!(e instanceof UnconfirmedDelivery)) removeMessage(dir);
       throw e;
     });
+    if (r === "skipped") return skipped();
     if (r !== "headless") {
       if (!files.length) removeMessage(dir);
-      return sent(r);
+      const step = sent(r);
+      return (await reconcile(msgId)) ?? step;
     }
     // An agy terminal may take the conversation before the runner starts. Only
     // that shared inbox needs tagged text; a dedicated process returns its own JSON.
@@ -286,7 +349,7 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
     } satisfies AgyJob);
   }
 
-  return run("_codex-run", { threadId: to.id, text: o.body, images: files.filter(isImage), program: flags["--as"]?.[0] } satisfies CodexJob);
+  return run("_codex-run", { msgId, threadId: to.id, text: o.body, images: files.filter(isImage), program: flags["--as"]?.[0] } satisfies CodexJob);
 }
 
 const isImage = (f: string) => /\.(png|jpe?g|gif|webp)$/i.test(f);
@@ -294,13 +357,34 @@ const isImage = (f: string) => /\.(png|jpe?g|gif|webp)$/i.test(f);
 function logger(): (s: string) => void {
   const file = process.env.CROSS_AGENT_LOG;
   return (s) => {
-    if (file) appendFileSync(file, `${new Date().toISOString()} ${s}\n`);
+    try {
+      if (file) appendFileSync(file, `${new Date().toISOString()} ${s}\n`);
+    } catch {
+      /* An acknowledgement can collect the message folder first. */
+    }
   };
+}
+
+async function reconcile(id: string) {
+  try {
+    const o = readOutcome(id);
+    if (o?.handledAt && (await withdraw(o))) return readOutcome(id);
+  } catch (e) {
+    logger()(`could not confirm removal: ${(e as Error).message}`);
+  }
 }
 
 // A runner keeps the message's outcome record: each step with its own pid while it works, then
 // how it ended. The message folder goes once the turn that read the message has ended.
-async function runJob<J>(dir: string, work: (job: J, status: (s: Step) => void, log: (s: string) => void) => Promise<"done" | "queued" | { answer?: string }>): Promise<number> {
+async function runJob<J>(
+  dir: string,
+  work: (
+    job: J,
+    status: (s: Step) => void,
+    log: (s: string) => void,
+    permit: (queue?: Queued) => boolean,
+  ) => Promise<"done" | "queued" | "skipped" | { answer?: string }>,
+): Promise<number> {
   const log = logger();
   const msgId = basename(dir);
   // A record the runner fails to write must not end the run: the message's fate is the session's.
@@ -319,28 +403,28 @@ async function runJob<J>(dir: string, work: (job: J, status: (s: Step) => void, 
   status({ state: "pending", detail: "the runner is starting the session; it runs the message once the session is up" });
   try {
     const job = JSON.parse(readFileSync(join(dir, "job.json"), "utf8")) as J;
-    const completed = await work(job, status, log);
+    const completed = await work(job, status, log, (queue) => beginHandoff(msgId, queue));
     if (completed === "queued") {
-      // A message left in an inbox may name attachments in this folder; the sweep takes them later.
+      await reconcile(msgId);
       return 0;
     }
     keep({ state: "done", detail: "the turn that read the message ended", ...(typeof completed === "object" ? completed : {}) });
     removeMessage(dir);
     return 0;
   } catch (e) {
-    keep({ state: "failed", error: (e as Error).message });
+    keep({ state: e instanceof UnconfirmedDelivery ? "unknown" : "failed", error: (e as Error).message });
+    if (e instanceof UnconfirmedDelivery) await reconcile(msgId);
     log(`failed: ${(e as Error).message}`);
     return 1;
   }
 }
 
 const claudeRun = (dir: string) =>
-  runJob<ClaudeJob>(dir, async (job, status, log) => {
-    return { answer: await deliverClaudeHeadless(job, status, log) };
+  runJob<ClaudeJob>(dir, async (job, status, log, permit) => {
+    return { answer: await deliverClaudeHeadless(job, status, log, permit) };
   });
 
-const codexRun = (dir: string) =>
-  runJob<CodexJob>(dir, (job, status, log) => deliverCodex(job, status, log));
+const codexRun = (dir: string) => runJob<CodexJob>(dir, deliverCodex);
 
 const agyRun = (dir: string) => runJob<AgyJob>(dir, deliverAgyHeadless);
 
@@ -351,7 +435,15 @@ async function waitForAnswer(id: string, first: Step, until: number): Promise<St
   for (;;) {
     step = outcome(id, cursor) ?? step;
     cursor ??= step.receipt;
-    if (step.answer || step.state === "done" || step.state === "failed" || step.state === "held" || Date.now() >= until) break;
+    if (
+      step.answer ||
+      step.state === "done" ||
+      step.state === "failed" ||
+      step.state === "aborted" ||
+      step.state === "held" ||
+      Date.now() >= until
+    )
+      break;
     await new Promise((resolve) => setTimeout(resolve, Math.min(350, until - Date.now())));
   }
   return step;
@@ -360,83 +452,32 @@ async function waitForAnswer(id: string, first: Step, until: number): Promise<St
 function outcome(id: string, cursor?: Receipt) {
   let o = readOutcome(id);
   if (!o || o.state === "failed") return o;
-  // The final text precedes the turn-end event in the rollout. Checking for the end
-  // after reading the text could declare a turn done with no answer between the two reads.
-  const finished = o.state === "queued" && o.queue && queuedTurnEnded(o.queue);
-  if (o.receipt && ["held", "delivered", "done", "queued"].includes(o.state)) {
+  const turn = o.queue && (o.state === "queued" || o.state === "unknown") ? queueResult(o.to, o.queue) : undefined;
+  if (o.receipt && ["held", "delivered", "done", "queued", "unknown"].includes(o.state)) {
     try {
       const answer = readAnswer(cursor ?? { ...o.receipt });
       if (answer) o = { ...o, answer };
     } catch {
-      /* A busy or unavailable transcript can be retried with status. */
+      // The transcript can be busy while the host is writing it.
     }
   }
-  if (finished) {
-    recordOutcome(id, { state: "done", detail: "the turn that read the message ended", answer: o.answer });
-    removeMessage(join(storeRoot, id));
-    return readOutcome(id) ?? o;
+  if (turn === "aborted" || turn === "done" || (o.answer && o.receipt && !o.queue)) {
+    const detail =
+      turn === "aborted"
+        ? "the recipient stopped this turn"
+        : o.answer
+          ? "the requested answer arrived"
+          : "the turn that read the message ended";
+    const saved = recordOutcome(id, { state: turn === "aborted" ? "aborted" : "done", detail, answer: o.answer });
+    if (turn === "done" || turn === "aborted") removeMessage(join(storeRoot, id));
+    return saved;
   }
-  if (o.answer && o.receipt && !o.queue) {
-    recordOutcome(id, { state: "done", detail: "the requested answer arrived", answer: o.answer });
-    return readOutcome(id) ?? o;
-  }
+  if (o.answer && o.receipt && o.queue)
+    o = recordOutcome(id, { state: o.state, detail: "the requested answer arrived", answer: o.answer, queue: o.queue });
+  if (turn === "queued" && o.state === "unknown") return { ...o, error: undefined, state: turn, detail: "the host queue contains this message" };
+  if (turn === "started") return { ...o, error: undefined, state: turn, detail: "this message's turn started" };
+  if (turn === "unknown") return { ...o, state: turn, detail: "no matching turn has been confirmed" };
   return o;
-}
-
-function inbox(args: string[]): number {
-  const { flags, rest } = parse(args);
-  if (rest.length || Object.keys(flags).some((k) => k !== "--json")) {
-    console.error("Usage: cross-agent inbox [--json]");
-    return 2;
-  }
-  const thread = process.env.CODEX_THREAD_ID;
-  if (!thread) throw new Error("Run inbox in the receiving Codex thread.");
-  // Only look up cross-agent jobs that are still waiting in this thread. Native user inputs
-  // and questions that need a direct answer stay with the host.
-  const order = queuedItems(thread);
-  const messages = new Map<string, { messageId: string; text: string; program?: string }>();
-  if (order.length && existsSync(storeRoot)) {
-    for (const id of readdirSync(storeRoot)) {
-      if (!messageIdPattern.test(id)) continue;
-      const o = readOutcome(id);
-      if (o?.host !== "codex" || o.to !== thread || o.state !== "queued" || o.receipt || !o.queue || !order.includes(o.queue.item)) continue;
-      let job: CodexJob;
-      try {
-        job = JSON.parse(readFileSync(join(storeRoot, id, "job.json"), "utf8"));
-      } catch {
-        continue; // a turn or a simultaneous ack may already have collected the job
-      }
-      if (job.threadId === thread)
-        messages.set(o.queue.item, { messageId: id, text: job.text, program: job.program });
-    }
-  }
-  const items = order.flatMap((item) => messages.get(item) ?? []);
-  if (flags["--json"]) console.log(JSON.stringify(items));
-  else for (const m of items) console.log(`Message ${m.messageId}\n${m.text}\n`);
-  return 0;
-}
-
-async function acknowledge(args: string[]): Promise<number> {
-  const { flags, rest } = parse(args);
-  const [id] = rest;
-  if (rest.length !== 1 || !messageIdPattern.test(id) || Object.keys(flags).some((k) => k !== "--json")) {
-    console.error("Usage: cross-agent ack <message id> [--json]");
-    return 2;
-  }
-  const o = readOutcome(id);
-  if (!o || o.host !== "codex" || !process.env.CODEX_THREAD_ID || o.to !== process.env.CODEX_THREAD_ID)
-    throw new Error("Only the receiving Codex thread can acknowledge this message.");
-  if (o.receipt) throw new Error("This message needs a direct answer. Follow its reply instructions.");
-  if (o.state !== "done" && !(o.state === "queued" && o.queue))
-    throw new Error("This message has not reached the Codex queue.");
-  const removed = o.state === "queued" && !!o.queue && queuedItems(o.to).includes(o.queue.item) && await removeQueued(o.to, o.queue.item);
-  if (removed) {
-    recordOutcome(id, { state: "done", detail: "the recipient handled the message before its queued turn" });
-    removeMessage(join(storeRoot, id));
-  }
-  const detail = removed ? "Removed the handled message from the queue." : "No queued copy to remove. Any turn already running continues.";
-  console.log(flags["--json"] ? JSON.stringify({ messageId: id, removed, detail }) : detail);
-  return 0;
 }
 
 function status(args: string[]): number {
@@ -450,12 +491,13 @@ function status(args: string[]): number {
     console.error(`No message ${rest[0]} in the last 7 days. send prints the id of each message it takes.`);
     return 1;
   }
-  const { pid, sender, queue, receipt, ...out } = o;
-  console.log(flags["--json"] ? JSON.stringify(out) : o.answer ?? `${o.state}: ${o.error ?? o.detail ?? ""}`);
+  const { pid, sender, queue, receipt, direct, dispatching, ...out } = o;
+  console.log(flags["--json"] ? JSON.stringify(out) : (o.answer ?? `${o.state}: ${o.error ?? o.detail ?? ""}`));
   return 0;
 }
 
 // The receiver reads attachments during the turn the message starts; once it is idle again they can go.
+
 async function claudeWatch(dir: string): Promise<number> {
   const { sessionId, sentAt } = JSON.parse(readFileSync(join(dir, "watch.json"), "utf8"));
   const deadline = sentAt + 24 * 3600 * 1000;
@@ -524,8 +566,8 @@ export async function main(argv: string[]): Promise<number> {
     if (cmd === "list") return await list(args);
     if (cmd === "self") return self(args);
     if (cmd === "status") return status(args);
-    if (cmd === "inbox") return inbox(args);
-    if (cmd === "ack") return await acknowledge(args);
+    if (cmd === "inbox") return inbox(parse(args));
+    if (cmd === "ack") return await acknowledge(parse(args));
     if (cmd === "send") return await send(args);
     console.log(usage);
     return cmd ? 2 : 0;

@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { instruction } from "./answers.ts";
 import { agentEnv } from "./agent-env.ts";
 import { takeTurn } from "./turns.ts";
-import type { Outgoing, SendResult, Session } from "./types.ts";
+import { type Outgoing, type SendResult, type Session, UnconfirmedDelivery } from "./types.ts";
 import { replaceFile, type Step } from "./store.ts";
 
 // agy keeps the conversations of its terminal (the CLI) and of the Antigravity app in two stores.
@@ -224,11 +224,22 @@ function leaveInInbox(id: string, msgId: string, body: string): void {
 // The app's language server holds every app conversation while the app runs, whether a window
 // shows it or not, and takes a message into it directly: an idle conversation starts a turn on it,
 // a busy one reads it at its next step.
-async function sendApp(o: Outgoing): Promise<SendResult> {
+async function sendMessage(h: Hub, o: Outgoing) {
+  try {
+    const r = await call(h, "exa.language_server_pb.LanguageServerService/SendAgentMessage", { recipient: o.to.id, content: o.body });
+    if (r.status >= 500 || r.status === 408) throw new Error(r.json.message ?? String(r.status));
+    return r;
+  } catch (e) {
+    throw new UnconfirmedDelivery(`Antigravity did not confirm delivery: ${(e as Error).message}`);
+  }
+}
+
+async function sendApp(o: Outgoing, permit: () => boolean): Promise<SendResult | "skipped"> {
   const h = hub();
   if (!h) {
     if (!pluginInstalled())
       throw new Error("The Antigravity app is not running, so the conversation cannot be reached. Start the app, then send again.");
+    if (!permit()) return "skipped";
     leaveInInbox(o.to.id, o.msgId, o.body);
     return { note: "the Antigravity app is not running: the conversation reads the message when it next starts a turn" };
   }
@@ -237,7 +248,8 @@ async function sendApp(o: Outgoing): Promise<SendResult> {
   // The app drops, without an error, a message into a conversation that has never run a turn.
   if (!existsSync(agyTranscript(o.to)))
     throw new Error(`Conversation ${o.to.id} has not started yet, and the Antigravity app takes messages only into a conversation that has run a turn.`);
-  const r = await call(h, "exa.language_server_pb.LanguageServerService/SendAgentMessage", { recipient: o.to.id, content: o.body });
+  if (!permit()) return "skipped";
+  const r = await sendMessage(h, o);
   if (r.status !== 200) throw new Error(`The Antigravity app refused the message: ${r.json.message ?? r.status}`);
   return delivered(got.json);
 }
@@ -286,16 +298,38 @@ async function terminalServer(id: string): Promise<{ hub: Hub; conversation: any
 // A conversation open in an agy terminal can only be reached from inside that process: through
 // its language server when the conversation has told cross-agent where that is, or else through
 // the conversation's own hooks, at its next step if it is busy or when it next starts a turn.
-async function sendHeldCli(o: Outgoing): Promise<SendResult> {
+async function sendHeldCli(o: Outgoing, permit: () => boolean): Promise<SendResult | "skipped"> {
   const t = await terminalServer(o.to.id);
+  if (!permit()) return "skipped";
   if (t) {
-    const r = await call(t.hub, "exa.language_server_pb.LanguageServerService/SendAgentMessage", { recipient: o.to.id, content: o.body }).catch(() => undefined);
-    if (r?.status === 200) return delivered(t.conversation);
+    const r = await sendMessage(t.hub, o);
+    if (r.status === 200) return delivered(t.conversation);
+    if (!permit()) return "skipped";
   }
   if (!pluginInstalled())
     throw new Error(`Conversation ${o.to.id} is open in an agy terminal, which takes messages only through the cross-agent plugin for Antigravity. Install it, then send again.`);
   leaveInInbox(o.to.id, o.msgId, o.body);
   return { note: "the conversation is open in an agy terminal: it reads the message at its next step, or when it next starts a turn" };
+}
+
+// Use the hook's exclusive claim. An in-flight injection belongs to the host.
+export function withdrawAgy(id: string, msgId: string): boolean {
+  const file = join(inboxRoot, id, msgId + ".txt");
+  const claim = file + ".claim";
+  if (!existsSync(file)) return false;
+  try {
+    closeSync(openSync(claim, "wx"));
+  } catch (e) {
+    if (["EEXIST", "ENOENT"].includes((e as NodeJS.ErrnoException).code ?? "")) return false;
+    throw e;
+  }
+  try {
+    if (!existsSync(file)) return false;
+    rmSync(file);
+    return true;
+  } finally {
+    rmSync(claim, { force: true });
+  }
 }
 
 export function agyTranscript(s: Session): string {
@@ -323,11 +357,12 @@ export function agyAnswer(stdout: string, id: string): string {
 // Runs detached from the sender. A second agy process that opens a conversation another one holds
 // makes its own copy of it, so the headless run goes ahead only while nobody holds it, and
 // cross-agent's own runs into one conversation go one at a time.
-export async function deliverAgyHeadless(job: AgyJob, status: (s: Step) => void, log: (s: string) => void): Promise<"done" | "queued" | { answer: string }> {
+export async function deliverAgyHeadless(job: AgyJob, status: (s: Step) => void, log: (s: string) => void, permit: () => boolean): Promise<"done" | "queued" | "skipped" | { answer: string }> {
   const release = await takeTurn(job.conversationId, () =>
     status({ state: "waiting", detail: "an earlier message to this conversation is still running; this one runs right after it" }),
   );
   try {
+    if (!permit()) return "skipped";
     if (held(job.conversationId)) {
       leaveInInbox(job.conversationId, job.msgId, job.inboxReply ? job.text + "\n\n" + job.inboxReply : job.text);
       status({ state: "queued", detail: "the conversation was opened in an agy terminal meanwhile: it reads the message at its next step, or when it next starts a turn" });
@@ -366,9 +401,9 @@ export async function deliverAgyHeadless(job: AgyJob, status: (s: Step) => void,
   }
 }
 
-export async function sendAgy(o: Outgoing): Promise<SendResult | "headless"> {
-  if (o.to.native.store === "app") return sendApp(o);
-  if (held(o.to.id)) return sendHeldCli(o);
+export async function sendAgy(o: Outgoing, permit: () => boolean): Promise<SendResult | "headless" | "skipped"> {
+  if (o.to.native.store === "app") return sendApp(o, permit);
+  if (held(o.to.id)) return sendHeldCli(o, permit);
   rmSync(join(shellsDir, `${o.to.id}.json`), { force: true });
   if (!agyExe()) throw new Error(`Conversation ${o.to.id} is not open in any agy terminal and the agy CLI is not installed, so the message was not delivered.`);
   return "headless";

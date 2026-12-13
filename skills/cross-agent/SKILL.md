@@ -20,7 +20,7 @@ To read the text from standard input, give `-` as the text.
 
 `send` prints one line that says how the session takes the message. If `send` refuses the message, the line says why, and nothing was sent.
 
-Two results are not failures. Exit code 3 means that a runner runs the message when the session starts or when an earlier message ends. Exit code 1 with a line that says the session holds the message means that the message waits there for the user's approval. In both cases the message is on its way. Don't send it again, because a second send delivers it twice.
+Keep the message id. On exit 3, check `cross-agent status <message-id> --json` later. A message marked `held` already waits for user approval. A result of `unknown` can mean the host took the message before the connection broke. Do not resend in any of these cases. An `aborted` turn was stopped.
 
 For a question to Claude Code, Codex or Antigravity that needs an answer in this turn, use `cross-agent send <id> --wait 120 --json "<question>"`. Read the `answer` field. For parallel work, set `--wait 0`, keep the message id and collect the answer with `cross-agent status <message-id> --json` when you need it. Exit 3 means no answer yet. Do not resend. The receiving session may still have to finish earlier work.
 
@@ -29,3 +29,5 @@ When the user asks several agents to discuss a topic, host one round here. Send 
 If the incoming message says cross-agent returns your answer directly, follow its reply instructions in your final text and do not send a second message.
 
 With ordinary `send`, a reply arrives as a new message. In a busy Codex thread, `cross-agent inbox --json` lists its queued ordinary messages. If you finish handling one in this turn, run `cross-agent ack <messageId>` for that message only. Reading it or starting the work leaves it queued. A question sent with `--wait` still needs its direct answer.
+
+For a program that already tracks notifications, use `--as <program> --event <key>` with a stable key per event. After saving a successful receipt, the recipient can run `cross-agent ack --as <program> --event <key>` even before the message arrives. Each recipient has its own receipt.

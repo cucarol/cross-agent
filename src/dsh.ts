@@ -3,7 +3,7 @@ import { connect } from "node:net";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { zstdDecompressSync } from "node:zlib";
-import { type Outgoing, Refused, type SendResult, type Session } from "./types.ts";
+import { type Outgoing, Refused, type SendResult, type Session, UnconfirmedDelivery } from "./types.ts";
 
 const dshHome = process.env.DSH_HOME ?? join(homedir(), ".dsh");
 const inboxDir = join(homedir(), ".cross-agent", "dsh");
@@ -198,24 +198,31 @@ function ask(inbox: Inbox, session: string, text: string): Promise<Reply> {
   return new Promise((resolve, reject) => {
     const sock = connect({ path: inbox.pipe });
     let buf = "";
+    let submitted = false;
+    const fail = (e: Error) => reject(submitted ? new UnconfirmedDelivery(e.message) : e);
     const timer = setTimeout(() => {
       sock.destroy();
-      reject(new Error(`DSH host ${inbox.pid} did not answer`));
+      fail(new Error(`DSH host ${inbox.pid} did not answer`));
     }, 60_000);
     sock.on("error", (e) => {
       clearTimeout(timer);
-      reject(e);
+      fail(e);
     });
     sock.on("data", (c) => (buf += c));
     sock.on("end", () => {
       clearTimeout(timer);
       try {
-        resolve(JSON.parse(buf));
+        const reply = JSON.parse(buf);
+        if (typeof reply?.ok !== "boolean") throw new Error("Missing delivery result");
+        resolve(reply);
       } catch {
-        reject(new Error(`DSH host ${inbox.pid} answered: ${buf.slice(0, 200)}`));
+        fail(new Error(`DSH host ${inbox.pid} answered: ${buf.slice(0, 200)}`));
       }
     });
-    sock.on("connect", () => sock.write(JSON.stringify({ token: inbox.token, session, text }) + "\n"));
+    sock.on("connect", () => {
+      submitted = true;
+      sock.write(JSON.stringify({ token: inbox.token, session, text }) + "\n");
+    });
   });
 }
 
@@ -231,6 +238,7 @@ export async function sendDsh(o: Outgoing): Promise<SendResult> {
     try {
       r = await ask(h, o.to.id, o.body);
     } catch (e) {
+      if (e instanceof UnconfirmedDelivery) throw e;
       refusals.push(`host ${h.pid}: ${(e as Error).message}`);
       continue;
     }

@@ -5,9 +5,10 @@ import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createInterface } from "node:readline";
 import { agentEnv } from "./agent-env.ts";
+import { queuedResult, type TurnResult } from "./turn-result.ts";
 import { takeTurn } from "./turns.ts";
-import type { Session } from "./types.ts";
-import type { Queued, Step } from "./store.ts";
+import { type Session, UnconfirmedDelivery } from "./types.ts";
+import { matchesTicket, readOutcome, type Queued, type QueueItem, type Step } from "./store.ts";
 
 const codexHome = process.env.CODEX_HOME ?? join(homedir(), ".codex");
 
@@ -109,6 +110,7 @@ export function findThread(id: string): (Row & { session: Session }) | undefined
 }
 
 export type CodexJob = {
+  msgId: string;
   threadId: string;
   text: string;
   images: string[];
@@ -116,7 +118,7 @@ export type CodexJob = {
 };
 
 // Codex's own queue (`codex queue`): whichever app-server has the thread loaded runs the item as the thread's next turn.
-export function queueMessage(threadId: string, text: string): Promise<string> {
+function legacyQueue(threadId: string, text: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const [cmd, args] = codexCommand(["queue", "--thread", threadId, "--message", text]);
     // An open stdin pipe can keep `codex queue` waiting, so it gets none.
@@ -133,39 +135,47 @@ export function queueMessage(threadId: string, text: string): Promise<string> {
       resolve(m[1]);
     });
     child.stderr.on("data", (d) => (err += d));
-    child.on("exit", () => reject(new Error(`codex queue failed: ${(err || out).trim().split("\n").pop()}`)));
+    child.on("error", reject);
+    child.on("exit", () => reject(new UnconfirmedDelivery(`codex queue failed: ${(err || out).trim().split("\n").pop()}`)));
   });
 }
 
-export function queuedItems(threadId: string): string[] {
+export function queuedItems(threadId: string): QueueItem[] {
   const queue = join(codexHome, "queue_1.sqlite");
   if (!existsSync(queue)) return [];
-  const d = new DatabaseSync(queue, { readOnly: true, timeout: 1000 });
+  const d = new DatabaseSync(queue, { readOnly: true, timeout: 500 });
   try {
-    return d.prepare("select id from queued_items where thread_id = ? order by queue_order").all(threadId).map((r) => String(r.id));
+    return d
+      .prepare(
+        `SELECT id, CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.UserInput.client_id') END AS client
+      FROM queued_items WHERE thread_id = ? ORDER BY queue_order`,
+      )
+      .all(threadId)
+      .map((r) => ({ item: String(r.id), clientId: typeof r.client === "string" ? r.client : undefined }));
   } finally {
     d.close();
   }
 }
 
-export function stillQueued(itemId: string): boolean {
-  const d = new DatabaseSync(join(codexHome, "queue_1.sqlite"), { readOnly: true });
-  try {
-    return d.prepare("select 1 from queued_items where id = ?").get(itemId) !== undefined;
-  } finally {
-    d.close();
-  }
+// The host may commit the insert and then lose its reply. Find that one entry by
+// the client id saved before insertion. Never match on text or queue position.
+export function queueTicket(threadId: string, q: Queued): string | undefined {
+  const matches = queuedItems(threadId).filter((row) => matchesTicket(q, row));
+  return matches.length === 1 ? matches[0].item : undefined;
 }
 
-// Codex may already be watching the queue in a different process. Let the host
-// claim the exact submission for deletion or report that it has already left.
-export async function removeQueued(threadId: string, queuedSubmissionId: string): Promise<boolean> {
-  const [cmd, args] = codexCommand(["app-server", "--listen", "stdio://"]);
+// Only an explicit rejection permits another route. Losing the reply after submission
+// leaves delivery unknown: the host can already be running the message.
+class UnsupportedQueue extends Error {}
+
+async function queueCall(method: "add" | "delete", params: object, permit?: () => boolean) {
+  const [cmd, args] = codexCommand(["app-server", "--listen", "stdio://", "--disable", "plugins", "--disable", "apps"]);
   const child = spawn(cmd, args, { windowsHide: true, env: agentEnv(), stdio: ["pipe", "pipe", "ignore"] });
   const lines = createInterface({ input: child.stdout });
   const send = (message: object) => child.stdin.write(JSON.stringify(message) + "\n");
   const timer = setTimeout(() => lines.close(), 10_000);
   let failure: Error | undefined;
+  let submitted = false;
   const stop = (error: Error) => {
     failure = error;
     lines.close();
@@ -173,19 +183,32 @@ export async function removeQueued(threadId: string, queuedSubmissionId: string)
   child.on("error", stop);
   child.stdin.on("error", stop);
   try {
-    send({ id: 1, method: "initialize", params: { clientInfo: { name: "cross_agent", version: "1" }, capabilities: { experimentalApi: true } } });
+    send({
+      id: 1,
+      method: "initialize",
+      params: { clientInfo: { name: "cross_agent", version: "1" }, capabilities: { experimentalApi: true } },
+    });
     for await (const line of lines) {
       const reply = JSON.parse(line);
-      if (reply.id !== 1 && reply.id !== 2) continue;
-      if (reply.error) throw new Error(reply.error.message);
-      if (reply.id === 1) {
-        send({ method: "initialized" });
-        send({ id: 2, method: "thread/queue/delete", params: { threadId, queuedSubmissionId } });
-      } else if (typeof reply.result?.deleted === "boolean") {
-        return reply.result.deleted;
+      if (reply.method || reply.id !== (submitted ? 2 : 1)) continue;
+      if (reply.error) {
+        if (submitted && reply.error.code === -32601) throw new UnsupportedQueue(reply.error.message);
+        submitted = false;
+        throw new Error(reply.error.message);
       }
+      if (submitted) {
+        if (reply.result) return reply.result;
+        break;
+      }
+      send({ method: "initialized" });
+      if (permit && !permit()) return null;
+      submitted = true;
+      send({ id: 2, method: "thread/queue/" + method, params });
     }
-    throw failure ?? new Error("Codex did not confirm removal from its queue.");
+    throw failure ?? new Error("Codex did not confirm the queue operation.");
+  } catch (error) {
+    if (submitted && !(error instanceof UnsupportedQueue)) throw new UnconfirmedDelivery((error as Error).message);
+    throw error;
   } finally {
     clearTimeout(timer);
     lines.close();
@@ -195,58 +218,70 @@ export async function removeQueued(threadId: string, queuedSubmissionId: string)
   }
 }
 
-// A queued message's turn has ended once the queue no longer holds its item and the thread's last
-// turn event is an end, after a turn that started since the message was queued. A missing row alone
-// cannot prove completion: the app may have already taken the message to start its turn.
-export function queuedTurnEnded(q: Queued): boolean {
-  try {
-    if (stillQueued(q.item)) return false;
-  } catch (e) {
-    // SQLITE_BUSY while the app removes the item tells us nothing about completion.
-    if ((e as { errcode?: number }).errcode === 5) return false;
-    throw e;
-  }
-  const file = plainPath(q.rollout);
-  if (!existsSync(file)) return false;
-  const size = statSync(file).size;
-  const len = Math.min(size, 512 * 1024);
-  const buf = Buffer.alloc(len);
-  const fd = openSync(file, "r");
-  readSync(fd, buf, 0, len, size - len);
-  closeSync(fd);
-  let startedSince = false;
-  let last = "";
-  for (const l of buf.toString("utf8").split("\n")) {
-    const m = l.match(/"type":"event_msg","payload":\{"type":"(task_started|task_complete|turn_aborted)"/);
-    if (!m) continue;
-    last = m[1];
-    if (last === "task_started" && Date.parse(/"timestamp":"([^"]+)"/.exec(l)?.[1] ?? "") >= q.at) startedSince = true;
-  }
-  return startedSince && last !== "task_started";
+export async function removeQueued(threadId: string, queuedSubmissionId: string): Promise<boolean> {
+  const result = await queueCall("delete", { threadId, queuedSubmissionId });
+  if (typeof result.deleted !== "boolean") throw new Error("Codex did not confirm removal from its queue.");
+  return result.deleted;
 }
 
-async function runHeadless(t: Row, job: CodexJob, status: (s: Step) => void, log: (s: string) => void): Promise<"done" | "held"> {
-  const [cmd, args] = codexCommand([
-    "exec", "resume", "--json", "--skip-git-repo-check",
-    ...job.images.flatMap((f) => ["-i", f]),
-    t.id, "-",
-  ]);
+async function addQueued(job: CodexJob, permit: () => boolean) {
+  const params = { threadId: job.threadId, clientUserMessageId: job.msgId, input: [{ type: "text", text: job.text, text_elements: [] }] };
+  try {
+    const result = await queueCall("add", params, permit);
+    if (!result) return;
+    const added = result.queuedSubmission;
+    if (!added?.id || added.clientUserMessageId !== job.msgId) throw new UnconfirmedDelivery("Codex did not return the submitted message id.");
+    return { item: String(added.id), clientId: job.msgId };
+  } catch (e) {
+    if (!(e instanceof UnsupportedQueue)) throw e;
+    if (permit()) return { item: await legacyQueue(job.threadId, job.text) };
+  }
+}
+
+export function queueResult(threadId: string, q: Queued): TurnResult | "queued" {
+  try {
+    if (queueTicket(threadId, q)) return "queued";
+    return q.clientId && q.offset !== undefined ? queuedResult(plainPath(q.rollout), q.offset, q.clientId) : "unknown";
+  } catch (e) {
+    return q.item && (e as { errcode?: number }).errcode === 5 ? "queued" : "unknown";
+  }
+}
+
+async function runHeadless(
+  t: Row,
+  job: CodexJob,
+  status: (s: Step) => void,
+  log: (s: string) => void,
+  permit: () => boolean,
+): Promise<"done" | "held" | "skipped"> {
+  const [cmd, args] = codexCommand(["exec", "resume", "--json", "--skip-git-repo-check", ...job.images.flatMap((f) => ["-i", f]), t.id, "-"]);
   const release = await takeTurn(t.id, () =>
     status({ state: "waiting", detail: "an earlier message to this thread is still running; this one runs right after it" }),
   );
-  const child = spawn(cmd, args, { cwd: plainPath(t.cwd), windowsHide: true, stdio: ["pipe", "pipe", "pipe"], env: agentEnv() });
-  child.stdin.end(job.text);
-  let err = "";
-  child.stderr.on("data", (d) => (err += d));
-  createInterface({ input: child.stdout }).on("line", (line) => {
-    if (line.includes('"type":"turn.started"')) status({ state: "started", detail: "nobody had the thread open; it runs the message now" });
-  });
-  const code: number = await new Promise((r) => child.on("exit", (c) => r(c ?? 1)));
-  release();
-  log(`codex exec resume exited ${code}`);
-  if (code === 0) return "done";
-  if (/active writer|live local writer/i.test(err)) return "held";
-  throw new Error(err.trim().split("\n").pop() ?? `codex exec resume exited ${code}`);
+  try {
+    if (!permit()) return "skipped";
+    const child = spawn(cmd, args, { cwd: plainPath(t.cwd), windowsHide: true, stdio: ["pipe", "pipe", "pipe"], env: agentEnv() });
+    child.stdin.on("error", () => {}); // The host may close input as it refuses the run.
+    child.stdin.end(job.text);
+    let err = "";
+    let started = false;
+    child.stderr.on("data", (d) => (err += d));
+    createInterface({ input: child.stdout }).on("line", (line) => {
+      if (!line.includes('"type":"turn.started"')) return;
+      started = true;
+      status({ state: "started", detail: "nobody had the thread open; it runs the message now" });
+    });
+    const code: number = await new Promise((resolve, reject) => {
+      child.on("error", reject);
+      child.on("close", (code) => resolve(code ?? 1));
+    });
+    log(`codex exec resume exited ${code}`);
+    if (code === 0) return "done";
+    if (!started && /active writer|live local writer/i.test(err)) return "held";
+    throw new Error(err.trim().split("\n").pop() ?? `codex exec resume exited ${code}`);
+  } finally {
+    release();
+  }
 }
 
 // The Codex desktop app's app-server names the Codex home it serves in its command line. The app
@@ -285,19 +320,32 @@ function wakeDesktopApp(threadId: string): void {
 // Otherwise a headless `codex exec resume` runs the turn as the thread itself, unless another
 // program holds the thread, which then gets the message through the queue.
 // Never both, and never twice: a headless run would also drain a queued copy.
-export async function deliverCodex(job: CodexJob, status: (s: Step) => void, log: (s: string) => void): Promise<"done" | "queued"> {
+export async function deliverCodex(job: CodexJob, status: (s: Step) => void, log: (s: string) => void, permit: (queue?: Queued) => boolean): Promise<"done" | "queued" | "skipped"> {
   const t = findThread(job.threadId);
   if (!t) throw new Error(`Codex thread ${job.threadId} not found`);
   const app = desktopAppRunning();
-  if (!app && (await runHeadless(t, job, status, log)) === "done") return "done";
-  const at = Date.now();
-  const item = await queueMessage(t.id, job.text);
-  log(`queued as item ${item}`);
-  if (app) wakeDesktopApp(t.id);
+  if (!app) {
+    const result = await runHeadless(t, job, status, log, permit);
+    if (result !== "held") return result;
+  }
+  const offset = statSync(plainPath(t.rollout_path), { throwIfNoEntry: false })?.size ?? 0;
+  const intent = { clientId: job.msgId, rollout: t.rollout_path, offset };
+  const submitted = await addQueued(job, () => permit(intent));
+  if (!submitted) return "skipped";
+  log(`queued as item ${submitted.item}`);
+  const queue = { ...submitted, rollout: t.rollout_path, offset };
   status({
     state: "queued",
     detail: app ? "the Codex app runs the message as the thread's next turn" : "another app has the thread open; it runs the message as its next turn",
-    queue: { item, rollout: t.rollout_path, at },
+    queue,
   });
+  // Delivery is confirmed. An optional wake must not turn that into a failure.
+  if (app) {
+    try {
+      if (!readOutcome(job.msgId)?.handledAt && queueTicket(t.id, queue)) wakeDesktopApp(t.id);
+    } catch (e) {
+      log(`could not check the desktop wake: ${(e as Error).message}`);
+    }
+  }
   return "queued";
 }

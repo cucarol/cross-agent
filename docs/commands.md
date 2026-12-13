@@ -50,7 +50,7 @@ The `state` field has these values:
 
 ## send
 
-`cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply | --wait <seconds>] [--id <uuid>] [--json] <text>`
+`cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply | --wait <seconds>] [--id <uuid> | --event <key>] [--json] <text>`
 
 `send` delivers `<text>` into one session.
 
@@ -64,7 +64,8 @@ The `state` field has these values:
 | `--reply <line>` | Ends the message with `<line>` in place of the default reply line. |
 | `--no-reply` | Ends the message with no reply line. |
 | `--wait <seconds>` | Ask Claude Code, Codex or Antigravity for a direct answer. Use a non-negative whole number, with 0 for later collection. |
-| `--id <uuid>` | Gives the message this id, which must be a lowercase UUID. `send` refuses an id that an earlier message has, and sends nothing. |
+| `--id <uuid>` | Give the message a lowercase UUID. A second send with that id is refused. |
+| `--event <key>` | With `--as <program>`, send an ordinary notification once to each recipient for a stable event key. Incompatible with `--id` and `--wait`. |
 | `--json` | Prints the result as a JSON object. |
 
 The message names its sender. The sender is the session that runs `send`, with its session id. Outside any session, the sender is `cross-agent`. A message from a session ends with a line that tells the receiver how to answer through cross-agent.
@@ -78,16 +79,27 @@ Without `--wait`, `send` finishes within 90 seconds, its checks included. For a 
 | 0 | `delivered` | The running session has the message. It reads it at its next step, or starts a turn on it. |
 | 0 | `started` | The session was not running. A turn on the message has started. |
 | 0 | `queued` | The Codex app, or the program that has the conversation open, runs the message as its next turn. |
+| 0 | `done` | The turn finished or the recipient already handled this event. |
 | 3 | `pending` | A runner is starting the session to run the message. |
 | 3 | `waiting` | A runner runs the message after an earlier message to the same session. |
 | 1 | `held` | The running session holds the message until the user approves it there. Its agent has not read it. |
-| 1 | `failed` | The message was not delivered. `send` prints the reason. |
+| 1 | `failed` | Delivery failed. `send` prints the reason. |
+| 1 | `aborted` | The host stopped this message’s turn. |
+| 3 | `unknown` | The host may have accepted the message. No second copy is sent. |
 
-With code 3 the message is on its way, and `cross-agent status` reports how it ends.
+With code 3, check `cross-agent status` later. Avoid resending messages with an uncertain outcome.
 
 A Claude Code session that doesn't run in bypass mode holds a message from cross-agent and asks the user whether to deliver it. `send` reads this from the session's transcript within a few seconds of writing the message. Sending the message again adds a second held copy. A session started in bypass mode takes messages without asking.
 
-`send` writes the message's record as `pending` before it does anything else. A program that picks the id with `--id` and keeps it first can follow the message with `status`, even if the program stops before `send` ends.
+A program that chooses a UUID with `--id` can follow it with `status` even before `send` ends. A program with its own notification identifiers can use `--event` instead.
+
+```text
+cross-agent send <session-id> --as build --event run-42 --json "Review this build."
+```
+
+Within the seven-day retention period, the first request or receipt for this program, key and receiving session owns the message id. A repeat returns the same id, the current result and `reused: true`, even if the wording changes. A second recipient gets a separate message. Use a new key for each new event. Matching text alone never combines two messages.
+
+A receiver that finished the work before delivery can [acknowledge that key](#inbox-and-ack). The pending send skips the handoff. Both the program and the recipient must use the same local cross-agent store.
 
 `--json` prints one object with the fields `messageId`, `state`, and `detail`. `detail` is the line's explanation, or the reason for a failure. When `send` refuses a message for one of these reasons, the object also has `reason`:
 
@@ -107,8 +119,8 @@ A Claude Code session that doesn't run in bypass mode holds a message from cross
 `cross-agent send <id> --wait 120 --json "What changed?"` asks for one answer in this call. Use either `--wait`, `--reply` or `--no-reply`. The timer starts at invocation. Session lookup and delivery checks still run to completion even with a zero or short wait.
 
 - Exit 0 prints the answer. JSON includes `answer` and the message id.
-- Exit 3 means the message was accepted but there is no direct answer yet. Save the id and run `cross-agent status <message-id> --json` later. Never resend on timeout. No process stays alive just to collect a delayed answer.
-- A held message returns immediately with exit 1. Check the same id after approval. A failure also gives exit 1.
+- Exit 3 means no direct answer has been confirmed yet. Save the id and run `cross-agent status <message-id> --json` later. Never resend on timeout. No process stays alive just to collect a delayed answer.
+- A held message returns immediately with exit 1. Check the same id after approval. A failure or an aborted turn also gives exit 1.
 
 For a stopped Claude Code session or a headless agy conversation the runner keeps the result of its own invocation. For running Claude Code, Codex and open Antigravity conversations, cross-agent asks for a unique pair of tags around the reply. Only matching assistant text written after delivery began qualifies. A busy session may receive the question later or omit the tags. A finished turn without an `answer` does not establish what the recipient said. Direct answers are stored locally with the message status for seven days. They do not wake the sender when the sender has already left.
 
@@ -125,17 +137,17 @@ For a direct answer, `status` prints the answer as text or includes it in the JS
 | `started` | The turn on the message is running. |
 | `queued` | The Codex app, or the program that has the conversation open, runs the message as its next turn. |
 | `delivered` | The running session has the message. |
-| `done` | The turn has ended or the recipient handled the queued message early. |
+| `done` | The turn finished, an answer arrived, or the recipient handled the message early. |
+| `aborted` | The host stopped the exact turn that took this message. |
+| `unknown` | The handoff or the outcome of this particular turn could not be confirmed. |
 | `held` | The running session holds the message until the user approves it there. |
 | `failed` | The message was not delivered. `error` gives the reason. |
 
-A `held` is final. cross-agent doesn't learn whether the user delivers the message or denies it.
+A `held` message already waits for approval. A direct answer may later appear. Sending again would create another held copy.
 
-A Codex `queued` moves on to `done` once a program takes the message and the thread's turn ends. `status` checks this when you ask, so no process waits on the thread. While the message waits, the receiving thread can also handle it early and mark it `done` with [ack](#inbox-and-ack). An Antigravity `queued` means the message is in an inbox. With `--wait`, a matching answer moves it to `done`. Ordinary messages get no read receipt.
+For a queued Codex message, `status` checks the host queue and the particular turn associated with the message id. If the item disappears with no matching turn, the result is `unknown`. A later check can resolve it. An answer can arrive before the turn ends. An Antigravity `queued` message waits for a hook. These checks run on demand.
 
-If `send` or its runner stops before it records how the message ended, `status` reads `failed`. The error is "the sender stopped before the message was handed off" or "the runner stopped while the message was" followed by the last state. A runner that stops after `started` or `queued` leaves that state, since the session has the message.
-
-The exit code and state of `send` follow what happened to the message. If `send` can't write the message's record, it prints a warning on standard error, and `status` may lag behind.
+An interrupted sender or runner gives `failed` before handoff and `unknown` during an unconfirmed handoff. A confirmed queue entry remains trackable after the runner exits. A storage error can leave `status` behind. Sending with `--event`, `--id` or `--wait` requires a writable local record.
 
 `status` exits with code 1 when it has no record of the id: the id was never sent, or its record is older than 7 days. Such a message is no longer known. The exit code doesn't mean that the message failed.
 
@@ -143,13 +155,15 @@ The exit code and state of `send` follow what happened to the message. If `send`
 
 `cross-agent inbox [--json]`
 
-In a Codex thread, `inbox` lists ordinary cross-agent messages still in that thread's queue in delivery order. Reading the list changes nothing. The JSON array gives each message's `messageId`, `text` and, for a sender using `--as`, its `program`. Native user messages and questions sent with `--wait` stay out of this list.
+In a Codex thread, `inbox` lists ordinary cross-agent messages still in that thread's queue in delivery order. Reading the list changes nothing. The JSON array gives each message's `messageId`, `text` and, for a sender using `--as`, its `program` and optional `event`. Native user messages and questions sent with `--wait` stay out of this list.
 
 `cross-agent ack <message id> [--json]`
 
-Only the receiving Codex thread can use `ack`. Use it after handling the message in the current turn, once any required work and receipts have succeeded. Use the exact id from `inbox` or the sender's delivery record. If Codex confirms removal, `status` reports `done`. The JSON result includes `messageId`, `removed` and `detail`.
+`cross-agent ack --as <program> --event <key> [--json]`
 
-Calling `ack` again or after Codex takes the message returns `removed: false` and leaves the running turn alone. Exit 1 means cross-agent refused the request or could not confirm removal. Leave the original delivery in place. Do not resend it.
+Only the receiving session can acknowledge its own ordinary messages. Complete the work and save any required receipts first. Use the exact message id, or use the program and key even if the sender has yet to hand off the event. For the build example the receiver runs `cross-agent ack --as build --event run-42 --json`. A direct question still needs its requested answer.
+
+The JSON result contains `messageId`, `handledAt`, `removed` and `detail`. The first acknowledgement sets `handledAt`. A queued copy can be withdrawn from the Codex queue or an unclaimed Antigravity hook inbox. Only confirmed removal gives `removed: true`. Already running turns and messages in a host's private inbox stay with the host. Repeat acknowledgements keep the first timestamp. Exit 1 means the request was refused or could not be confirmed. Do not resend the original message.
 
 ## self
 

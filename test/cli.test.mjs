@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { appendFileSync, closeSync, constants, copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -27,7 +27,7 @@ function testEnv(env) {
 
 function run(args, { env = {}, input, cwd } = {}) {
   return new Promise((resolve) => {
-    const child = execFile(process.execPath, [bin, ...args], { env: testEnv(env), cwd }, (err, stdout, stderr) =>
+    const child = execFile(process.execPath, [bin, ...args], { env: testEnv(env), cwd, windowsHide: true }, (err, stdout, stderr) =>
       resolve({ code: err ? err.code : 0, stdout, stderr }),
     );
     if (input !== undefined) child.stdin.end(input);
@@ -297,6 +297,7 @@ test("refuses a Claude Code inbox with no key file on Windows", { skip: process.
 // A fake DSH host (fake-dsh-host.mjs) running as session `id`, with the given plugin files loaded.
 function dshHost(id, files = []) {
   const host = spawn(process.execPath, [fileURLToPath(new URL("./fake-dsh-host.mjs", import.meta.url)), id, ...files], {
+    windowsHide: true,
     env: { ...process.env, USERPROFILE: home, HOME: home },
     stdio: ["pipe", "pipe", "inherit"],
   });
@@ -495,7 +496,7 @@ function installAgyPlugin() {
 const agyHook = fileURLToPath(new URL("../bin/agy-hook.mjs", import.meta.url));
 function hook(event, conversationId) {
   return new Promise((resolve, reject) => {
-    const child = execFile(process.execPath, [agyHook, event], { env: { ...process.env, USERPROFILE: home, HOME: home } }, (err, stdout) =>
+    const child = execFile(process.execPath, [agyHook, event], { windowsHide: true, env: { ...process.env, USERPROFILE: home, HOME: home } }, (err, stdout) =>
       err ? reject(err) : resolve(JSON.parse(stdout)),
     );
     child.stdin.end(JSON.stringify({ conversationId, hookEventName: event }));
@@ -535,7 +536,7 @@ test("self names the agy conversation it runs in", async () => {
 
 // The Antigravity app's language server: it answers GetConversation for the conversations it
 // knows and records what SendAgentMessage gets.
-async function agyHub(known, { daemon = true } = {}) {
+async function agyHub(known, { daemon = true, loseReply = false } = {}) {
   const got = [];
   const server = createHttpServer((req, res) => {
     let body = "";
@@ -551,6 +552,7 @@ async function agyHub(known, { daemon = true } = {}) {
         }
         return res.end(JSON.stringify({ id: j.conversationId, state: { runState: known[j.conversationId] } }));
       }
+      if (loseReply) return req.socket.destroy();
       res.end("{}");
     });
   });
@@ -682,7 +684,7 @@ function lockPresence(id) {
   mkdirSync(dir, { recursive: true });
   const file = join(dir, `${id}.lock`);
   writeFileSync(file, "");
-  const ps = spawn("powershell.exe", ["-NoProfile", "-Command", `$f=[IO.File]::Open('${file}','Open','ReadWrite','ReadWrite'); $f.Lock(0,1); 'locked'; [Console]::In.ReadLine() | Out-Null`], { stdio: ["pipe", "pipe", "ignore"] });
+  const ps = spawn("powershell.exe", ["-NoProfile", "-Command", `$f=[IO.File]::Open('${file}','Open','ReadWrite','ReadWrite'); $f.Lock(0,1); 'locked'; [Console]::In.ReadLine() | Out-Null`], { windowsHide: true, stdio: ["pipe", "pipe", "ignore"] });
   const exited = new Promise((r) => ps.on("exit", r));
   return new Promise((resolve) => ps.stdout.once("data", () => resolve(() => (ps.stdin.end("\n"), exited))));
 }
@@ -857,6 +859,25 @@ if (args[0] === "app-server") {
     const { id, method, params } = JSON.parse(line);
     if (method === "initialize") return send({id, result:{userAgent:"test"}});
     if (method === "initialized") { ready = true; return; }
+    if (ready && method === "thread/queue/add" && !process.env.FAKE_LEGACY) {
+      if (process.env.FAKE_LOST_REQUEST) process.exit(0);
+      const {threadId,clientUserMessageId,input} = params;
+      const fs = require("node:fs");
+      const gate = process.env.FAKE_QUEUE_GATE;
+      if (gate) {
+        fs.writeFileSync(gate, clientUserMessageId);
+        const limit = Date.now()+8000;
+        while (!fs.existsSync(gate + ".release") && Date.now()<limit) Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+      }
+      const item = require("node:crypto").randomUUID();
+      const q = new DatabaseSync(require("node:path").join(process.env.CODEX_HOME, "queue_1.sqlite"), {timeout: 2000});
+      const payload = JSON.stringify({UserInput:{content:input, client_id:clientUserMessageId}});
+      q.prepare("insert into queued_items select ?, ?, ?, coalesce(max(queue_order),0)+1, ?, ? from queued_items where thread_id=?")
+        .run(item, threadId, payload, Date.now(), Date.now(), threadId);
+      q.close();
+      if (process.env.FAKE_LOST_REPLY) process.exit(0);
+      return send({id, result:{queuedSubmission:{id:item, clientUserMessageId, input}}});
+    }
     if (!ready || method !== "thread/queue/delete" || process.env.FAKE_NO_DELETE)
       return send({id, error:{code:-32601, message:"unsupported"}});
     if (process.env.FAKE_QUEUE_RACE) return send({id, result:{deleted:false}});
@@ -877,7 +898,7 @@ if (args[0] === "queue") {
   // The fake app polls this same file. Let its read finish before committing the one insert.
   q.exec("PRAGMA busy_timeout = 2000");
   const order = q.prepare("select coalesce(max(queue_order), 0) + 1 n from queued_items where thread_id = ?").get(thread).n;
-  const payload = JSON.stringify({ UserInput: { content: [{ type: "text", text: args[args.indexOf("--message") + 1] }] } });
+  const payload = JSON.stringify({ UserInput: { client_id: require("node:crypto").randomUUID(), content: [{ type: "text", text: args[args.indexOf("--message") + 1] }] } });
   q.prepare("insert into queued_items values (?, ?, ?, ?, ?, ?)").run(id, thread, payload, order, Date.now(), Date.now());
   q.close();
   console.log("Queued message " + id + " for thread " + thread);
@@ -890,6 +911,7 @@ process.stdin.on("end", () => {
     console.error("the turn inherited ELECTRON_RUN_AS_NODE");
     process.exit(1);
   }
+  if (process.env.FAKE_AFTER_START) console.log(JSON.stringify({type:"turn.started"}));
   if (process.env.FAKE_CODEX_HELD) {
     console.error("thread has an active writer");
     process.exit(1);
@@ -900,11 +922,9 @@ process.stdin.on("end", () => {
   }
   // With LOCK in the message, another program holds the message's record shut while the turn starts.
   if (text.includes("LOCK")) {
-    const fs = require("node:fs");
-    const path = require("node:path");
-    const msgId = path.basename(path.dirname(process.env.CROSS_AGENT_LOG));
-    const fd = fs.openSync(path.join(process.env.USERPROFILE || process.env.HOME, ".cross-agent", "outcomes", msgId + ".json"), fs.constants.O_RDONLY | 0x10000000);
-    setTimeout(() => fs.closeSync(fd), 2500);
+    const db = new (require("node:sqlite").DatabaseSync)(require("node:path").join(process.env.USERPROFILE || process.env.HOME, ".cross-agent", "ledger.sqlite"));
+    db.exec("BEGIN IMMEDIATE");
+    setTimeout(() => { db.exec("COMMIT"); db.close(); }, 400);
     console.log(JSON.stringify({ type: "turn.started" }));
     setTimeout(() => process.exit(0), 4000);
     return;
@@ -940,7 +960,7 @@ function fakeCodexApp(threadId, rollout, { abort = false, ready = () => true, an
     try {
       q = new DatabaseSync(join(home, ".codex", "queue_1.sqlite"));
       for (const r of q.prepare("select id, payload_json from queued_items where thread_id = ?").all(threadId))
-        if (!seen.has(r.id)) seen.set(r.id, { text: JSON.parse(r.payload_json).UserInput.content[0].text, at: Date.now() });
+        if (!seen.has(r.id)) seen.set(r.id, { text: JSON.parse(r.payload_json).UserInput.content[0].text, client_id: JSON.parse(r.payload_json).UserInput.client_id, at: Date.now() });
       for (const [id, item] of seen) {
         if (item.ran || Date.now() - item.at < 3500 || !ready()) continue;
         item.ran = true;
@@ -948,12 +968,13 @@ function fakeCodexApp(threadId, rollout, { abort = false, ready = () => true, an
         ran.push(id);
         appendFileSync(
           rollout,
-          line("event_msg", { type: "task_started", turn_attribution: { turn_trigger: "queue" } }) +
+          line("event_msg", { type: "task_started", turn_id: id, turn_attribution: { turn_trigger: "queue" } }) +
+            line("event_msg", { type: "item_completed", turn_id: id, item: {type: "UserMessage", client_id: item.client_id} }) +
             line("response_item", { type: "message", role: "user", content: [{ type: "input_text", text: item.text }] }) +
             (abort
-              ? line("event_msg", { type: "turn_aborted" })
+              ? line("event_msg", { type: "turn_aborted", turn_id: id })
               : line("response_item", { type: "message", role: "assistant", content: [{ type: "output_text", text: answer(item.text) }] }) +
-                line("event_msg", { type: "task_complete" })),
+                line("event_msg", { type: "task_complete", turn_id: id })),
         );
       }
     } catch {
@@ -974,6 +995,254 @@ async function statusOnce(messageId, wanted, env) {
     await new Promise((r) => setTimeout(r, 300));
   }
 }
+
+test("event receipts and sends meet in either order, scoped to program and actual recipient", async () => {
+  const { threadId, env } = fakeCodex();
+  const current = { ...env, CODEX_THREAD_ID: threadId };
+  const key = randomUUID();
+  const request = ["--as", "tester", "--event", key, "--json"];
+  const before = await run(["ack", ...request], { env: current });
+  assert.equal(before.code, 0, before.stderr);
+  const receipt = JSON.parse(before.stdout);
+  assert.ok(receipt.handledAt);
+  assert.equal(receipt.removed, false);
+  const send = (to, program) => run(["send", to, "--as", program, "--event", key, "--json", "same"], { env: { ...env, FAKE_CODEX_HELD: "1" } });
+  const later = await send(threadId.slice(0, 20), "tester");
+  assert.equal(later.code, 0, later.stderr);
+  assert.equal(JSON.parse(later.stdout).messageId, receipt.messageId);
+  assert.equal(JSON.parse(later.stdout).state, "done");
+  assert.deepEqual(JSON.parse((await run(["inbox", "--json"], { env: current })).stdout), []);
+  const other = fakeCodex().threadId;
+  const [sibling, foreign] = await Promise.all([send(threadId, "other-program"), send(other, "tester")]);
+  for (const r of [sibling, foreign]) assert.equal(JSON.parse(r.stdout).state, "queued", r.stderr);
+  const status = await run(["status", receipt.messageId, "--json"], { env });
+  assert.equal(JSON.parse(status.stdout).handledAt, receipt.handledAt);
+  const late = await run(["ack", "--as", "other-program", "--event", key, "--json"], { env: current });
+  assert.equal(JSON.parse(late.stdout).removed, true, late.stderr);
+  assert.equal((await statusOnce(JSON.parse(foreign.stdout).messageId, "queued", env)).state, "queued");
+});
+
+test("event retries share one handoff even across concurrent senders and a changed body", async () => {
+  const id = randomUUID(),
+    pipe = pipeName("claude-events");
+  const { server, got } = await pipeServer(pipe, 2, claudeAnswers(id, "taken"));
+  const cleanup = writeClaudeRecord(id, pipe);
+  const key = randomUUID();
+  try {
+    const send = (text) => run(["send", id, "--as", "tester", "--event", key, "--json", text]);
+    const out = await Promise.all(["A", "B", "C", "D"].map(send));
+    assert.equal(new Set(out.map((r) => JSON.parse(r.stdout).messageId)).size, 1);
+    assert.equal(got.length, 1);
+    const done = await run(["ack", "--as", "tester", "--event", key, "--json"], { env: { CLAUDE_CODE_MESSAGING_SOCKET: pipe } });
+    assert.equal(done.code, 0, done.stderr);
+    assert.equal(JSON.parse(done.stdout).removed, false);
+    const late = await send("late");
+    assert.equal(JSON.parse(late.stdout).state, "delivered");
+    assert.ok(JSON.parse(late.stdout).handledAt);
+    assert.equal(got.length, 1);
+    const invalid = await run(["send", id, "--event", key, "--as", "tester", "--wait", "0", "--json", "direct"]);
+    assert.equal(invalid.code, 2);
+    assert.equal(got.length, 1);
+  } finally {
+    server.close();
+    cleanup();
+  }
+});
+
+test("event receipt before handoff is honored in a Gemini conversation", async () => {
+  const id = randomUUID();
+  writeAgyConversation("antigravity", id, { title: "early receipt" });
+  const request = ["--as", "tester", "--event", randomUUID(), "--json"];
+  const early = await run(["ack", ...request], { env: { ANTIGRAVITY_CONVERSATION_ID: id } });
+  assert.equal(early.code, 0, early.stderr);
+  const send = await run(["send", id, ...request, "should not be read"]);
+  assert.equal(send.code, 0, send.stderr);
+  assert.equal(JSON.parse(send.stdout).messageId, JSON.parse(early.stdout).messageId);
+  assert.equal((await hook("pre", id)).injectSteps, undefined);
+});
+
+test("event handled during Codex queue insertion is withdrawn after the ticket arrives", async () => {
+  const { threadId, env } = fakeCodex();
+  const gate = join(home, randomUUID());
+  const request = ["--as", "tester", "--event", randomUUID(), "--json"];
+  const send = run(["send", threadId, ...request, "midway"], { env: { ...env, FAKE_QUEUE_GATE: gate, FAKE_CODEX_HELD: "1" } });
+  const until = Date.now() + 18000;
+  while (!existsSync(gate) && Date.now() < until) await new Promise((done) => setTimeout(done, 75));
+  assert.ok(existsSync(gate), "host must see the queue request");
+  const mid = readFileSync(gate, "utf8");
+  try {
+    const ack = await run(["ack", ...request], { env: { ...env, CODEX_THREAD_ID: threadId } });
+    assert.equal(ack.code, 0, ack.stderr);
+    assert.equal(JSON.parse(ack.stdout).messageId, mid);
+  } finally {
+    writeFileSync(gate + ".release", "go");
+  }
+  const first = await send;
+  assert.equal(first.code, 0, first.stderr);
+  const o = await statusOnce(mid, "done", env);
+  assert.equal(o.state, "done");
+  assert.ok(o.handledAt);
+  const db = new DatabaseSync(join(env.CODEX_HOME, "queue_1.sqlite"), { readOnly: true });
+  try {
+    assert.equal(db.prepare("select count(*) n from queued_items where thread_id=?").get(threadId).n, 0);
+  } finally {
+    db.close();
+  }
+});
+
+test("event with a lost Codex response is found by client id without a second submission", async () => {
+  const { threadId, env } = fakeCodex();
+  const key = randomUUID();
+  const send = () =>
+    run(["send", threadId, "--as", "tester", "--event", key, "--json", "check"], {
+      env: { ...env, FAKE_LOST_REPLY: "1", FAKE_CODEX_HELD: "1" },
+    });
+  const first = await send();
+  const again = await send();
+  assert.equal(JSON.parse(first.stdout).state, "queued", first.stderr);
+  assert.equal(JSON.parse(again.stdout).messageId, JSON.parse(first.stdout).messageId);
+  assert.equal(JSON.parse(again.stdout).reused, true);
+  const db = new DatabaseSync(join(env.CODEX_HOME, "queue_1.sqlite"), { readOnly: true });
+  try {
+    assert.equal(db.prepare("select count(*) n from queued_items where thread_id=?").get(threadId).n, 1);
+  } finally {
+    db.close();
+  }
+  assert.equal(JSON.parse(again.stdout).state, "queued");
+  const current = { ...env, CODEX_THREAD_ID: threadId };
+  const inbox = JSON.parse((await run(["inbox", "--json"], { env: current })).stdout);
+  assert.deepEqual(
+    inbox.map((m) => m.event),
+    [key],
+  );
+  const ack = await run(["ack", "--as", "tester", "--event", key, "--json"], { env: current });
+  assert.equal(JSON.parse(ack.stdout).removed, true, ack.stderr);
+  assert.equal((await statusOnce(JSON.parse(first.stdout).messageId, "done", env)).state, "done");
+});
+
+test("event acknowledgement during a headless wait prevents a later launch", async () => {
+  const { threadId, env } = fakeCodex();
+  const folder = join(home, ".cross-agent", "turns", threadId);
+  mkdirSync(folder, { recursive: true });
+  const gate = join(folder, "000000000000000-" + process.pid);
+  writeFileSync(gate, "");
+  const request = ["--as", "tester", "--event", randomUUID(), "--json"];
+  let id;
+  try {
+    const sent = await run(["send", threadId, ...request, "FAIL if the runner launches"], { env });
+    const msg = JSON.parse(sent.stdout);
+    assert.equal(msg.state, "waiting", sent.stderr || sent.stdout);
+    id = msg.messageId;
+    const ack = await run(["ack", ...request], { env: { ...env, CODEX_THREAD_ID: threadId } });
+    assert.equal(ack.code, 0, ack.stderr);
+    assert.equal(JSON.parse(ack.stdout).messageId, id);
+  } finally {
+    rmSync(gate, { force: true });
+  }
+  const result = await statusOnce(id, "done", env);
+  assert.ok(result.handledAt);
+  assert.match(result.detail, /before delivery/);
+});
+
+test("event with no Codex response or queue evidence stays unknown across retries", async () => {
+  const { threadId, env } = fakeCodex();
+  const request = ["send", threadId, "--as", "tester", "--event", randomUUID(), "--json", "check"];
+  const sent = await run(request, { env: { ...env, FAKE_LOST_REQUEST: "1", FAKE_CODEX_HELD: "1" } });
+  const first = JSON.parse(sent.stdout);
+  assert.equal(first.state, "unknown", sent.stderr);
+  const retry = JSON.parse((await run(request, { env })).stdout);
+  assert.equal(retry.messageId, first.messageId);
+  assert.equal(retry.state, "unknown");
+  assert.equal(retry.reused, true);
+});
+
+test("event validation rejects an ambiguous sender or identity before delivery", async () => {
+  const id = randomUUID();
+  for (const bad of [
+    [],
+    ["--as"],
+    ["--as", ""],
+    ["--as", "one", "--as", "two"],
+    ["--as", "one", "--wait", "0"],
+    ["--as", "one", "--id", randomUUID()],
+    ["--as", "one", "--event", "duplicate"],
+  ]) {
+    const r = await run(["send", id, ...bad, "--event", "event", "--json", "payload"]);
+    assert.equal(r.code, 2, r.stderr || r.stdout);
+    assert.equal(JSON.parse(r.stdout).state, "failed");
+  }
+});
+
+test("event sent to Gemini with a lost delivery reply never also enters the hook inbox", { skip: process.platform !== "win32" }, async () => {
+  const id = randomUUID();
+  writeAgyConversation("antigravity-cli", id, { title: "Lost reply" });
+  const ls = await agyHub({ [id]: "RUN_STATE_IDLE" }, { daemon: false, loseReply: true });
+  const shell = { ANTIGRAVITY_CONVERSATION_ID: id, ANTIGRAVITY_LS_ADDRESS: ls.address, ANTIGRAVITY_CSRF_TOKEN: ls.csrfToken };
+  const unlock = await lockPresence(id);
+  const uninstall = installAgyPlugin();
+  try {
+    assert.equal((await run(["self"], { env: shell })).code, 0);
+    const request = ["send", id, "--as", "tester", "--event", randomUUID(), "--json", "wake up"];
+    const first = await run(request);
+    assert.equal(first.code, 3, first.stdout || first.stderr);
+    assert.equal(JSON.parse(first.stdout).state, "unknown");
+    assert.equal(JSON.parse((await run(request)).stdout).reused, true);
+    assert.equal(ls.got.filter((g) => g.path.endsWith("/SendAgentMessage")).length, 1);
+    assert.equal(existsSync(agyInbox(id)), false);
+  } finally {
+    await ls.close();
+    uninstall();
+    await unlock();
+  }
+});
+
+test("event sent to DSH is never offered to a second host after a lost reply", async () => {
+  const id = "session-" + randomUUID();
+  writeDshLog(id, []);
+  const inbox = join(home, ".cross-agent", "dsh");
+  mkdirSync(inbox, { recursive: true });
+  const hosts = [];
+  try {
+    for (let i = 0; i < 2; i++) {
+      const pipe = pipeName("dsh-lost");
+      const file = join(inbox, (i ? process.ppid : process.pid) + ".json");
+      const { server, got } = await pipeServer(pipe, 1, (sock) => sock.end());
+      hosts.push({ file, server, got });
+      writeFileSync(file, JSON.stringify({ pid: process.pid, pipe, token: randomUUID(), startedAt: i }));
+    }
+    const request = ["send", id, "--as", "tester", "--event", randomUUID(), "--json", "wake"];
+    const r = await run(request);
+    assert.equal(JSON.parse(r.stdout).state, "unknown", r.stderr);
+    assert.equal(JSON.parse((await run(request)).stdout).reused, true);
+    assert.deepEqual(
+      hosts.map((h) => h.got.length),
+      [1, 0],
+    );
+  } finally {
+    for (const host of hosts) {
+      host.server.close();
+      rmSync(host.file, { force: true });
+    }
+  }
+});
+
+test("event handled after reaching the Gemini hook inbox is removed only there", async () => {
+  const id = randomUUID();
+  writeAgyConversation("antigravity", id, { title: "late receipt" });
+  const uninstall = installAgyPlugin();
+  try {
+    const request = ["--as", "tester", "--event", randomUUID(), "--json"];
+    assert.equal((await run(["send", id, ...request, "handled"])).code, 0);
+    assert.equal((await run(["send", id, "--as", "tester", "genuine"])).code, 0);
+    const ack = await run(["ack", ...request], { env: { ANTIGRAVITY_CONVERSATION_ID: id } });
+    assert.equal(JSON.parse(ack.stdout).removed, true, ack.stderr);
+    const steps = (await hook("pre", id)).injectSteps;
+    assert.equal(steps.length, 1);
+    assert.match(steps[0].userMessage, /genuine/);
+  } finally {
+    uninstall();
+  }
+});
 
 test("ack removes just the handled message from a busy Codex thread", async () => {
   const { threadId, env } = fakeCodex();
@@ -1024,18 +1293,156 @@ test("ack removes just the handled message from a busy Codex thread", async () =
   assert.equal((await statusOnce(two, "queued", env)).state, "queued");
 });
 
+test("an answer is available as soon as it arrives and a later abort still belongs to that turn", async () => {
+  const { env, threadId, rollout } = fakeCodex();
+  const sent = await run(["send", threadId, "--as", "tester", "--wait", "0", "--json", "question"], {
+    env: { ...env, FAKE_CODEX_HELD: "1" },
+  });
+  const id = JSON.parse(sent.stdout).messageId;
+  assert.equal((await statusOnce(id, "queued", env)).state, "queued");
+  const db = new DatabaseSync(join(env.CODEX_HOME, "queue_1.sqlite"));
+  let text;
+  try {
+    const row = db.prepare("select payload_json from queued_items where thread_id=?").get(threadId);
+    text = JSON.parse(row.payload_json).UserInput.content[0].text;
+    db.prepare("delete from queued_items where thread_id=?").run(threadId);
+  } finally {
+    db.close();
+  }
+  const turn_id = randomUUID();
+  const event = (payload) => JSON.stringify({ type: "event_msg", payload: { turn_id, ...payload } }) + "\n";
+  appendFileSync(rollout, event({ type: "item_completed", item: { type: "UserMessage", client_id: id } }));
+  appendFileSync(
+    rollout,
+    JSON.stringify({
+      type: "response_item",
+      payload: {
+        type: "message",
+        role: "assistant",
+        content: [{ type: "output_text", text: marked(text, "answer before stop") }],
+      },
+    }) + "\n",
+  );
+  const first = await statusOnce(id, "started", env);
+  assert.equal(first.answer, "answer before stop");
+  const wrongAck = await run(["ack", id], { env: { ...env, CODEX_THREAD_ID: threadId } });
+  assert.equal(wrongAck.code, 1, wrongAck.stdout);
+  appendFileSync(rollout, event({ type: "turn_aborted" }));
+  const last = await statusOnce(id, "aborted", env);
+  assert.equal(last.answer, first.answer);
+  assert.equal(last.state, "aborted");
+});
+
+test("a previous plugin's queued job can still be acknowledged without taking native user input", async () => {
+  const { env, threadId, rollout } = fakeCodex();
+  const id = randomUUID(),
+    item = randomUUID(),
+    native = randomUUID();
+  const direct = randomUUID(),
+    directItem = randomUUID();
+  const queue = new DatabaseSync(join(env.CODEX_HOME, "queue_1.sqlite"));
+  const root = join(home, ".cross-agent");
+  const text = "identical marker in all three";
+  try {
+    for (const [i, ticket] of [native, item, directItem].entries()) {
+      queue
+        .prepare("insert into queued_items values(?, ?, ?, ?, 0, 0)")
+        .run(ticket, threadId, JSON.stringify({ UserInput: { content: [{ type: "text", text }], client_id: randomUUID() } }), i);
+    }
+  } finally {
+    queue.close();
+  }
+  mkdirSync(join(root, "outcomes"), { recursive: true });
+  for (const [messageId, ticket] of [
+    [id, item],
+    [direct, directItem],
+  ]) {
+    const path = join(root, "messages", messageId);
+    mkdirSync(path, { recursive: true });
+    writeFileSync(join(path, "job.json"), JSON.stringify({ threadId, text, program: "tester" }));
+    writeFileSync(
+      join(root, "outcomes", messageId + ".json"),
+      JSON.stringify({
+        messageId,
+        to: threadId,
+        host: "codex",
+        state: "queued",
+        queue: { item: ticket, rollout, at: Date.now() },
+        ...(messageId === direct && { receipt: { key: randomUUID(), offset: 0, file: rollout } }),
+      }),
+    );
+  }
+  const current = { env: { ...env, CODEX_THREAD_ID: threadId } };
+  const inbox = async () => JSON.parse((await run(["inbox", "--json"], current)).stdout);
+  assert.deepEqual(await inbox(), [{ messageId: id, program: "tester", text }]);
+  const r = await run(["ack", id, "--json"], current);
+  assert.equal(JSON.parse(r.stdout).removed, true, r.stderr);
+  assert.deepEqual(await inbox(), []);
+  const db = new DatabaseSync(join(env.CODEX_HOME, "queue_1.sqlite"), { readOnly: true });
+  try {
+    assert.deepEqual(
+      db
+        .prepare("select id from queued_items where thread_id=? order by queue_order")
+        .all(threadId)
+        .map((r) => r.id),
+      [native, directItem],
+    );
+  } finally {
+    db.close();
+  }
+});
+
+test("a writer error after the Codex turn already started cannot put a second copy in the queue", async () => {
+  const { threadId, env } = fakeCodex();
+  const sent = await run(["send", threadId, "--as", "tester", "--json", "run once"], {
+    env: { ...env, FAKE_CODEX_HELD: "1", FAKE_AFTER_START: "1" },
+  });
+  const msg = JSON.parse(sent.stdout);
+  assert.equal((await statusOnce(msg.messageId, "failed", env)).state, "failed");
+  const db = new DatabaseSync(join(env.CODEX_HOME, "queue_1.sqlite"), { readOnly: true });
+  try {
+    assert.equal(db.prepare("select count(*) n from queued_items where thread_id=?").get(threadId).n, 0);
+  } finally {
+    db.close();
+  }
+});
+
+test("an older Codex CLI uses its own queue command only after an explicit unsupported response", async () => {
+  const { env, threadId } = fakeCodex();
+  const sent = await run(["send", threadId, "--as", "tester", "--event", randomUUID(), "--json", "for older hosts"], {
+    env: { ...env, FAKE_CODEX_HELD: "1", FAKE_LEGACY: "1" },
+  });
+  const msg = JSON.parse(sent.stdout);
+  assert.equal(msg.state, "queued", sent.stderr || sent.stdout);
+  const current = { env: { ...env, CODEX_THREAD_ID: threadId } };
+  const inbox = JSON.parse((await run(["inbox", "--json"], current)).stdout);
+  assert.deepEqual(
+    inbox.map((x) => x.messageId),
+    [msg.messageId],
+  );
+  const ack = await run(["ack", msg.messageId, "--json"], current);
+  assert.equal(JSON.parse(ack.stdout).removed, true, ack.stderr);
+});
+
 test("ack after a turn has started leaves it running", async () => {
   const { env, threadId, rollout } = fakeCodex();
   const id = randomUUID();
   mkdirSync(join(home, ".cross-agent", "outcomes"), { recursive: true });
-  writeFileSync(join(home, ".cross-agent", "outcomes", id + ".json"), JSON.stringify({
-    messageId: id, to: threadId, host: "codex", state: "queued", queue: { item: randomUUID(), rollout, at: Date.now() }
-  }));
-  appendFileSync(rollout, JSON.stringify({ timestamp: new Date().toISOString(), type:"event_msg", payload: {type:"task_started"} }) + "\n");
+  writeFileSync(
+    join(home, ".cross-agent", "outcomes", id + ".json"),
+    JSON.stringify({
+      messageId: id,
+      to: threadId,
+      host: "codex",
+      state: "queued",
+      queue: { item: randomUUID(), rollout, at: Date.now() },
+    }),
+  );
+  appendFileSync(rollout, JSON.stringify({ timestamp: new Date().toISOString(), type: "event_msg", payload: { type: "task_started" } }) + "\n");
   const ack = await run(["ack", id, "--json"], { env: { ...env, CODEX_THREAD_ID: threadId } });
   assert.equal(ack.code, 0, ack.stderr);
   assert.equal(JSON.parse(ack.stdout).removed, false);
-  assert.equal((await statusOnce(id, "queued", env)).state, "queued");
+  assert.equal((await statusOnce(id, "unknown", env)).state, "unknown");
 });
 
 test("a woken turn: send exits 0 once it starts, and status reads done when it ends", async () => {
@@ -1058,11 +1465,29 @@ test("a woken agent does not inherit ELECTRON_RUN_AS_NODE from an Electron host"
   assert.equal((await statusOnce(out.messageId, "done", env)).state, "done");
 });
 
-// Windows refuses to replace a file another process has open; an exclusive open stands in for a
-// reader that holds the record at the wrong moment.
-const exclusive = (file) => openSync(file, constants.O_RDONLY | 0x10000000);
+const ledgerFile = join(home, ".cross-agent", "ledger.sqlite");
 
-test("a runner whose record is held shut while the turn starts still runs the message to done", { skip: process.platform !== "win32" }, async () => {
+function storedMessage(id) {
+  if (!existsSync(ledgerFile)) return;
+  const db = new DatabaseSync(ledgerFile, { readOnly: true, timeout: 2000 });
+  try {
+    const row = db.prepare("select data from messages where id=?").get(id);
+    return row && JSON.parse(row.data);
+  } finally {
+    db.close();
+  }
+}
+
+function holdLedger() {
+  const db = new DatabaseSync(ledgerFile);
+  db.exec("BEGIN IMMEDIATE");
+  return () => {
+    db.exec("ROLLBACK");
+    db.close();
+  };
+}
+
+test("a runner whose record is held shut while the turn starts still runs the message to done", async () => {
   const { threadId, env } = fakeCodex();
   const r = await run(["send", threadId, "--as", "tester", "--json", "LOCK this"], { env });
   assert.equal(r.code, 0, r.stderr);
@@ -1071,15 +1496,13 @@ test("a runner whose record is held shut while the turn starts still runs the me
   assert.equal((await statusOnce(out.messageId, "done", env)).state, "done");
 });
 
-test("a record held shut for a moment after delivery is written once it is free", { skip: process.platform !== "win32" }, async () => {
+test("a record held shut for a moment after delivery is written once it is free", async () => {
   const sessionId = randomUUID();
   const msgId = randomUUID();
-  const file = join(home, ".cross-agent", "outcomes", `${msgId}.json`);
   const pipe = pipeName("claude-lock");
   const answer = claudeAnswers(sessionId, "taken");
   const { server } = await pipeServer(pipe, 2, (sock, lines) => {
-    const fd = exclusive(file);
-    setTimeout(() => closeSync(fd), 300);
+    setTimeout(holdLedger(), 300);
     answer(sock, lines);
   });
   const cleanup = writeClaudeRecord(sessionId, pipe);
@@ -1095,15 +1518,14 @@ test("a record held shut for a moment after delivery is written once it is free"
   }
 });
 
-test("a record that stays shut after delivery leaves a warning, and send still reports delivered", { skip: process.platform !== "win32" }, async () => {
+test("a record that stays shut after delivery leaves a warning, and send still reports delivered", async () => {
   const sessionId = randomUUID();
   const msgId = randomUUID();
-  const file = join(home, ".cross-agent", "outcomes", `${msgId}.json`);
   const pipe = pipeName("claude-shut");
   const answer = claudeAnswers(sessionId, "taken");
-  let fd;
+  let release;
   const { server } = await pipeServer(pipe, 2, (sock, lines) => {
-    fd = exclusive(file);
+    release = holdLedger();
     answer(sock, lines);
   });
   const cleanup = writeClaudeRecord(sessionId, pipe);
@@ -1113,7 +1535,7 @@ test("a record that stays shut after delivery leaves a warning, and send still r
     assert.equal(JSON.parse(r.stdout).state, "delivered");
     assert.match(r.stderr, new RegExp(`^Warning: the record of message ${msgId} was not written`));
   } finally {
-    if (fd !== undefined) closeSync(fd);
+    release?.();
     server.close();
     cleanup();
   }
@@ -1158,7 +1580,7 @@ test("send --id names the message with the caller's id, once", async () => {
     assert.match(first.stdout.trim(), new RegExp(`Message ${msgId}\\.$`));
     const again = await run(["send", sessionId, "--as", "tester", "--id", msgId, "--json", "hello twice"]);
     assert.equal(again.code, 1);
-    assert.deepEqual(JSON.parse(again.stdout), { messageId: msgId, state: "failed", detail: `Message id ${msgId} is already taken; send with another one.` });
+    assert.deepEqual(JSON.parse(again.stdout), { messageId: msgId, state: "failed", detail: `Message id ${msgId} is already taken. Check its status before doing anything else.` });
     assert.equal(JSON.parse((await run(["status", msgId, "--json"])).stdout).state, "delivered");
 
     const upper = await run(["send", sessionId, "--as", "tester", "--id", randomUUID().toUpperCase(), "hello"]);
@@ -1251,13 +1673,12 @@ test("the record is pending from the start of send, and reads failed if send die
   writeTranscript("A-project", sessionId, [{ type: "user", sessionId, cwd: home, message: { role: "user", content: "hi" } }]);
   const { dir, env } = hangingClaude();
   const msgId = randomUUID();
-  const sender = spawn(process.execPath, [bin, "send", sessionId, "--as", "tester", "--id", msgId, "hello"], { cwd: dir, env: testEnv(env), stdio: "ignore" });
+  const sender = spawn(process.execPath, [bin, "send", sessionId, "--as", "tester", "--id", msgId, "hello"], { cwd: dir, env: testEnv(env), windowsHide: true, stdio: "ignore" });
   try {
-    const file = join(home, ".cross-agent", "outcomes", `${msgId}.json`);
     const until = Date.now() + 15_000;
     let seen;
     while (Date.now() < until) {
-      seen = existsSync(file) && JSON.parse(readFileSync(file, "utf8"));
+      seen = storedMessage(msgId);
       if (seen?.host) break;
       await new Promise((r) => setTimeout(r, 100));
     }
@@ -1382,7 +1803,7 @@ test("a queued message whose turn the app stops before any answer is not queued 
   try {
     const r = await run(["send", threadId, "--as", "tester", "--json", "stopped once"], { env: { ...env, FAKE_CODEX_HELD: "1" } });
     assert.equal(JSON.parse(r.stdout).state, "queued", r.stderr || r.stdout);
-    assert.equal((await statusOnce(JSON.parse(r.stdout).messageId, "done", env)).state, "done");
+    assert.equal((await statusOnce(JSON.parse(r.stdout).messageId, "aborted", env)).state, "aborted");
     await new Promise((res) => setTimeout(res, 5000));
     assert.equal(app.ran.length, 1);
   } finally {
@@ -1402,7 +1823,7 @@ test("a message queued while the thread is busy runs once, after the turn in pro
     assert.equal(out.state, "queued", r.stderr || r.stdout);
     await new Promise((res) => setTimeout(res, 6000));
     // The runner is gone once the message is queued: no process waits on the thread's turn.
-    const record = JSON.parse(readFileSync(join(home, ".cross-agent", "outcomes", `${out.messageId}.json`), "utf8"));
+    const record = storedMessage(out.messageId);
     assert.equal(record.state, "queued");
     assert.equal(record.pid, undefined);
     assert.equal(JSON.parse((await run(["status", out.messageId, "--json"], { env })).stdout).state, "queued");

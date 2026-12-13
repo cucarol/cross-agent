@@ -34,5 +34,8 @@ export class Refused extends Error {
   }
 }
 
+// A write may have reached its host. A second route could deliver it twice.
+export class UnconfirmedDelivery extends Error {}
+
 // held: the session took the message but keeps it from its agent until the user approves it there.
 export type SendResult = { note: string; held?: boolean };

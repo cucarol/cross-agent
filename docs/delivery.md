@@ -2,6 +2,12 @@
 
 Each host lets a message in at a different place, so cross-agent takes a different route into each one. This page explains each route and the reasons behind it.
 
+## A notification belongs to one recipient
+
+The local SQLite database at `~/.cross-agent/ledger.sqlite` keeps message outcomes for seven days. For program events a unique key combines host, full recipient id, program and event. A send or an acknowledgement can reserve that key first. Storage transactions finish before host calls. A sender checks for a receipt after any wait and again when a queue ticket arrives. A receiver can remove a matching queued copy without interrupting a running conversation.
+
+If a host might have taken a message and the connection fails, cross-agent reports `unknown`. It tries another route only when it knows the first one did not take the message.
+
 ## Claude Code delivers to a running session's inbox
 
 A running Claude Code session has an inbox. cross-agent writes the message there, the way Claude Code delivers its own messages between sessions. The session shows the message as coming from the sender's name. An idle session starts a turn on it. A busy session reads it between tool calls.
@@ -14,11 +20,11 @@ The Claude desktop app stops an idle session's process after a while. A stopped 
 
 ## Codex runs the message as the thread's next turn
 
-Codex lets one program at a time write a thread. While Codex desktop runs, cross-agent puts the message in Codex's queue with `codex queue` and opens `codex://threads/wake/<thread id>`. The app then loads the thread if it hasn't yet and runs the message as the thread's next turn, so the conversation stays in the app. cross-agent finds the app by its app-server process, which names the Codex home it serves. This route was checked on Windows only.
+Codex lets one program at a time write a thread. While Codex desktop runs, cross-agent puts the message in Codex's queue with `thread/queue/add` and opens `codex://threads/wake/<thread id>`. The app then loads the thread if it hasn't yet and runs the message as the thread's next turn, so the conversation stays in the app. cross-agent finds the app by its app-server process, which names the Codex home it serves. This route was checked on Windows only.
 
-Without the app, cross-agent runs the message as the thread's next turn with `codex exec resume`. Pictures go along as images. The turn uses the thread's own sandbox and approval settings. If another program holds the thread, Codex refuses the headless run, and cross-agent puts the message in the queue instead. The program that holds the thread runs the message as the thread's next turn. It runs the message at once if the thread is idle, or after the current turn if the thread is busy. The message shows as a user message that starts with "Message from". A queued message carries pictures as file paths, because `codex queue` takes only text.
+Without the app, cross-agent runs the message as the thread's next turn with `codex exec resume`. Pictures go along as images. The turn uses the thread's own sandbox and approval settings. If another program holds the thread, Codex refuses the headless run, and cross-agent puts the message in the queue instead. The program that holds the thread runs the message as the thread's next turn. It runs the message at once if the thread is idle, or after the current turn if the thread is busy. The message shows as a user message that starts with "Message from". Queued messages carry pictures as file paths.
 
-cross-agent delivers each message to a thread once. It never takes both routes for one message, because a headless run takes whatever is queued for its thread.
+The queue request carries the cross-agent message id as `clientUserMessageId`. A lost reply can be matched to the queue entry by that id. To check progress, cross-agent matches the id to a user message after the recorded file offset, then follows that turn's own completion or interruption. Older hosts that reject the queue method can use `codex queue`. Without a client id, a departed queue entry alone leaves the outcome unknown.
 
 A queued message waits until a program takes it or the receiving thread acknowledges it early. The recipient can use [inbox and ack](commands.md#inbox-and-ack) to finish an ordinary message in the current turn. The Codex app-server removes the exact submission through `thread/queue/delete`. An unsupported host or a lost reply cannot confirm removal. Cross-agent never resends the message.
 

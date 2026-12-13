@@ -1,5 +1,5 @@
 import { spawn, spawnSync } from "node:child_process";
-import { createHash, randomUUID } from "node:crypto";
+import { createHash } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { homedir } from "node:os";
@@ -7,7 +7,7 @@ import { delimiter, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { agentEnv } from "./agent-env.ts";
 import { takeTurn } from "./turns.ts";
-import { type Outgoing, Refused, type SendResult, type Session } from "./types.ts";
+import { type Outgoing, Refused, type SendResult, type Session, UnconfirmedDelivery } from "./types.ts";
 import { replaceFile, type Step } from "./store.ts";
 
 const defaultHome = join(homedir(), ".claude");
@@ -275,7 +275,7 @@ export async function sendClaude(o: Outgoing): Promise<SendResult> {
   if (!r) throw new Refused(`Claude Code session ${o.to.id} has no inbox right now, so the message was not delivered. Run: cross-agent list`, "no-inbox");
   const line = JSON.stringify({
     msgV: 1,
-    msg_id: randomUUID(),
+    msg_id: o.msgId,
     type: "user",
     message: { role: "user", content: envelope(o) },
     priority: "next",
@@ -289,15 +289,18 @@ export async function sendClaude(o: Outgoing): Promise<SendResult> {
   const start = fileSize(transcript);
   await new Promise<void>((resolve, reject) => {
     const sock = connect({ path: r.messagingSocketPath! });
+    let submitted = false;
+    const fail = (e: Error) => reject(submitted ? new UnconfirmedDelivery(e.message) : e);
     const timer = setTimeout(() => {
       sock.destroy();
-      reject(new Error(`Timed out writing to ${r.messagingSocketPath}`));
+      fail(new Error(`Timed out writing to ${r.messagingSocketPath}`));
     }, 5000);
     sock.on("error", (e) => {
       clearTimeout(timer);
-      reject(e);
+      fail(e);
     });
     sock.on("connect", () => {
+      submitted = true;
       sock.end(payload, () => {
         clearTimeout(timer);
         resolve();
@@ -305,7 +308,9 @@ export async function sendClaude(o: Outgoing): Promise<SendResult> {
     });
   });
   const busy = r.status === "busy";
-  const held = await watchInbox(transcript, start, line, o, Date.now() + 3000);
+  const held = await watchInbox(transcript, start, line, o, Date.now() + 3000).catch((e) => {
+    throw new UnconfirmedDelivery(`Claude took the write but its inbox status is unknown: ${(e as Error).message}`);
+  });
   if (held === "held") return { held: true, note: "the session holds the message until the user approves it there; a session started in bypass mode takes messages unasked" };
   if (held === "starting") return { note: "the session is still starting: it takes the message once it is up" };
   return {
@@ -428,7 +433,7 @@ export type ClaudeJob = { sessionId: string; text: string; cwd: string; configDi
 
 // Runs detached from the sender: the message becomes the session's next turn, in its own folder
 // and with its last permission mode, as `codex exec resume` does for a Codex thread.
-export async function deliverClaudeHeadless(job: ClaudeJob, status: (s: Step) => void, log: (s: string) => void): Promise<string | undefined> {
+export async function deliverClaudeHeadless(job: ClaudeJob, status: (s: Step) => void, log: (s: string) => void, permit: () => boolean): Promise<string | undefined> {
   const exe = claudeExe();
   if (!exe) throw new Error("the Claude CLI is not installed");
   const mode =
@@ -436,31 +441,39 @@ export async function deliverClaudeHeadless(job: ClaudeJob, status: (s: Step) =>
   const release = await takeTurn(job.sessionId, () =>
     status({ state: "waiting", detail: "an earlier message to this session is still running; this one runs right after it" }),
   );
-  const child = spawn(exe, ["-p", "--resume", job.sessionId, "--output-format", "stream-json", "--verbose", ...mode], {
-    cwd: job.cwd,
-    windowsHide: true,
-    stdio: ["pipe", "pipe", "pipe"],
-    env: headlessEnv(job.configDir),
-  });
-  child.stdin.end(job.text);
-  let err = "";
-  let result: { result?: string; is_error?: boolean } | undefined;
-  child.stderr.on("data", (d) => (err += d));
-  createInterface({ input: child.stdout }).on("line", (line) => {
-    if (line.includes('"type":"system"')) status({ state: "started", detail: "the session was not running; it runs the message now, headless" });
-    if (!line.includes('"result"')) return;
-    try {
-      const event = JSON.parse(line);
-      if (event.type === "result") result = event;
-    } catch {
-      /* Non-JSON diagnostics are not answers. */
-    }
-  });
-  // close follows the last line of stdout, even for a large final answer.
-  const code: number = await new Promise((r) => child.on("close", (c) => r(c ?? 1)));
-  release();
-  log(`claude -p --resume exited ${code}`);
-  if (code === 0 && !result?.is_error) return job.returnAnswer && typeof result?.result === "string" ? result.result.trim() || undefined : undefined;
-  const why = result?.result || err.trim().split("\n").pop();
-  throw new Error(why || `claude -p --resume exited ${code}`);
+  try {
+    if (!permit()) return;
+    const child = spawn(exe, ["-p", "--resume", job.sessionId, "--output-format", "stream-json", "--verbose", ...mode], {
+      cwd: job.cwd,
+      windowsHide: true,
+      stdio: ["pipe", "pipe", "pipe"],
+      env: headlessEnv(job.configDir),
+    });
+    child.stdin.on("error", () => {}); // The host may close input as it refuses the run.
+    child.stdin.end(job.text);
+    let err = "";
+    let result: { result?: string; is_error?: boolean } | undefined;
+    child.stderr.on("data", (d) => (err += d));
+    createInterface({ input: child.stdout }).on("line", (line) => {
+      if (line.includes('"type":"system"')) status({ state: "started", detail: "the session was not running; it runs the message now, headless" });
+      if (!line.includes('"result"')) return;
+      try {
+        const event = JSON.parse(line);
+        if (event.type === "result") result = event;
+      } catch {
+        /* Non-JSON diagnostics are not answers. */
+      }
+    });
+    // close follows the last line of stdout, even for a large final answer.
+    const code: number = await new Promise((resolve, reject) => {
+      child.on("error", reject);
+      child.on("close", (code) => resolve(code ?? 1));
+    });
+    log(`claude -p --resume exited ${code}`);
+    if (code === 0 && !result?.is_error) return job.returnAnswer && typeof result?.result === "string" ? result.result.trim() || undefined : undefined;
+    const why = result?.result || err.trim().split("\n").pop();
+    throw new Error(why || `claude -p --resume exited ${code}`);
+  } finally {
+    release();
+  }
 }
