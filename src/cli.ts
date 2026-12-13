@@ -1,12 +1,12 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, existsSync, readdirSync, readFileSync } from "node:fs";
 import { basename, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type AgyJob, agyTranscript, deliverAgyHeadless, findAgy, listAgy, noteAgyShell, sendAgy } from "./agy.ts";
 import { instruction, readAnswer, receipt, type Receipt } from "./answers.ts";
 import { type ClaudeJob, claudeTranscript, claudeEntrypoint, claudeExe, claudeLogin, deliverClaudeHeadless, findClaude, listClaude, readRecord, sendClaude } from "./claude.ts";
-import { type CodexJob, deliverCodex, findThreads, listCodex, queuedTurnEnded } from "./codex.ts";
+import { type CodexJob, deliverCodex, findThreads, listCodex, queuedItems, queuedTurnEnded, removeQueued } from "./codex.ts";
 import { dshTurnEnded, findDsh, listDsh, sendDsh } from "./dsh.ts";
 import { detectSender } from "./sender.ts";
 import { claimOutcome, copyAttachments, messageDir, readOutcome, recordOutcome, removeMessage, type Step, storeRoot, sweep, writeJson } from "./store.ts";
@@ -37,9 +37,17 @@ const usage = `cross-agent: send a message into another Agent session on this ma
       What became of a message sent in the last 7 days: pending, waiting, started, queued,
       delivered, done, held or failed.
 
+  cross-agent inbox [--json]
+      List ordinary cross-agent messages still queued for this Codex thread. Reading keeps them queued.
+
+  cross-agent ack <message id> [--json]
+      In the receiving Codex thread, remove one still-queued message after handling it early.
+      This leaves an existing turn alone. Direct questions require their answer instead.
+
   cross-agent self [--json]
       The session this command runs in: id, host, name. Exits 1 outside any session.`;
 
+const messageIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const hostLabel = { "claude-code": "Claude Code", codex: "Codex", dsh: "DeepSeek Harness", agy: "Antigravity" } as const;
 const binPath = fileURLToPath(new URL("../bin/cross-agent.mjs", import.meta.url));
 
@@ -141,7 +149,7 @@ async function send(args: string[]): Promise<number> {
   const deadline = Date.now() + sendTimeoutMs;
   const msgId = flags["--id"]?.[0] ?? randomUUID();
   // The record exists before anything else happens, so a caller that chose the id can always follow it.
-  const why = !/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(msgId)
+  const why = !messageIdPattern.test(msgId)
     ? "--id takes a lowercase UUID."
     : !claim(msgId, id)
       ? `Message id ${msgId} is already taken; send with another one.`
@@ -278,7 +286,7 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
     } satisfies AgyJob);
   }
 
-  return run("_codex-run", { threadId: to.id, text: o.body, images: files.filter(isImage) } satisfies CodexJob);
+  return run("_codex-run", { threadId: to.id, text: o.body, images: files.filter(isImage), program: flags["--as"]?.[0] } satisfies CodexJob);
 }
 
 const isImage = (f: string) => /\.(png|jpe?g|gif|webp)$/i.test(f);
@@ -375,13 +383,69 @@ function outcome(id: string, cursor?: Receipt) {
   return o;
 }
 
+function inbox(args: string[]): number {
+  const { flags, rest } = parse(args);
+  if (rest.length || Object.keys(flags).some((k) => k !== "--json")) {
+    console.error("Usage: cross-agent inbox [--json]");
+    return 2;
+  }
+  const thread = process.env.CODEX_THREAD_ID;
+  if (!thread) throw new Error("Run inbox in the receiving Codex thread.");
+  // Only look up cross-agent jobs that are still waiting in this thread. Native user inputs
+  // and questions that need a direct answer stay with the host.
+  const order = queuedItems(thread);
+  const messages = new Map<string, { messageId: string; text: string; program?: string }>();
+  if (order.length && existsSync(storeRoot)) {
+    for (const id of readdirSync(storeRoot)) {
+      if (!messageIdPattern.test(id)) continue;
+      const o = readOutcome(id);
+      if (o?.host !== "codex" || o.to !== thread || o.state !== "queued" || o.receipt || !o.queue || !order.includes(o.queue.item)) continue;
+      let job: CodexJob;
+      try {
+        job = JSON.parse(readFileSync(join(storeRoot, id, "job.json"), "utf8"));
+      } catch {
+        continue; // a turn or a simultaneous ack may already have collected the job
+      }
+      if (job.threadId === thread)
+        messages.set(o.queue.item, { messageId: id, text: job.text, program: job.program });
+    }
+  }
+  const items = order.flatMap((item) => messages.get(item) ?? []);
+  if (flags["--json"]) console.log(JSON.stringify(items));
+  else for (const m of items) console.log(`Message ${m.messageId}\n${m.text}\n`);
+  return 0;
+}
+
+async function acknowledge(args: string[]): Promise<number> {
+  const { flags, rest } = parse(args);
+  const [id] = rest;
+  if (rest.length !== 1 || !messageIdPattern.test(id) || Object.keys(flags).some((k) => k !== "--json")) {
+    console.error("Usage: cross-agent ack <message id> [--json]");
+    return 2;
+  }
+  const o = readOutcome(id);
+  if (!o || o.host !== "codex" || !process.env.CODEX_THREAD_ID || o.to !== process.env.CODEX_THREAD_ID)
+    throw new Error("Only the receiving Codex thread can acknowledge this message.");
+  if (o.receipt) throw new Error("This message needs a direct answer. Follow its reply instructions.");
+  if (o.state !== "done" && !(o.state === "queued" && o.queue))
+    throw new Error("This message has not reached the Codex queue.");
+  const removed = o.state === "queued" && !!o.queue && queuedItems(o.to).includes(o.queue.item) && await removeQueued(o.to, o.queue.item);
+  if (removed) {
+    recordOutcome(id, { state: "done", detail: "the recipient handled the message before its queued turn" });
+    removeMessage(join(storeRoot, id));
+  }
+  const detail = removed ? "Removed the handled message from the queue." : "No queued copy to remove. Any turn already running continues.";
+  console.log(flags["--json"] ? JSON.stringify({ messageId: id, removed, detail }) : detail);
+  return 0;
+}
+
 function status(args: string[]): number {
   const { flags, rest } = parse(args);
   if (rest.length !== 1) {
     console.error(usage);
     return 2;
   }
-  const o = /^[a-f0-9-]{36}$/.test(rest[0]) ? outcome(rest[0]) : undefined;
+  const o = messageIdPattern.test(rest[0]) ? outcome(rest[0]) : undefined;
   if (!o) {
     console.error(`No message ${rest[0]} in the last 7 days. send prints the id of each message it takes.`);
     return 1;
@@ -460,6 +524,8 @@ export async function main(argv: string[]): Promise<number> {
     if (cmd === "list") return await list(args);
     if (cmd === "self") return self(args);
     if (cmd === "status") return status(args);
+    if (cmd === "inbox") return inbox(args);
+    if (cmd === "ack") return await acknowledge(args);
     if (cmd === "send") return await send(args);
     console.log(usage);
     return cmd ? 2 : 0;

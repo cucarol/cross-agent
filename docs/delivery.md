@@ -20,7 +20,9 @@ Without the app, cross-agent runs the message as the thread's next turn with `co
 
 cross-agent delivers each message to a thread once. It never takes both routes for one message, because a headless run takes whatever is queued for its thread.
 
-A queued message stays in the queue until a program takes it, and cross-agent never sends it again. The Codex app reads a message as soon as it is queued and runs it even if it leaves the queue meanwhile. If the program that held the thread closes it first, the message runs when a program next opens the thread. A `codex exec` run that holds the thread can take the queued message as its turn ends and exit without answering it. The message then waits in the thread's history until the thread's next turn.
+A queued message waits until a program takes it or the receiving thread acknowledges it early. The recipient can use [inbox and ack](commands.md#inbox-and-ack) to finish an ordinary message in the current turn. The Codex app-server removes the exact submission through `thread/queue/delete`. An unsupported host or a lost reply cannot confirm removal. Cross-agent never resends the message.
+
+If the program that held the thread closes it first, the message runs when a program next opens the thread. A `codex exec` run that holds the thread can take the queued message as its turn ends and exit without answering it. The message then waits in the thread's history until the thread's next turn.
 
 cross-agent's own headless runs into one thread go one at a time, in the order you sent them.
 

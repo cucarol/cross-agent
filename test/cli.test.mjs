@@ -849,6 +849,26 @@ function fakeCodex() {
   q.close();
   // With FAKE_CODEX_HELD another program holds every thread: \`exec resume\` is refused and \`queue\` adds a row.
   const script = `const args = process.argv.slice(2);
+if (args[0] === "app-server") {
+  const { DatabaseSync } = require("node:sqlite");
+  const send = (reply) => console.log(JSON.stringify(reply));
+  let ready = false;
+  require("node:readline").createInterface({input: process.stdin}).on("line", (line) => {
+    const { id, method, params } = JSON.parse(line);
+    if (method === "initialize") return send({id, result:{userAgent:"test"}});
+    if (method === "initialized") { ready = true; return; }
+    if (!ready || method !== "thread/queue/delete" || process.env.FAKE_NO_DELETE)
+      return send({id, error:{code:-32601, message:"unsupported"}});
+    if (process.env.FAKE_QUEUE_RACE) return send({id, result:{deleted:false}});
+    const q = new DatabaseSync(require("node:path").join(process.env.CODEX_HOME, "queue_1.sqlite"));
+    const {threadId, queuedSubmissionId} = params;
+    const {changes} = q.prepare("delete from queued_items where thread_id=? and id=?").run(threadId,queuedSubmissionId);
+    q.close();
+    send({method:"thread/queue/changed",params:{threadId}});
+    send({id,result:{deleted: changes === 1}});
+  });
+  return;
+}
 if (args[0] === "queue") {
   const { DatabaseSync } = require("node:sqlite");
   const thread = args[args.indexOf("--thread") + 1];
@@ -954,6 +974,69 @@ async function statusOnce(messageId, wanted, env) {
     await new Promise((r) => setTimeout(r, 300));
   }
 }
+
+test("ack removes just the handled message from a busy Codex thread", async () => {
+  const { threadId, env } = fakeCodex();
+  const send = async (text, ...extra) => {
+    const r = await run(["send", threadId, "--as", "watch", "--json", ...extra, text], { env: { ...env, FAKE_CODEX_HELD: "1" } });
+    const messageId = JSON.parse(r.stdout).messageId;
+    const queued = await statusOnce(messageId, "queued", env);
+    assert.equal(queued.state, "queued", r.stderr);
+    return messageId;
+  };
+  const one = await send("first");
+  const two = await send("second");
+  const direct = await send("needs a direct answer", "--wait", "0");
+  const current = { ...env, CODEX_THREAD_ID: threadId };
+  const ack = (id, env = current) => run(["ack", id, "--json"], { env });
+  const waiting = () => {
+    const db = new DatabaseSync(join(env.CODEX_HOME, "queue_1.sqlite"), { readOnly: true });
+    try {
+      return db.prepare("select payload_json from queued_items where thread_id = ? order by queue_order").all(threadId)
+        .map((x) => JSON.parse(x.payload_json).UserInput.content[0].text.split("\n")[2]);
+    } finally { db.close(); }
+  };
+  const inbox = async (env = current) => {
+    const r = await run(["inbox", "--json"], { env });
+    assert.equal(r.code, 0, r.stderr);
+    return JSON.parse(r.stdout);
+  };
+  assert.equal((await run(["inbox", "--json"], { env })).code, 1);
+  assert.deepEqual(await inbox({ ...current, CODEX_THREAD_ID: randomUUID() }), []);
+  const letters = await inbox();
+  assert.deepEqual(letters.map((m) => [m.messageId, m.program]), [[one, "watch"], [two, "watch"]]);
+  assert.match(letters[0].text, /first$/);
+  assert.deepEqual(await inbox(), letters); // reading is not handling
+  assert.equal((await ack(one, env)).code, 1);
+  assert.equal((await ack(one, { ...env, CODEX_THREAD_ID: randomUUID() })).code, 1);
+  assert.equal((await ack(direct)).code, 1);
+  assert.equal((await ack(one, { ...current, FAKE_NO_DELETE: "1" })).code, 1);
+  assert.equal(JSON.parse((await ack(one, { ...current, FAKE_QUEUE_RACE: "1" })).stdout).removed, false);
+  assert.deepEqual(waiting(), ["first", "second", "needs a direct answer"]);
+  assert.equal((await statusOnce(one, "queued", env)).state, "queued");
+  const removed = await ack(one);
+  assert.equal(removed.code, 0, removed.stderr);
+  assert.equal(JSON.parse(removed.stdout).removed, true);
+  assert.equal((await statusOnce(one, "done", env)).state, "done");
+  assert.equal(JSON.parse((await ack(one)).stdout).removed, false);
+  assert.deepEqual(waiting(), ["second", "needs a direct answer"]);
+  assert.deepEqual(await inbox(), [letters[1]]);
+  assert.equal((await statusOnce(two, "queued", env)).state, "queued");
+});
+
+test("ack after a turn has started leaves it running", async () => {
+  const { env, threadId, rollout } = fakeCodex();
+  const id = randomUUID();
+  mkdirSync(join(home, ".cross-agent", "outcomes"), { recursive: true });
+  writeFileSync(join(home, ".cross-agent", "outcomes", id + ".json"), JSON.stringify({
+    messageId: id, to: threadId, host: "codex", state: "queued", queue: { item: randomUUID(), rollout, at: Date.now() }
+  }));
+  appendFileSync(rollout, JSON.stringify({ timestamp: new Date().toISOString(), type:"event_msg", payload: {type:"task_started"} }) + "\n");
+  const ack = await run(["ack", id, "--json"], { env: { ...env, CODEX_THREAD_ID: threadId } });
+  assert.equal(ack.code, 0, ack.stderr);
+  assert.equal(JSON.parse(ack.stdout).removed, false);
+  assert.equal((await statusOnce(id, "queued", env)).state, "queued");
+});
 
 test("a woken turn: send exits 0 once it starts, and status reads done when it ends", async () => {
   const { threadId, env } = fakeCodex();

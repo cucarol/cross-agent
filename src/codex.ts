@@ -112,6 +112,7 @@ export type CodexJob = {
   threadId: string;
   text: string;
   images: string[];
+  program?: string;
 };
 
 // Codex's own queue (`codex queue`): whichever app-server has the thread loaded runs the item as the thread's next turn.
@@ -136,6 +137,17 @@ export function queueMessage(threadId: string, text: string): Promise<string> {
   });
 }
 
+export function queuedItems(threadId: string): string[] {
+  const queue = join(codexHome, "queue_1.sqlite");
+  if (!existsSync(queue)) return [];
+  const d = new DatabaseSync(queue, { readOnly: true, timeout: 1000 });
+  try {
+    return d.prepare("select id from queued_items where thread_id = ? order by queue_order").all(threadId).map((r) => String(r.id));
+  } finally {
+    d.close();
+  }
+}
+
 export function stillQueued(itemId: string): boolean {
   const d = new DatabaseSync(join(codexHome, "queue_1.sqlite"), { readOnly: true });
   try {
@@ -145,10 +157,47 @@ export function stillQueued(itemId: string): boolean {
   }
 }
 
+// Codex may already be watching the queue in a different process. Let the host
+// claim the exact submission for deletion or report that it has already left.
+export async function removeQueued(threadId: string, queuedSubmissionId: string): Promise<boolean> {
+  const [cmd, args] = codexCommand(["app-server", "--listen", "stdio://"]);
+  const child = spawn(cmd, args, { windowsHide: true, env: agentEnv(), stdio: ["pipe", "pipe", "ignore"] });
+  const lines = createInterface({ input: child.stdout });
+  const send = (message: object) => child.stdin.write(JSON.stringify(message) + "\n");
+  const timer = setTimeout(() => lines.close(), 10_000);
+  let failure: Error | undefined;
+  const stop = (error: Error) => {
+    failure = error;
+    lines.close();
+  };
+  child.on("error", stop);
+  child.stdin.on("error", stop);
+  try {
+    send({ id: 1, method: "initialize", params: { clientInfo: { name: "cross_agent", version: "1" }, capabilities: { experimentalApi: true } } });
+    for await (const line of lines) {
+      const reply = JSON.parse(line);
+      if (reply.id !== 1 && reply.id !== 2) continue;
+      if (reply.error) throw new Error(reply.error.message);
+      if (reply.id === 1) {
+        send({ method: "initialized" });
+        send({ id: 2, method: "thread/queue/delete", params: { threadId, queuedSubmissionId } });
+      } else if (typeof reply.result?.deleted === "boolean") {
+        return reply.result.deleted;
+      }
+    }
+    throw failure ?? new Error("Codex did not confirm removal from its queue.");
+  } finally {
+    clearTimeout(timer);
+    lines.close();
+    child.stdin.end();
+    child.stdout.destroy();
+    child.unref();
+  }
+}
+
 // A queued message's turn has ended once the queue no longer holds its item and the thread's last
-// turn event is an end, after a turn that started since the message was queued. cross-agent never
-// sends the message again: the Codex app reads an item as soon as it is queued and runs it even if
-// the row is deleted meanwhile, so a second delivery could reach the thread twice.
+// turn event is an end, after a turn that started since the message was queued. A missing row alone
+// cannot prove completion: the app may have already taken the message to start its turn.
 export function queuedTurnEnded(q: Queued): boolean {
   try {
     if (stillQueued(q.item)) return false;

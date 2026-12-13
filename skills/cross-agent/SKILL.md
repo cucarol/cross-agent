@@ -28,4 +28,4 @@ When the user asks several agents to discuss a topic, host one round here. Send 
 
 If the incoming message says cross-agent returns your answer directly, follow its reply instructions in your final text and do not send a second message.
 
-With ordinary `send`, a reply arrives as a new message in this session. Some hosts deliver it only after your current turn ends. End your turn to receive that kind of reply.
+With ordinary `send`, a reply arrives as a new message. In a busy Codex thread, `cross-agent inbox --json` lists its queued ordinary messages. If you finish handling one in this turn, run `cross-agent ack <messageId>` for that message only. Reading it or starting the work leaves it queued. A question sent with `--wait` still needs its direct answer.

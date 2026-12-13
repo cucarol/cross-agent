@@ -125,19 +125,31 @@ For a direct answer, `status` prints the answer as text or includes it in the JS
 | `started` | The turn on the message is running. |
 | `queued` | The Codex app, or the program that has the conversation open, runs the message as its next turn. |
 | `delivered` | The running session has the message. |
-| `done` | The turn that ran the message has ended. |
+| `done` | The turn has ended or the recipient handled the queued message early. |
 | `held` | The running session holds the message until the user approves it there. |
 | `failed` | The message was not delivered. `error` gives the reason. |
 
 A `held` is final. cross-agent doesn't learn whether the user delivers the message or denies it.
 
-A Codex `queued` moves on to `done` once a program takes the message and the thread's turn ends. `status` checks this when you ask, so no process waits on the thread. It stays `queued` while no program takes the message, until a program opens the thread. An Antigravity `queued` means the message is in an inbox. With `--wait`, a matching answer moves it to `done`. Ordinary messages get no read receipt.
+A Codex `queued` moves on to `done` once a program takes the message and the thread's turn ends. `status` checks this when you ask, so no process waits on the thread. While the message waits, the receiving thread can also handle it early and mark it `done` with [ack](#inbox-and-ack). An Antigravity `queued` means the message is in an inbox. With `--wait`, a matching answer moves it to `done`. Ordinary messages get no read receipt.
 
 If `send` or its runner stops before it records how the message ended, `status` reads `failed`. The error is "the sender stopped before the message was handed off" or "the runner stopped while the message was" followed by the last state. A runner that stops after `started` or `queued` leaves that state, since the session has the message.
 
 The exit code and state of `send` follow what happened to the message. If `send` can't write the message's record, it prints a warning on standard error, and `status` may lag behind.
 
 `status` exits with code 1 when it has no record of the id: the id was never sent, or its record is older than 7 days. Such a message is no longer known. The exit code doesn't mean that the message failed.
+
+## inbox and ack
+
+`cross-agent inbox [--json]`
+
+In a Codex thread, `inbox` lists ordinary cross-agent messages still in that thread's queue in delivery order. Reading the list changes nothing. The JSON array gives each message's `messageId`, `text` and, for a sender using `--as`, its `program`. Native user messages and questions sent with `--wait` stay out of this list.
+
+`cross-agent ack <message id> [--json]`
+
+Only the receiving Codex thread can use `ack`. Use it after handling the message in the current turn, once any required work and receipts have succeeded. Use the exact id from `inbox` or the sender's delivery record. If Codex confirms removal, `status` reports `done`. The JSON result includes `messageId`, `removed` and `detail`.
+
+Calling `ack` again or after Codex takes the message returns `removed: false` and leaves the running turn alone. Exit 1 means cross-agent refused the request or could not confirm removal. Leave the original delivery in place. Do not resend it.
 
 ## self
 
