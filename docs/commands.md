@@ -22,7 +22,7 @@ An Antigravity conversation's `native.store` is `cli` for a conversation of the 
 
 | Option | Effect |
 |---|---|
-| `--folder <path>` | Keeps the sessions whose working folder is `<path>` or a folder inside it. |
+| `--folder <path>` | Matches the folder or a descendant. For an Antigravity session with multiple local roots, returns the session once with its first matching root. Sessions without a known folder appear only in unfiltered lists. |
 | `--all` | Raises each limit of 15 to 500. |
 | `--json` | Prints a JSON array with one object for each session. |
 

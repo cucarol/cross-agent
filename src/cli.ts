@@ -531,6 +531,7 @@ async function list(args: string[]): Promise<number> {
     return process.platform === "win32" ? r.toLowerCase() : r;
   };
   const inFolder = root === undefined ? () => true : (f: string) => {
+    if (!f) return false;
     const a = norm(f), b = norm(root);
     return a === b || a.startsWith(b + sep);
   };

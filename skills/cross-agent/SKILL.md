@@ -9,10 +9,12 @@ In this skill, `cross-agent` is the command-line tool bundled with the skill. Ru
 node "<this skill's directory>/../../bin/cross-agent.mjs" <command> <arguments>
 ```
 
-List the sessions, then send to one session by its id:
+To continue work in an existing session, start with `list --folder <project> --json`. This includes subfolders. Add `--all` for older sessions. Check the host, title and folder before sending. For an untitled Antigravity session, `native.Preview` may identify the earlier task. A session started in a parent folder needs a separate lookup there.
+
+Send to one session by its id:
 
 ```text
-cross-agent list [--folder <path>]
+cross-agent list [--folder <path>] [--all] [--json]
 cross-agent send <id> [--file <path>]... "<text>"
 ```
 

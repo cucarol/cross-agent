@@ -526,6 +526,26 @@ test("lists agy conversations of the terminal and the app, without archived ones
   assert.deepEqual(inFolder.map((s) => s.id), [cli]);
 });
 
+test("workspace lookup matches any local root once and never treats a missing folder as cwd", async () => {
+  const root = join(home, "artist space");
+  const child = join(root, "stills");
+  const primary = join(home, "artist space 2");
+  const multi = randomUUID(), unknown = randomUUID(), sibling = randomUUID();
+  writeAgyConversation("antigravity-cli", multi, { workspace: primary });
+  writeAgyConversation("antigravity", unknown, { title: "No workspace" });
+  writeAgyConversation("antigravity-cli", sibling, { workspace: primary });
+  const file = join(home, ".gemini", "antigravity-cli", "cache", "conversation_metadata.json");
+  const meta = JSON.parse(readFileSync(file, "utf8"));
+  meta.conversations[multi].summary.WorkspaceURIs.push("file:///%ZZ", pathToFileURL(child).href, pathToFileURL(root).href);
+  writeFileSync(file, JSON.stringify(meta));
+  mkdirSync(child, { recursive: true });
+  const scoped = JSON.parse((await run(["list", "--folder", ".", "--all", "--json"], { cwd: root })).stdout);
+  assert.deepEqual(scoped.map(s => [s.id, s.folder]), [[multi, child]]);
+  const global = JSON.parse((await run(["list", "--all", "--json"])).stdout);
+  assert.equal(global.find(s => s.id === multi).folder, primary);
+  assert.equal(global.find(s => s.id === unknown).folder, "");
+});
+
 test("self names the agy conversation it runs in", async () => {
   const id = randomUUID();
   writeAgyConversation("antigravity-cli", id, { title: "Sender" });

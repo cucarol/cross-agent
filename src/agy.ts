@@ -61,14 +61,15 @@ function lastFolders(): Record<string, string> {
   }
 }
 
-function folderOf(id: string, meta: Meta | undefined, last: Record<string, string>): string {
-  const uri = meta?.WorkspaceURIs?.[0];
-  if (uri?.startsWith("file:")) {
+function foldersOf(id: string, meta: Meta | undefined, last: Record<string, string>): string[] {
+  const folders: string[] = [];
+  for (const uri of meta?.WorkspaceURIs ?? []) {
+    if (typeof uri !== "string" || !uri.startsWith("file:")) continue;
     try {
-      return fileURLToPath(uri);
+      folders.push(fileURLToPath(uri));
     } catch {}
   }
-  return last[id] ?? "";
+  return folders.length ? folders : [last[id] ?? ""];
 }
 
 // While an agy terminal has a conversation open it locks presence/<id>.lock. On Windows reading
@@ -142,14 +143,16 @@ function conversations(store: Store): { id: string; mtime: number }[] {
   return [...byId].map(([id, mtime]) => ({ id, mtime }));
 }
 
-function toSession(store: Store, id: string, mtime: number, meta: Record<string, Meta>, last: Record<string, string>): Session | undefined {
+function toSession(store: Store, id: string, mtime: number, meta: Record<string, Meta>, last: Record<string, string>, inFolder: (f: string) => boolean = () => true): Session | undefined {
+  const folder = foldersOf(id, meta[id], last).find(inFolder);
+  if (folder === undefined) return undefined;
   const a = annotations(store, id);
   if (a.archived) return undefined;
   return {
     id,
     host: "agy",
     name: a.title || meta[id]?.Title || null,
-    folder: folderOf(id, meta[id], last),
+    folder,
     state: store === "cli" && held(id) ? "alive" : "idle",
     lastActive: new Date(mtime).toISOString(),
     native: { store, ...meta[id] },
@@ -165,8 +168,8 @@ export async function listAgy(limit: number, inFolder: (f: string) => boolean): 
   const out: Session[] = [];
   for (const c of all) {
     if (out.length >= limit) break;
-    const s = toSession(c.store, c.id, c.mtime, meta, last);
-    if (s && inFolder(s.folder)) out.push(s);
+    const s = toSession(c.store, c.id, c.mtime, meta, last, inFolder);
+    if (s) out.push(s);
   }
   const h = out.some((s) => s.native.store === "app") ? hub() : undefined;
   if (h)
