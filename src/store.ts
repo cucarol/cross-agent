@@ -66,13 +66,31 @@ type Initial = Step & { to?: string; host?: Host; direct?: boolean };
 
 const file = join(homedir(), ".cross-agent", "ledger.sqlite");
 let ledger: DatabaseSync | undefined;
+const busyMs = 2500;
+
+// Concurrent first opens can both need an exclusive lock to switch journal mode.
+// SQLite can return BUSY immediately during a lock upgrade. Only retry this setup,
+// before starting a transaction or attempting any delivery.
+function enableWal(db: DatabaseSync): void {
+  const until = Date.now() + busyMs;
+  for (;;) {
+    try {
+      db.exec("PRAGMA journal_mode=WAL");
+      return;
+    } catch (e) {
+      if ((e as { errcode?: number }).errcode !== 5 || Date.now() >= until) throw e;
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 10);
+    }
+  }
+}
+
 function database(): DatabaseSync {
   if (ledger) return ledger;
   mkdirSync(join(homedir(), ".cross-agent"), { recursive: true, mode: 0o700 });
-  const db = new DatabaseSync(file, { timeout: 2500 });
+  const db = new DatabaseSync(file, { timeout: busyMs });
   try {
-    // WAL keeps status readers independent of program sends and receipts.
-    db.exec("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL");
+    enableWal(db);
+    db.exec("PRAGMA synchronous=FULL");
     if (!db.prepare("PRAGMA user_version").get()?.user_version) {
       db.exec(`
         BEGIN IMMEDIATE;
