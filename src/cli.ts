@@ -21,13 +21,15 @@ const usage = `cross-agent: send a message into another Agent session on this ma
       id, host, state, last active, name, folder.
       --folder keeps the sessions working in that folder or below it.
 
-  cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply | --wait <seconds>] [--id <uuid> | --event <key>] [--json] <text>
+  cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply | --wait <seconds> [--with-history]] [--id <uuid> | --event <key>] [--json] <text>
       Delivers <text> into that one session's conversation; an idle session starts a turn on it.
       Use - as <text> to read it from stdin. A unique id prefix is enough.
       The sender is the session that runs the command; --from-name renames it, --as <name> sends as
       a program of that name instead, with no session.
       The message ends with a line saying how to answer through cross-agent; --reply replaces it, --no-reply leaves it out.
       --wait asks Claude Code, Codex or Antigravity for a direct answer. Wait up to that many seconds (0 to collect later).
+      Codex answers agent questions in a temporary read-only project session. --with-history includes the target chat.
+      Program sends (--as) remain visible in the receiving chat.
       With --wait, exit 0 includes the answer, 3 means no answer yet. Use status with the same id; do not resend.
       Ordinary delivery waits up to 90 seconds. Exits 0 for delivery or prior handling, 1 for failure, approval
       hold or interruption, 3 for a pending or uncertain outcome. --json prints {messageId, state, detail}, and a reason code when the message is refused.
@@ -58,7 +60,7 @@ function parse(args: string[]) {
   const rest: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
-    if (a === "--all" || a === "--json" || a === "--no-reply") flags[a] = ["1"];
+    if (a === "--all" || a === "--json" || a === "--no-reply" || a === "--with-history") (flags[a] ??= []).push("1");
     else if (a === "--file" || a === "--from-name" || a === "--as" || a === "--folder" || a === "--reply" || a === "--id" || a === "--event" || a === "--wait") {
       const missing = (a === "--event" || a === "--as") && args[i + 1]?.startsWith("--");
       (flags[a] ??= []).push(missing ? "" : args[++i] ?? "");
@@ -143,6 +145,12 @@ async function send(args: string[]): Promise<number> {
   }
   const json = !!flags["--json"];
   const wait = flags["--wait"];
+  if (flags["--with-history"] && (!wait || flags["--as"] || flags["--with-history"].length !== 1)) {
+    const detail = "--with-history requires --wait and cannot be combined with --as or repeated.";
+    if (json) console.log(JSON.stringify({ state: "failed", detail }));
+    else console.error(detail);
+    return 2;
+  }
   if (
     wait &&
     (wait.length !== 1 ||
@@ -248,6 +256,8 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
   if (text === "-") text = readFileSync(0, "utf8");
   const to = resolved ?? resolveTarget(id);
   target(to);
+  if (flags["--with-history"] && to.host !== "codex")
+    throw new Refused("--with-history requires a Codex thread. Nothing was sent.", "wait-unsupported");
   note(msgId, { state: "pending", detail: "send is checking the session", to: to.id, host: to.host, pid: process.pid, sender: true });
   const from: Sender = flags["--as"] ? { name: flags["--as"][0] || "cross-agent" } : detectSender(flags["--from-name"]?.[0]);
   if (from.id === to.id) throw new Error("That is this session; pick another one.");
@@ -275,13 +285,15 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
   // Only attachments and headless runs need the store; a sandboxed sender may not be able to write it.
   const dir = attach.length || to.host === "codex" || to.host === "agy" || headless ? messageDir(msgId) : "";
   const files = copyAttachments(dir, attach);
+  const question = to.host !== "codex" || !flags["--wait"] ? undefined
+    : flags["--as"] ? "visible" : flags["--with-history"] ? "history" : "project";
   let source: Receipt | undefined;
-  if (flags["--wait"] && !headless) {
-    source = receipt(to.host === "codex" ? String(to.native.rollout_path) : to.host === "agy" ? agyTranscript(to) : claudeTranscript(to));
+  if (flags["--wait"] && !headless && to.host !== "codex") {
+    source = receipt(to.host === "agy" ? agyTranscript(to) : claudeTranscript(to));
     recordOutcome(msgId, { state: "pending", receipt: source, pid: process.pid, sender: true });
   }
   // A DSH session's shell cannot reach the inboxes, so it answers with the plugin's tool.
-  const reply = flags["--wait"] ? instruction(source) : flags["--no-reply"]
+  const reply = question === "visible" ? null : flags["--wait"] ? instruction(source) : flags["--no-reply"]
     ? null
     : flags["--reply"]?.[0] ??
       (!from.id ? null : to.host === "dsh" ? `To reply: call cross_agent_send with to "${from.id}".` : `To reply: node "${binPath.replaceAll("\\", "/")}" send ${from.id} "<text>"`);
@@ -349,7 +361,7 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
     } satisfies AgyJob);
   }
 
-  return run("_codex-run", { msgId, threadId: to.id, text: o.body, images: files.filter(isImage), program: flags["--as"]?.[0] } satisfies CodexJob);
+  return run("_codex-run", { msgId, threadId: to.id, question, text: o.body, images: files.filter(isImage), program: flags["--as"]?.[0] } satisfies CodexJob);
 }
 
 const isImage = (f: string) => /\.(png|jpe?g|gif|webp)$/i.test(f);
@@ -452,7 +464,10 @@ async function waitForAnswer(id: string, first: Step, until: number): Promise<St
 function outcome(id: string, cursor?: Receipt) {
   let o = readOutcome(id);
   if (!o || o.state === "failed") return o;
-  const turn = o.queue && (o.state === "queued" || o.state === "unknown") ? queueResult(o.to, o.queue) : undefined;
+  const result = o.queue && (o.state === "queued" || o.state === "unknown") ? queueResult(o.to, o.queue) : undefined;
+  const turn = result?.state;
+  const savedAnswer = o.answer;
+  if (o.direct && !o.receipt && !o.answer && result?.answer) o = { ...o, answer: result.answer };
   if (o.receipt && ["held", "delivered", "done", "queued", "unknown"].includes(o.state)) {
     try {
       const answer = readAnswer(cursor ?? { ...o.receipt });
@@ -472,7 +487,7 @@ function outcome(id: string, cursor?: Receipt) {
     if (turn === "done" || turn === "aborted") removeMessage(join(storeRoot, id));
     return saved;
   }
-  if (o.answer && o.receipt && o.queue)
+  if (o.answer && !savedAnswer && o.queue)
     o = recordOutcome(id, { state: o.state, detail: "the requested answer arrived", answer: o.answer, queue: o.queue });
   if (turn === "queued" && o.state === "unknown") return { ...o, error: undefined, state: turn, detail: "the host queue contains this message" };
   if (turn === "started") return { ...o, error: undefined, state: turn, detail: "this message's turn started" };

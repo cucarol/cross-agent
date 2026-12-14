@@ -1,6 +1,6 @@
 # cross-agent
 
-cross-agent sends a message from one agent session into another on the same computer. It works across Claude Code, Codex, DeepSeek Harness (DSH), and Antigravity. The message appears in the receiving session's conversation with the sender's name. A session that is open and idle starts a turn on the message. For a session that no program has open, cross-agent runs the message as the session's next turn with the host's command-line tool. Each message goes to one session, which you pick by its id.
+cross-agent sends a message from one agent session into another on the same computer. It works across Claude Code, Codex, DeepSeek Harness (DSH), and Antigravity. An ordinary message appears in the receiving session's conversation with the sender's name. A session that is open and idle starts a turn on the message. For a session that no program has open, cross-agent runs the message as the session's next turn with the host's command-line tool. Each message goes to one session, which you pick by its id.
 
 - [Commands](docs/commands.md) lists every command, option, and output field.
 - [How a message reaches each host](docs/delivery.md) explains what each host does with a message.
@@ -82,7 +82,9 @@ To run `cross-agent` from a terminal, clone the repository and run `npm link` in
    cross-agent send 3fa9c1 "The build passes on main."
    ```
 
-For a direct answer from Claude Code, Codex or Antigravity, run `cross-agent send <id> --wait 120 "What did you find?"`. To collect it later, use `--wait 0 --json` and keep the message id for `cross-agent status <message-id> --json`. The answer stays with the local message record for seven days. [Direct answers](docs/commands.md#direct-answers) explains how busy sessions and timeouts work.
+For a direct answer from Claude Code, Codex or Antigravity, run `cross-agent send <id> --wait 120 "How does this project run its tests?"`. To collect it later, use `--wait 0 --json` and keep the message id for `cross-agent status <message-id> --json`. The answer stays with the local message record for seven days. [Direct answers](docs/commands.md#direct-answers) explains how busy sessions and timeouts work.
+
+Codex answers an agent's direct question in a temporary read-only session in the selected project. Add `--with-history` if it needs the original chat, for example `cross-agent send <id> --wait 120 --with-history "Why was the second design rejected?"`. Both leave the conversation unchanged. Program messages such as a user's question from cue (`--as cue`) stay visible.
 
 Ordinary `send` prints one line describing delivery. Agents can run these commands through the `cross-agent` skill.
 

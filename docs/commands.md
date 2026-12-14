@@ -50,9 +50,9 @@ The `state` field has these values:
 
 ## send
 
-`cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply | --wait <seconds>] [--id <uuid> | --event <key>] [--json] <text>`
+`cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply | --wait <seconds> [--with-history]] [--id <uuid> | --event <key>] [--json] <text>`
 
-`send` delivers `<text>` into one session.
+`send` addresses one session. Ordinary messages appear in the conversation.
 
 | Argument or option | Effect |
 |---|---|
@@ -64,11 +64,12 @@ The `state` field has these values:
 | `--reply <line>` | Ends the message with `<line>` in place of the default reply line. |
 | `--no-reply` | Ends the message with no reply line. |
 | `--wait <seconds>` | Ask Claude Code, Codex or Antigravity for a direct answer. Use a non-negative whole number, with 0 for later collection. |
+| `--with-history` | Include the original Codex chat when an agent asks a question with `--wait`. Incompatible with `--as`. |
 | `--id <uuid>` | Give the message a lowercase UUID. A second send with that id is refused. |
 | `--event <key>` | With `--as <program>`, send an ordinary notification once to each recipient for a stable event key. Incompatible with `--id` and `--wait`. |
 | `--json` | Prints the result as a JSON object. |
 
-The message names its sender. The sender is the session that runs `send`, with its session id. Outside any session, the sender is `cross-agent`. A message from a session ends with a line that tells the receiver how to answer through cross-agent.
+The message names its sender. The sender is the session that runs `send`, with its session id. Outside any session, the sender is `cross-agent`. An ordinary message from a session ends with a line that tells the receiver how to answer through cross-agent.
 
 A program that a session starts inherits the session's environment. Without `--as`, the program's messages name that session as their sender.
 
@@ -116,13 +117,17 @@ A receiver that finished the work before delivery can [acknowledge that key](#in
 
 ## Direct answers
 
-`cross-agent send <id> --wait 120 --json "What changed?"` asks for one answer in this call. Use either `--wait`, `--reply` or `--no-reply`. The timer starts at invocation. Session lookup and delivery checks still run to completion even with a zero or short wait.
+`cross-agent send <id> --wait 120 --json "What test command does this project use?"` asks for one answer in this call. Use either `--wait`, `--reply` or `--no-reply`. The timer starts at invocation. Session lookup and delivery checks still run to completion even with a zero or short wait.
 
 - Exit 0 prints the answer. JSON includes `answer` and the message id.
 - Exit 3 means no direct answer has been confirmed yet. Save the id and run `cross-agent status <message-id> --json` later. Never resend on timeout. No process stays alive just to collect a delayed answer.
 - A held message returns immediately with exit 1. Check the same id after approval. A failure or an aborted turn also gives exit 1.
 
-For a stopped Claude Code session or a headless agy conversation the runner keeps the result of its own invocation. For running Claude Code, Codex and open Antigravity conversations, cross-agent asks for a unique pair of tags around the reply. Only matching assistant text written after delivery began qualifies. A busy session may receive the question later or omit the tags. A finished turn without an `answer` does not establish what the recipient said. Direct answers are stored locally with the message status for seven days. They do not wake the sender when the sender has already left.
+For Codex, `--wait` runs a temporary read-only consultation in the target project. It has the question, attachments and local project instructions. Use `--with-history` when the answer depends on the selected chat. This copies its available history into the model context and can cost more. Neither mode adds a message or a new entry to the user's chat list. The original conversation will not remember the answer. If separate delivery fails, the request stays out of that conversation. Use ordinary `send` for work, decisions and handoffs that belong in the original chat.
+
+A program using `--as` keeps its Codex questions in the visible conversation. A queued answer must match the submitted message and its turn. A turn shared with another user message provides no answer to the program.
+
+For a stopped Claude Code session or a headless agy conversation the runner keeps the result of its own invocation. For running Claude Code and open Antigravity conversations, cross-agent asks for a unique pair of tags around the reply. Only matching assistant text written after delivery began qualifies. A busy session may receive the question later or omit the tags. A finished turn without an `answer` does not establish what the recipient said. Direct answers are stored locally with the message status for seven days. They do not wake the sender when the sender has already left.
 
 ## status
 

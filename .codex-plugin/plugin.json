@@ -1,6 +1,6 @@
 {
   "name": "cross-agent",
-  "version": "0.4.1",
+  "version": "0.5.0",
   "description": "Send a message from one Agent session into another on this machine, across Claude Code, Codex, DeepSeek Harness and Antigravity.",
   "author": {
     "name": "cucarol"
@@ -9,7 +9,7 @@
   "interface": {
     "displayName": "cross-agent",
     "shortDescription": "Message another Agent session on this machine.",
-    "longDescription": "Sends a message, with files if needed, into one other Agent session on this computer: a Claude Code session, a Codex thread, a DeepSeek Harness session or an Antigravity conversation. It lands in that session's conversation, names its sender and wakes a session with nothing to do.",
+    "longDescription": "Sends a message, with files if needed, into one other Agent session on this computer: a Claude Code session, a Codex thread, a DeepSeek Harness session or an Antigravity conversation. Ordinary sends appear in the receiving conversation. Codex can answer questions from other agents in a temporary read-only session.",
     "developerName": "cucarol",
     "category": "Productivity",
     "capabilities": [

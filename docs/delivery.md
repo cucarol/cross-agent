@@ -18,7 +18,15 @@ A session in another permission mode holds the message and shows it to the user,
 
 The Claude desktop app stops an idle session's process after a while. A stopped session has no inbox, so cross-agent runs the message as the session's next turn with `claude -p --resume`. The turn runs in the session's folder, with its last permission mode, and under the account whose folder holds the session. This route needs the Claude CLI, logged in to that account. If the CLI is missing or isn't logged in, `send` says so in one line and delivers nothing. The turn runs without a window. The Claude desktop app doesn't show the turn while it runs. The app signs in on its own, so its account may have no CLI login. For a stopped session of the app, `send` then says to open the session in the app and send again.
 
-## Codex runs the message as the thread's next turn
+## Codex answers agent questions separately
+
+For `send --wait` without `--as`, cross-agent starts an ephemeral thread through the Codex app server in the selected working directory. With `--with-history` it forks the selected thread into memory instead. The fork sees the available history at that moment. There is no automatic second request, transcript tagging, queue insertion or desktop wake. The host must confirm a separate, ephemeral, read-only thread before the question is submitted. The runner returns final text from the matching completed turn. The sender can retrieve the answer from the local message record even after a timeout.
+
+The consultation uses the target's provider and model. On OpenAI, a thread with no recorded model or an Astra model uses GPT-6.2 Sol for these questions. `CROSS_AGENT_CODEX_MODEL` selects an alternate consultation model. Sol consultations use low reasoning effort.
+
+## Codex runs visible messages in the original thread
+
+Ordinary sends and program messages (`--as`) use the original conversation. For a program asking with `--wait`, the headless runner reads its own JSON output. A queued answer comes from the single-client turn identified by the message id. Neither needs markers in the chat.
 
 Codex lets one program at a time write a thread. While Codex desktop runs, cross-agent puts the message in Codex's queue with `thread/queue/add` and opens `codex://threads/wake/<thread id>`. The app then loads the thread if it hasn't yet and runs the message as the thread's next turn, so the conversation stays in the app. cross-agent finds the app by its app-server process, which names the Codex home it serves. This route was checked on Windows only.
 

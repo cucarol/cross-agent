@@ -4,6 +4,7 @@ import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createInterface } from "node:readline";
+import { codexCommand, queueCall, UnsupportedQueue, askCodex } from "./codex-server.ts";
 import { agentEnv } from "./agent-env.ts";
 import { queuedResult, type TurnResult } from "./turn-result.ts";
 import { takeTurn } from "./turns.ts";
@@ -12,14 +13,6 @@ import { matchesTicket, readOutcome, type Queued, type QueueItem, type Step } fr
 
 const codexHome = process.env.CODEX_HOME ?? join(homedir(), ".codex");
 
-// On Windows the npm shim is a .cmd; running its JS entry with node avoids a shell, so message
-// text reaches Codex unchanged. Elsewhere `codex` on PATH runs as it is. In an Electron host this
-// process's executable is the host app, which runs JS only with ELECTRON_RUN_AS_NODE, a variable
-// Codex would hand on to everything it runs; the node on PATH, which installed Codex, needs none.
-function codexCommand(args: string[]): [string, string[]] {
-  const entry = process.platform === "win32" && process.env.APPDATA && join(process.env.APPDATA, "npm", "node_modules", "@openai", "codex", "bin", "codex.js");
-  return entry && existsSync(entry) ? [process.versions.electron ? "node" : process.execPath, [entry, ...args]] : ["codex", args];
-}
 const listedSources = ["vscode", "cli", "exec", "appServer"];
 
 type Row = {
@@ -32,6 +25,8 @@ type Row = {
   updated_at: number;
   sandbox_policy: string;
   approval_mode: string;
+  model_provider?: string;
+  model?: string | null;
 };
 
 const stateDb = join(codexHome, "state_5.sqlite");
@@ -115,6 +110,7 @@ export type CodexJob = {
   text: string;
   images: string[];
   program?: string;
+  question?: "project" | "history" | "visible";
 };
 
 // Codex's own queue (`codex queue`): whichever app-server has the thread loaded runs the item as the thread's next turn.
@@ -164,60 +160,6 @@ export function queueTicket(threadId: string, q: Queued): string | undefined {
   return matches.length === 1 ? matches[0].item : undefined;
 }
 
-// Only an explicit rejection permits another route. Losing the reply after submission
-// leaves delivery unknown: the host can already be running the message.
-class UnsupportedQueue extends Error {}
-
-async function queueCall(method: "add" | "delete", params: object, permit?: () => boolean) {
-  const [cmd, args] = codexCommand(["app-server", "--listen", "stdio://", "--disable", "plugins", "--disable", "apps"]);
-  const child = spawn(cmd, args, { windowsHide: true, env: agentEnv(), stdio: ["pipe", "pipe", "ignore"] });
-  const lines = createInterface({ input: child.stdout });
-  const send = (message: object) => child.stdin.write(JSON.stringify(message) + "\n");
-  const timer = setTimeout(() => lines.close(), 10_000);
-  let failure: Error | undefined;
-  let submitted = false;
-  const stop = (error: Error) => {
-    failure = error;
-    lines.close();
-  };
-  child.on("error", stop);
-  child.stdin.on("error", stop);
-  try {
-    send({
-      id: 1,
-      method: "initialize",
-      params: { clientInfo: { name: "cross_agent", version: "1" }, capabilities: { experimentalApi: true } },
-    });
-    for await (const line of lines) {
-      const reply = JSON.parse(line);
-      if (reply.method || reply.id !== (submitted ? 2 : 1)) continue;
-      if (reply.error) {
-        if (submitted && reply.error.code === -32601) throw new UnsupportedQueue(reply.error.message);
-        submitted = false;
-        throw new Error(reply.error.message);
-      }
-      if (submitted) {
-        if (reply.result) return reply.result;
-        break;
-      }
-      send({ method: "initialized" });
-      if (permit && !permit()) return null;
-      submitted = true;
-      send({ id: 2, method: "thread/queue/" + method, params });
-    }
-    throw failure ?? new Error("Codex did not confirm the queue operation.");
-  } catch (error) {
-    if (submitted && !(error instanceof UnsupportedQueue)) throw new UnconfirmedDelivery((error as Error).message);
-    throw error;
-  } finally {
-    clearTimeout(timer);
-    lines.close();
-    child.stdin.end();
-    child.stdout.destroy();
-    child.unref();
-  }
-}
-
 export async function removeQueued(threadId: string, queuedSubmissionId: string): Promise<boolean> {
   const result = await queueCall("delete", { threadId, queuedSubmissionId });
   if (typeof result.deleted !== "boolean") throw new Error("Codex did not confirm removal from its queue.");
@@ -234,16 +176,17 @@ async function addQueued(job: CodexJob, permit: () => boolean) {
     return { item: String(added.id), clientId: job.msgId };
   } catch (e) {
     if (!(e instanceof UnsupportedQueue)) throw e;
+    if (job.question) throw new Error("This Codex version cannot match a queued question to its reply. Nothing was sent.");
     if (permit()) return { item: await legacyQueue(job.threadId, job.text) };
   }
 }
 
-export function queueResult(threadId: string, q: Queued): TurnResult | "queued" {
+export function queueResult(threadId: string, q: Queued): TurnResult | { state: "queued"; answer?: never } {
   try {
-    if (queueTicket(threadId, q)) return "queued";
-    return q.clientId && q.offset !== undefined ? queuedResult(plainPath(q.rollout), q.offset, q.clientId) : "unknown";
+    if (queueTicket(threadId, q)) return { state: "queued" };
+    return q.clientId && q.offset !== undefined ? queuedResult(plainPath(q.rollout), q.offset, q.clientId) : { state: "unknown" };
   } catch (e) {
-    return q.item && (e as { errcode?: number }).errcode === 5 ? "queued" : "unknown";
+    return { state: q.item && (e as { errcode?: number }).errcode === 5 ? "queued" : "unknown" };
   }
 }
 
@@ -253,7 +196,7 @@ async function runHeadless(
   status: (s: Step) => void,
   log: (s: string) => void,
   permit: () => boolean,
-): Promise<"done" | "held" | "skipped"> {
+): Promise<"done" | "held" | "skipped" | { answer?: string }> {
   const [cmd, args] = codexCommand(["exec", "resume", "--json", "--skip-git-repo-check", ...job.images.flatMap((f) => ["-i", f]), t.id, "-"]);
   const release = await takeTurn(t.id, () =>
     status({ state: "waiting", detail: "an earlier message to this thread is still running; this one runs right after it" }),
@@ -265,18 +208,26 @@ async function runHeadless(
     child.stdin.end(job.text);
     let err = "";
     let started = false;
+    let answer: string | undefined;
     child.stderr.on("data", (d) => (err += d));
     createInterface({ input: child.stdout }).on("line", (line) => {
-      if (!line.includes('"type":"turn.started"')) return;
-      started = true;
-      status({ state: "started", detail: "nobody had the thread open; it runs the message now" });
+      let event;
+      try {
+        event = JSON.parse(line);
+      } catch { return; }
+      if (event?.type === "turn.started") {
+        started = true;
+        status({ state: "started", detail: "nobody had the thread open; it runs the message now" });
+      }
+      if (job.question && event?.type === "item.completed" && event.item?.type === "agent_message" && (event.item.phase === "final_answer" || event.item.phase == null))
+        answer = event.item.text?.trim() || undefined;
     });
     const code: number = await new Promise((resolve, reject) => {
       child.on("error", reject);
       child.on("close", (code) => resolve(code ?? 1));
     });
     log(`codex exec resume exited ${code}`);
-    if (code === 0) return "done";
+    if (code === 0) return answer ? { answer } : "done";
     if (!started && /active writer|live local writer/i.test(err)) return "held";
     throw new Error(err.trim().split("\n").pop() ?? `codex exec resume exited ${code}`);
   } finally {
@@ -320,9 +271,14 @@ function wakeDesktopApp(threadId: string): void {
 // Otherwise a headless `codex exec resume` runs the turn as the thread itself, unless another
 // program holds the thread, which then gets the message through the queue.
 // Never both, and never twice: a headless run would also drain a queued copy.
-export async function deliverCodex(job: CodexJob, status: (s: Step) => void, log: (s: string) => void, permit: (queue?: Queued) => boolean): Promise<"done" | "queued" | "skipped"> {
+export async function deliverCodex(job: CodexJob, status: (s: Step) => void, log: (s: string) => void, permit: (queue?: Queued) => boolean): Promise<"done" | "queued" | "skipped" | { answer?: string }> {
   const t = findThread(job.threadId);
   if (!t) throw new Error(`Codex thread ${job.threadId} not found`);
+  if (job.question && job.question !== "visible") {
+    const useSol = t.model_provider === "openai" && (!t.model || t.model.endsWith("-astra"));
+    const model = process.env.CROSS_AGENT_CODEX_MODEL || (useSol ? "gpt-6.2-sol" : t.model);
+    return askCodex(job, { cwd: plainPath(t.cwd), model, modelProvider: t.model_provider }, status, permit);
+  }
   const app = desktopAppRunning();
   if (!app) {
     const result = await runHeadless(t, job, status, log, permit);

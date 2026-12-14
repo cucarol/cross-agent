@@ -27,48 +27,60 @@ const aborted = (turn) => ev({ type: "turn_aborted", turn_id: turn });
 
 test("three identical messages and one typed by hand each get only their own turn's end", () => {
   const f = file(user("t1", "a") + user("t0", undefined) + done("t0") + done("t1") + user("t2", "b") + aborted("t2") + user("t3", "c"));
-  assert.equal(queuedResult(f, 0, "a"), "done");
-  assert.equal(queuedResult(f, 0, "b"), "aborted");
-  assert.equal(queuedResult(f, 0, "c"), "started");
-  assert.equal(queuedResult(f, 0, "d"), "unknown");
+  assert.equal(queuedResult(f, 0, "a").state, "done");
+  assert.equal(queuedResult(f, 0, "b").state, "aborted");
+  assert.equal(queuedResult(f, 0, "c").state, "started");
+  assert.equal(queuedResult(f, 0, "d").state, "unknown");
 });
 
 test("an end before the message's turn is known, or of another turn, is not its end", () => {
   const f = file(done("t9") + done("t1") + user("t1", "a") + done("t9") + aborted("t8"));
-  assert.equal(queuedResult(f, 0, "a"), "started");
+  assert.equal(queuedResult(f, 0, "a").state, "started");
 });
 
 test("only what was written after the offset counts", () => {
   const before = user("t1", "a") + done("t1");
   const f = file(before);
   const offset = statSync(f).size;
-  assert.equal(queuedResult(f, offset, "a"), "unknown");
+  assert.equal(queuedResult(f, offset, "a").state, "unknown");
   appendFileSync(f, user("t2", "a"));
-  assert.equal(queuedResult(f, offset, "a"), "started");
-  assert.equal(queuedResult(f, offset + 1_000_000, "a"), "unknown");
+  assert.equal(queuedResult(f, offset, "a").state, "started");
+  assert.equal(queuedResult(f, offset + 1_000_000, "a").state, "unknown");
 });
 
 test("an offset inside a line skips that line", () => {
   const f = file(user("t1", "a") + done("t1"));
-  assert.equal(queuedResult(f, 5, "a"), "unknown");
+  assert.equal(queuedResult(f, 5, "a").state, "unknown");
 });
 
 test("a line still being written, bad lines and a missing file give no result", () => {
   const f = file('not json\n{"type":"event_msg"\n' + user("t1", "a") + done("t1").trimEnd());
-  assert.equal(queuedResult(f, 0, "a"), "started");
+  assert.equal(queuedResult(f, 0, "a").state, "started");
   appendFileSync(f, "\n");
-  assert.equal(queuedResult(f, 0, "a"), "done");
-  assert.equal(queuedResult(join(dir, "missing.jsonl"), 0, "a"), "unknown");
+  assert.equal(queuedResult(f, 0, "a").state, "done");
+  assert.equal(queuedResult(join(dir, "missing.jsonl"), 0, "a").state, "unknown");
 });
 
 test("a replay naming two turns for one message is unknown; the same turn twice is fine", () => {
-  assert.equal(queuedResult(file(user("t1", "a") + user("t1", "a") + done("t1")), 0, "a"), "done");
-  assert.equal(queuedResult(file(user("t1", "a") + done("t1") + user("t2", "a")), 0, "a"), "unknown");
+  assert.equal(queuedResult(file(user("t1", "a") + user("t1", "a") + done("t1")), 0, "a").state, "done");
+  assert.equal(queuedResult(file(user("t1", "a") + done("t1") + user("t2", "a")), 0, "a").state, "unknown");
 });
 
 test("long output across read chunks, and a line too long to read, never give another turn's end", () => {
   const long = ev({ type: "agent_message", turn_id: "t1", message: "x".repeat(300_000) });
-  assert.equal(queuedResult(file(user("t1", "a") + long + done("t1")), 0, "a"), "done");
+  assert.equal(queuedResult(file(user("t1", "a") + long + done("t1")), 0, "a").state, "done");
   const huge = user("t1", "a", "y".repeat(9 * 1024 * 1024));
-  assert.equal(queuedResult(file(huge + done("t1")), 0, "a"), "unknown");
+  assert.equal(queuedResult(file(huge + done("t1")), 0, "a").state, "unknown");
+});
+
+test("a direct question gets the final text of its single-client turn, never a different user's reply", () => {
+  const reply = (turn_id, last_agent_message) => ev({ type: "task_complete", turn_id, last_agent_message });
+  const f = file(user("t1", "a") + user("t2", "b") + reply("t2", "their text") + reply("t1", "our text"));
+  assert.deepEqual(queuedResult(f, 0, "a"), { state: "done", answer: "our text" });
+  assert.deepEqual(queuedResult(f, 0, "b"), { state: "done", answer: "their text" });
+  for (const mixed of [user("t1", "a") + user("t1"), user("t1", "b") + user("t1", "a")]) {
+    assert.deepEqual(queuedResult(file(mixed + reply("t1", "mixed")), 0, "a"), { state: "done" });
+  }
+  const progress = ev({ type:"item_completed", turn_id:"t1", item:{ type:"AgentMessage", phase:"commentary", content:[{ type:"Text", text:"working" }] } });
+  assert.deepEqual(queuedResult(file(user("t1", "a") + progress), 0, "a"), { state: "started" });
 });

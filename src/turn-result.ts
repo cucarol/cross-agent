@@ -1,6 +1,6 @@
 import { closeSync, openSync, readSync, statSync } from "node:fs";
 
-export type TurnResult = "started" | "done" | "aborted" | "unknown";
+export type TurnResult = { state: "started" | "done" | "aborted" | "unknown"; answer?: string };
 
 const chunkBytes = 64 * 1024;
 // A line longer than this is skipped unread. A skipped mapping line leaves the result unknown, never another turn's.
@@ -12,17 +12,19 @@ const maxLineBytes = 8 * 1024 * 1024;
 export function queuedResult(rollout: string, offset: number, clientId: string): TurnResult {
   let fd: number;
   try {
-    if (statSync(rollout).size < offset) return "unknown";
+    if (statSync(rollout).size < offset) return { state: "unknown" };
     fd = openSync(rollout, "r");
   } catch {
-    return "unknown";
+    return { state: "unknown" };
   }
   try {
     let turn: string | undefined;
     let end: "done" | "aborted" | undefined;
     let conflict = false;
+    let answer: string | undefined;
+    const shared = new Set<string>();
     const take = (line: string) => {
-      let e: { type?: unknown; payload?: { type?: unknown; turn_id?: unknown; item?: { type?: unknown; client_id?: unknown } } };
+      let e: { type?: unknown; payload?: { type?: unknown; turn_id?: unknown; last_agent_message?: unknown; item?: { type?: unknown; client_id?: unknown; phase?: unknown; content?: unknown } } };
       try {
         e = JSON.parse(line);
       } catch {
@@ -30,11 +32,17 @@ export function queuedResult(rollout: string, offset: number, clientId: string):
       }
       const p = e?.payload;
       if (e?.type !== "event_msg" || !p || typeof p.turn_id !== "string") return;
-      if (p.type === "item_completed" && p.item?.type === "UserMessage" && p.item.client_id === clientId) {
-        if (turn !== undefined && turn !== p.turn_id) conflict = true;
-        turn ??= p.turn_id;
-      } else if (p.turn_id === turn && (p.type === "task_complete" || p.type === "turn_aborted")) {
-        end ??= p.type === "task_complete" ? "done" : "aborted";
+      if (p.type === "item_completed" && p.item?.type === "UserMessage") {
+        if (p.item.client_id !== clientId) shared.add(p.turn_id);
+        else if (turn !== undefined && turn !== p.turn_id) conflict = true;
+        else turn = p.turn_id;
+      } else if (p.turn_id === turn && !end) {
+        if (p.type === "item_completed" && p.item?.type === "AgentMessage" && p.item.phase === "final_answer" && Array.isArray(p.item.content)) {
+          answer = p.item.content.filter(c => c?.type === "Text" && typeof c.text === "string").map(c => c.text).join("").trim() || undefined;
+        } else if (p.type === "task_complete") {
+          end = "done";
+          if (typeof p.last_agent_message === "string") answer ??= p.last_agent_message.trim() || undefined;
+        } else if (p.type === "turn_aborted") end = "aborted";
       }
     };
 
@@ -65,8 +73,9 @@ export function queuedResult(rollout: string, offset: number, clientId: string):
         } else carry.push(Buffer.from(buf.subarray(start, n)));
       }
     }
-    if (conflict || turn === undefined) return "unknown";
-    return end ?? "started";
+    if (conflict || turn === undefined) return { state: "unknown" };
+    // A shared turn can include a human's reply. Never return it to a different caller.
+    return { state: end ?? "started", ...(answer && !shared.has(turn) && { answer }) };
   } finally {
     closeSync(fd);
   }

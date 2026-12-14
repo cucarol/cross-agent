@@ -879,6 +879,32 @@ if (args[0] === "app-server") {
     const { id, method, params } = JSON.parse(line);
     if (method === "initialize") return send({id, result:{userAgent:"test"}});
     if (method === "initialized") { ready = true; return; }
+    if (ready && process.env.PRIVATE_LOG) {
+      const fs = require("node:fs");
+      fs.appendFileSync(process.env.PRIVATE_LOG, JSON.stringify({method, params}) + "\\n");
+      const mode = process.env.PRIVATE_MODE;
+      if (method === "thread/start" || method === "thread/fork") {
+        if (mode === "unsupported") return send({id, error:{code:-32601, message:"unsupported"}});
+        return send({id,result:{
+          sandbox:{type:mode === "unsafe" ? "workspaceWrite" : "readOnly", networkAccess:false},
+          thread:{id:mode === "same" ? params.threadId : "isolated",path:null,ephemeral:mode !== "persistent"},
+        }});
+      }
+      if (method === "turn/start") {
+        const answer = (text, phase = "final_answer") => ({ type:"agentMessage", phase, text });
+        const finish = (threadId, turnId, text) => send({method:"turn/completed",params:{threadId,turn:{
+          id:turnId, status:mode === "failed" ? "failed" : "completed",
+          items:[answer("progress","commentary"), ...(mode === "unfinished" ? [] : [answer(text)])]
+        }}});
+        send({id,result:{turn:{id:"ours",status:"inProgress"}}});
+        if (mode === "lost") process.exit(0);
+        finish("other","ours","a human answer");
+        finish("isolated","theirs","another turn");
+        finish("isolated","ours","only the requested answer");
+        return;
+      }
+      return send({id,error:{code:-32601,message:"unexpected call"}});
+    }
     if (ready && method === "thread/queue/add" && !process.env.FAKE_LEGACY) {
       if (process.env.FAKE_LOST_REQUEST) process.exit(0);
       const {threadId,clientUserMessageId,input} = params;
@@ -994,7 +1020,7 @@ function fakeCodexApp(threadId, rollout, { abort = false, ready = () => true, an
             (abort
               ? line("event_msg", { type: "turn_aborted", turn_id: id })
               : line("response_item", { type: "message", role: "assistant", content: [{ type: "output_text", text: answer(item.text) }] }) +
-                line("event_msg", { type: "task_complete", turn_id: id })),
+                line("event_msg", { type: "task_complete", turn_id: id, last_agent_message: answer(item.text) })),
         );
       }
     } catch {
@@ -1334,15 +1360,9 @@ test("an answer is available as soon as it arrives and a later abort still belon
   appendFileSync(rollout, event({ type: "item_completed", item: { type: "UserMessage", client_id: id } }));
   appendFileSync(
     rollout,
-    JSON.stringify({
-      type: "response_item",
-      payload: {
-        type: "message",
-        role: "assistant",
-        content: [{ type: "output_text", text: marked(text, "answer before stop") }],
-      },
-    }) + "\n",
+    event({ type: "item_completed", item: { type: "AgentMessage", phase: "final_answer", content: [{ type: "Text", text: "answer before stop" }] } }),
   );
+  assert.ok(!text.includes("<answer-"));
   const first = await statusOnce(id, "started", env);
   assert.equal(first.answer, "answer before stop");
   const wrongAck = await run(["ack", id], { env: { ...env, CODEX_THREAD_ID: threadId } });
@@ -1778,14 +1798,77 @@ test("status stays queued while the app has the queue database locked", async ()
   }
 });
 
-test("--wait on a queued Codex thread reads its marked answer once without another send", async () => {
+test("a direct question from another agent never enters the Codex chat or its queue", async () => {
   const { threadId, env, rollout } = fakeCodex();
-  const app = fakeCodexApp(threadId, rollout, { answer: (text) => marked(text, "from Codex") });
+  const sender = randomUUID();
+  const image = join(home, "sample.png");
+  writeFileSync(image, "sample");
+  for (const history of [false, true]) {
+    const log = join(home, randomUUID());
+    const args = ["send", threadId, "--wait", history ? "0" : "14", "--file", image, "--json", ...(history ? ["--with-history"] : []), "private example"];
+    const r = await run(args, { env: { ...env, CODEX_THREAD_ID: sender, PRIVATE_LOG: log, FAKE_CODEX_HELD:"1" } });
+    const o = JSON.parse(r.stdout);
+    assert.ok([0, 3].includes(r.code), r.stdout + r.stderr);
+    if (!history) assert.equal(o.answer, "only the requested answer");
+    const saved = await statusOnce(o.messageId, "done", env);
+    assert.equal(saved.answer, "only the requested answer");
+    const calls = readFileSync(log, "utf8").trim().split("\n").map(l => JSON.parse(l));
+    assert.deepEqual(calls.map(c => c.method), [history ? "thread/fork" : "thread/start", "turn/start"]);
+    const [start, turn] = calls.map(c => c.params);
+    assert.equal(start.threadId, history ? threadId : undefined);
+    assert.equal(start.cwd, home);
+    assert.equal(start.ephemeral, true);
+    assert.equal(start.sandbox, "read-only");
+    assert.equal(turn.threadId, "isolated");
+    assert.equal(turn.clientUserMessageId, o.messageId);
+    assert.match(turn.input[0].text, /private example/);
+    assert.ok(!turn.input[0].text.includes("<answer-"));
+    assert.equal(turn.input[1].type, "localImage");
+    assert.equal(existsSync(turn.input[1].path), false);
+    assert.equal(readFileSync(rollout, "utf8"), "");
+    const q = new DatabaseSync(join(env.CODEX_HOME, "queue_1.sqlite"), { readOnly:true });
+    try {
+      assert.equal(q.prepare("select count(*) n from queued_items where thread_id=?").get(threadId).n, 0);
+    } finally { q.close(); }
+  }
+});
+
+test("a refused or interrupted private question never falls back to the visible thread", async () => {
+  const { threadId, env, rollout } = fakeCodex();
+  for (const mode of ["unsupported", "same", "persistent", "unsafe", "failed", "unfinished", "lost"]) {
+    const log = join(home, randomUUID());
+    const result = await run(["send", threadId, "--with-history", "--wait", "5", "--json", "private test"], {
+      env: { ...env, CODEX_THREAD_ID: randomUUID(), PRIVATE_LOG: log, PRIVATE_MODE: mode },
+    });
+    const o = JSON.parse(result.stdout);
+    assert.ok(["failed","unknown"].includes(o.state), mode + result.stdout);
+    assert.equal(o.answer, undefined);
+    const sent = readFileSync(log, "utf8");
+    assert.ok(!sent.includes("thread/queue"));
+    assert.equal(sent.includes("private test"), ["failed","unfinished","lost"].includes(mode));
+    assert.equal(readFileSync(rollout, "utf8"), "");
+  }
+});
+
+test("--with-history only applies to private questions to Codex", async () => {
+  for (const args of [[], ["--wait","0","--as","cue"], ["--wait","0","--with-history"]]) {
+    const r = await run(["send","missing","--json","--with-history",...args,"question"]);
+    assert.equal(r.code, 2);
+    assert.equal(JSON.parse(r.stdout).state, "failed");
+  }
+});
+
+test("a human question from cue stays visible and returns the right answer without protocol text", async () => {
+  const { threadId, env, rollout } = fakeCodex();
+  const app = fakeCodexApp(threadId, rollout, { answer: () => "from Codex" });
   try {
-    const r = await run(["send", threadId, "--wait", "25", "--json", "question"], { env: { ...env, FAKE_CODEX_HELD: "1" } });
+    const r = await run(["send", threadId, "--as", "cue", "--wait", "25", "--json", "question"], { env: { ...env, FAKE_CODEX_HELD: "1" } });
     assert.equal(r.code, 0, r.stdout + r.stderr);
     const o = JSON.parse(r.stdout);
     assert.equal(o.answer, "from Codex");
+    const chat = readFileSync(rollout, "utf8");
+    assert.ok(chat.includes("Message from cue") && chat.includes("question"));
+    assert.doesNotMatch(chat, /<answer-|cross-agent returns your answer/);
     assert.equal((await run(["status", o.messageId], { env })).stdout.trim(), "from Codex");
     assert.equal(app.ran.length, 1);
   } finally {
