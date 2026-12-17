@@ -84,14 +84,14 @@ function enableWal(db: DatabaseSync): void {
   }
 }
 
-function database(): DatabaseSync {
+export function database(): DatabaseSync {
   if (ledger) return ledger;
   mkdirSync(join(homedir(), ".cross-agent"), { recursive: true, mode: 0o700 });
   const db = new DatabaseSync(file, { timeout: busyMs });
   try {
     enableWal(db);
     db.exec("PRAGMA synchronous=FULL");
-    if (!db.prepare("PRAGMA user_version").get()?.user_version) {
+    if (Number(db.prepare("PRAGMA user_version").get()?.user_version) < 2) {
       db.exec(`
         BEGIN IMMEDIATE;
         CREATE TABLE IF NOT EXISTS messages (
@@ -100,7 +100,12 @@ function database(): DatabaseSync {
         CREATE INDEX IF NOT EXISTS messages_age ON messages(updated);
         CREATE INDEX IF NOT EXISTS messages_ticket ON messages(json_extract(data, '$.queue.item'))
           WHERE json_extract(data, '$.queue.item') IS NOT NULL;
-        PRAGMA user_version=1;
+        CREATE TABLE IF NOT EXISTS room_rounds (
+          id TEXT PRIMARY KEY, room TEXT NOT NULL, number INTEGER NOT NULL, created INTEGER NOT NULL,
+          data TEXT NOT NULL, UNIQUE(room, number)
+        );
+        CREATE INDEX IF NOT EXISTS room_rounds_age ON room_rounds(created);
+        PRAGMA user_version=2;
         COMMIT;
       `);
     }
@@ -113,7 +118,7 @@ function database(): DatabaseSync {
 }
 
 // Only the local decision is transactional. Host calls never hold a database lock.
-function change<T>(body: (db: DatabaseSync) => T): T {
+export function change<T>(body: (db: DatabaseSync) => T): T {
   const db = database();
   db.exec("BEGIN IMMEDIATE");
   try {
@@ -186,12 +191,15 @@ export function queuedOutcomes(items: QueueItem[]): Map<string, Outcome> {
   return result;
 }
 
+// Within change(), reserve the full set of recipients before contacting any host.
+export function reserveMessage(id: string, initial: Initial): boolean {
+  if (existsSync(join(storeRoot, id)) || stored(id)) return false;
+  save({ ...initial, messageId: id, to: initial.to ?? "", at: new Date().toISOString() });
+  return true;
+}
+
 export function claimOutcome(id: string, initial: Initial): boolean {
-  return change(() => {
-    if (existsSync(join(storeRoot, id)) || stored(id)) return false;
-    save({ ...initial, messageId: id, to: initial.to ?? "", at: new Date().toISOString() });
-    return true;
-  });
+  return change(() => reserveMessage(id, initial));
 }
 
 const handledEarly = { state: "done", detail: "the recipient handled the event before delivery" } as const;
@@ -306,6 +314,8 @@ export function sweep(): void {
       const db = database();
       if (db.prepare("SELECT 1 FROM messages WHERE updated < ? LIMIT 1").get(now - outcomeKeepMs))
         db.prepare("DELETE FROM messages WHERE updated < ?").run(now - outcomeKeepMs);
+      if (db.prepare("SELECT 1 FROM room_rounds WHERE created < ? LIMIT 1").get(now - outcomeKeepMs))
+        db.prepare("DELETE FROM room_rounds WHERE created < ?").run(now - outcomeKeepMs);
     } catch { /* The next command also sweeps. */ }
   }
   for (const [root, keep] of [[storeRoot, keepMs], [outcomeRoot, outcomeKeepMs]] as const) {

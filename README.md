@@ -1,6 +1,6 @@
 # cross-agent
 
-cross-agent sends a message from one agent session into another on the same computer. It works across Claude Code, Codex, DeepSeek Harness (DSH), and Antigravity. An ordinary message appears in the receiving session's conversation with the sender's name. A session that is open and idle starts a turn on the message. For a session that no program has open, cross-agent runs the message as the session's next turn with the host's command-line tool. Each message goes to one session, which you pick by its id.
+cross-agent connects existing agent conversations on the same computer. Send a message to a specific Claude Code, Codex, DeepSeek Harness (DSH) or Antigravity session. Or ask Claude Code, Codex and Antigravity a question together, then continue in any of those chats.
 
 - [Commands](docs/commands.md) lists every command, option, and output field.
 - [How a message reaches each host](docs/delivery.md) explains what each host does with a message.
@@ -67,6 +67,20 @@ The plugin gives Antigravity agents the `cross-agent` skill. It also gives a con
 ### Put cross-agent on your PATH
 
 To run `cross-agent` from a terminal, clone the repository and run `npm link` in the clone.
+
+## Talk together
+
+Ask in the desktop app or terminal where you already work. For example, in Claude Code:
+
+> Ask the Codex and Gemini sessions on this project together. How should the opening shot reveal the tower?
+
+Later, in the Codex conversation you invited:
+
+> What did Claude suggest? Ask just Gemini which image to start with.
+
+The selected conversations share a local [room](docs/commands.md#room). The original chat stays available in each app. Each question wakes only the other speakers you ask for. Their answers stay with that question even if they arrive out of order. Read the discussion from any member without waking anyone.
+
+A room shares its questions and public replies. Choosing a speaker still lets everyone in the room read the exchange. The plugin does not copy whole private chats into the room. It keeps each round locally for seven days. The apps keep their own conversations as usual.
 
 ## Send a message
 

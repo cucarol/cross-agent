@@ -1,4 +1,4 @@
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { createHash } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
@@ -406,14 +406,19 @@ function headlessEnv(configDir: string): NodeJS.ProcessEnv {
 }
 
 // `claude auth status` prints JSON and exits 1 when not logged in.
-export function claudeLogin(exe: string, configDir: string, timeoutMs: number): "in" | "out" | "no answer" {
-  const r = spawnSync(exe, ["auth", "status"], { encoding: "utf8", windowsHide: true, timeout: timeoutMs, env: headlessEnv(configDir) });
-  if (r.error && (r.error as NodeJS.ErrnoException).code === "ETIMEDOUT") return "no answer";
-  try {
-    return JSON.parse(r.stdout).loggedIn === true ? "in" : "out";
-  } catch {
-    return "out";
-  }
+export function claudeLogin(exe: string, configDir: string, timeoutMs: number): Promise<"in" | "out" | "no answer"> {
+  return new Promise((resolve) => {
+    const options = { windowsHide: true, timeout: timeoutMs, env: headlessEnv(configDir) };
+    const child = execFile(exe, ["auth", "status"], options, (error, stdout) => {
+      if (error?.killed) return resolve("no answer");
+      try {
+        resolve(JSON.parse(stdout).loggedIn === true ? "in" : "out");
+      } catch {
+        resolve("out");
+      }
+    });
+    child.stdin?.end();
+  });
 }
 
 // The program that ran a session, as its transcript records it: "claude-desktop" for the Claude desktop app.

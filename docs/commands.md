@@ -129,6 +129,38 @@ A program using `--as` keeps its Codex questions in the visible conversation. A 
 
 For a stopped Claude Code session or a headless agy conversation the runner keeps the result of its own invocation. For running Claude Code and open Antigravity conversations, cross-agent asks for a unique pair of tags around the reply. Only matching assistant text written after delivery began qualifies. A busy session may receive the question later or omit the tags. A finished turn without an `answer` does not establish what the recipient said. Direct answers are stored locally with the message status for seven days. They do not wake the sender when the sender has already left.
 
+## room
+
+Run these commands inside a Claude Code, Codex or Antigravity session. A room connects the specific sessions you select, including the one you are in. It has no permanent host.
+
+```shell
+cross-agent room start --to <session-id> [--to <session-id>]... [options] "<question>"
+cross-agent room list [--json]
+cross-agent room read <room-id> [--round <number> | --all] [--wait <seconds>] [--json]
+cross-agent room ask <room-id> [--to <member-id>]... [options] "<follow-up>"
+```
+
+Use `list` to find sessions and `room list` to find discussions that include this session. It shows the first available topic and latest question as short previews in JSON. Use the full room id. A unique session id prefix works with `--to`.
+
+Start sends a question to the other selected sessions in their original conversations. Ask addresses all the other members by default. Repeating `--to` selects who should answer. Each session receives at most one copy per round. The current session never gets a new turn. All members can read all rounds, even if a question was directed to one member. A different group needs a new room.
+
+| Start and ask options | Effect |
+| --- | --- |
+| `-` in place of the question | Read the user's words from stdin. |
+| `--own <text>` | Include the initiating speaker's public view in the record. Other members receive the question independently and can read this view or see it in a follow-up. To contribute locally without waking anyone, ask with just your own id as `--to` and supply `--own`. |
+| `--file <path>` | Attach this file to each outgoing question this round only. Repeat for more files. |
+| `--wait <seconds>` | Use one shared deadline for the replies. The default is zero. Delivery itself can take longer. |
+| `--id <uuid>` | Use a lowercase UUID for this round. Repeating the same request with the same id returns the existing round. Different content or a different initiating session with that id is refused. |
+| `--json` | Return the room id, members, rounds and whether a previous request was reused. |
+
+Read returns the last three rounds in chronological order, a numbered round with `--round`, or all retained rounds with `--all`. A wait on read follows the newest selected round. Neither reading nor receiving an answer starts another turn.
+
+The JSON for each round has `id`, `number`, `at`, `from`, `question`, optional `own` and `replies`. Each reply identifies the member (`to`), its `messageId`, delivery `state`, and any `answer`, `detail` or refusal `reason`. Use the session ids in `members` to identify speakers. A delivery state alone does not imply an answer.
+
+Start and ask exit 0 when every requested answer is available, 1 if any delivery failed, was held or was interrupted, and 3 for other outstanding answers. Check each result even on exit 1. Use `room read` for the same round to pick up late replies. A successful list or read exits 0 regardless of delivery states.
+
+The local record keeps seven days of questions and answers. Subsequent questions include a bounded selection of earlier public contributions for that recipient. Longer contributions may appear as excerpts. Open the numbered round to see the original. Shared questions use [visible delivery](delivery.md), including for Codex. Use [direct answers](#direct-answers) for an individual consultation.
+
 ## status
 
 `cross-agent status <message id> [--json]`

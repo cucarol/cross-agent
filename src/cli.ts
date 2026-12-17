@@ -9,6 +9,8 @@ import { type ClaudeJob, claudeTranscript, claudeEntrypoint, claudeExe, claudeLo
 import { type CodexJob, deliverCodex, findThreads, listCodex, queueResult } from "./codex.ts";
 import { dshTurnEnded, findDsh, listDsh, sendDsh } from "./dsh.ts";
 import { acknowledge, eventKey, inbox, messageIdPattern, withdraw } from "./receipts.ts";
+import { roomCommand, roomUsage } from "./room-command.ts";
+import type { Delivery } from "./rooms.ts";
 import { detectSender } from "./sender.ts";
 import { beginHandoff, reserveEvent, claimOutcome, copyAttachments, messageDir, readOutcome, recordOutcome, removeMessage, type Queued, type Step, storeRoot, sweep, writeJson } from "./store.ts";
 import { type Outgoing, Refused, type SendResult, type Sender, type Session, UnconfirmedDelivery } from "./types.ts";
@@ -36,6 +38,8 @@ const usage = `cross-agent: send a message into another Agent session on this ma
       --id gives the message an id of your own, a lowercase UUID, so you can follow it with status
       even before send ends.
       --as <program> --event <key> sends once per recipient for 7 days, reusing the first delivery or early receipt.
+
+${roomUsage}
 
   cross-agent status <message id> [--json]
       What became of a message sent in the last 7 days: pending, waiting, started, queued,
@@ -248,6 +252,37 @@ async function send(args: string[]): Promise<number> {
   return code;
 }
 
+// The user explicitly chose a shared discussion. Keep its turns in the named
+// conversations, including Codex, and collect answers by the usual direct receipts.
+function roomDelivery(): Delivery {
+  const sessions = new Map<string, Session>();
+  return {
+    resolve(prefix) {
+      const to = sessions.get(prefix) ?? resolveTarget(prefix);
+      if (!to.id.startsWith(prefix)) throw new Refused("Use a literal session id or prefix.", "no-session");
+      sessions.set(to.id, to);
+      return to;
+    },
+    inspect: outcome,
+    wait: (id, until) => waitForAnswer(id, { state: "unknown" }, until),
+    async send(member, messageId, text, files) {
+      try {
+        const to = sessions.get(member.id) ?? resolveTarget(member.id);
+        if (to.id !== member.id || to.host !== member.host)
+          throw new Refused("The selected session is no longer available.", "no-session");
+        const flags = { "--as": ["cross-agent room"], "--wait": ["0"], "--file": files };
+        await deliver(flags, to.id, [text], messageId, Date.now() + sendTimeoutMs, () => {}, to);
+      } catch (e) {
+        note(messageId, {
+          state: e instanceof UnconfirmedDelivery ? "unknown" : "failed",
+          error: (e as Error).message,
+          ...(e instanceof Refused && { reason: e.reason }),
+        });
+      }
+    },
+  };
+}
+
 // Delivers the message, or hands it to a detached runner and waits for the runner's first step.
 // Throws when the message is refused before anything was sent.
 async function deliver(flags: Record<string, string[]>, id: string, words: string[], msgId: string, deadline: number, target: (to: Session) => void, resolved?: Session): Promise<Step> {
@@ -269,7 +304,7 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
   if (headless) {
     const exe = claudeExe();
     const timeout = Math.min(30_000, Math.max(1000, deadline - Date.now()));
-    const login = exe ? claudeLogin(exe, configDir, timeout) : "";
+    const login = exe ? await claudeLogin(exe, configDir, timeout) : "";
     const stopped = `Claude Code session ${to.id} is not running`;
     if (!exe) throw new Refused(`${stopped} and the Claude CLI is not installed, so the message was not delivered.`, "claude-missing");
     if (login === "no answer")
@@ -580,6 +615,7 @@ export async function main(argv: string[]): Promise<number> {
     sweep();
     noteAgyShell();
     if (cmd === "list") return await list(args);
+    if (cmd === "room") return await roomCommand(args, roomDelivery());
     if (cmd === "self") return self(args);
     if (cmd === "status") return status(args);
     if (cmd === "inbox") return inbox(parse(args));

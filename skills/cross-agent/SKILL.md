@@ -1,6 +1,6 @@
 ---
 name: cross-agent
-description: Sends a message, with files if needed, into another agent session on this computer, in Claude Code, Codex, DeepSeek Harness, or Antigravity. Ordinary messages appear in the receiving session. Codex answers direct agent questions separately. Use it whenever work, a question, or an answer has to reach a specific other session. For example, use it when the user says to tell, ask, or hand something to "the Codex session" or "the other Claude", even if they don't name cross-agent. Also use it when a message says to reply with cross-agent.
+description: Connect existing desktop and terminal sessions on this computer. Use for a handoff, question or reply to another Claude Code, Codex, DeepSeek Harness or Antigravity session, even when the user does not name cross-agent. Use rooms when the user wants to talk with several sessions together, ask once in their original chats, or continue a group discussion from a different window (一起聊、群聊、接着上次大家说的). Private Codex consultations stay separate.
 ---
 
 In this skill, `cross-agent` is the command-line tool bundled with the skill. Run it as:
@@ -10,6 +10,27 @@ node "<this skill's directory>/../../bin/cross-agent.mjs" <command> <arguments>
 ```
 
 To continue work in an existing session, start with `list --folder <project> --json`. This includes subfolders. Add `--all` for older sessions. Check the host, title and folder before sending. For an untitled Antigravity session, `native.Preview` may identify the earlier task. A session started in a parent folder needs a separate lookup there.
+
+If a message asks for one public answer in a shared discussion or says cross-agent returns the answer directly, follow its reply instructions in your final text. Do not forward it or send another message.
+
+## Shared discussion
+
+Use a room when the user wants to talk with the selected sessions together in their original conversations. For private research or parallel work use individual sends below. Check which sessions the user means before inviting anyone. A room includes this session automatically.
+
+```text
+cross-agent room start --to <id> --to <id> --own "<my public view>" --wait 30 --json "<user's words>"
+cross-agent room list --json
+cross-agent room read <room-id> [--round <number>] [--wait 30] --json
+cross-agent room ask <room-id> [--to <member-id>] --wait 30 --json "<follow-up>"
+```
+
+For a continuation, find the room by its topic and members with `room list` and read it before replying. If the user just wants to know what was said, reading is enough. On a new question, `room ask` invites all the other members unless you name speakers with `--to`. Everyone in the room can read the exchange. Use a separate send for a private aside.
+
+Keep the user's words intact. Use `-` and stdin for multiline text. Only include files the user chose with `--file`. On start or ask, use `--own` for your own brief public contribution when taking part. The others get the question independently. Keep private chat history out of both fields.
+
+Keep the room id and round number. Attribute each reply and surface disagreements. Read pending replies with `room read` for that round, including after exit 1 or 3. Do not resend. Stop collecting when the user moves on. Only the user starts a new round. Discussion alone does not authorize edits.
+
+## Individual messages
 
 Send to one session by its id:
 
@@ -27,10 +48,6 @@ Keep the message id. On exit 3, check `cross-agent status <message-id> --json` l
 For a question to Claude Code, Codex or Antigravity that needs an answer in this turn, use `cross-agent send <id> --wait 120 --json "<question>"`. Read the `answer` field. For parallel work, set `--wait 0`, keep the message id and collect the answer with `cross-agent status <message-id> --json` when you need it. Exit 3 means no answer yet. Do not resend. The receiving session may still have to finish earlier work.
 
 For a direct question to Codex, supply the relevant facts in the question. It runs read-only in the target project without the chat history. If the answer depends on a previous exchange or decision in that particular chat, include `--with-history` on the first request. This can send a long history to the model. Neither mode adds the exchange to the original chat. For work that changes files, an ordinary handoff, or a decision the session must remember, use `send` without `--wait`. Never switch to a visible send just because a background question failed.
-
-When the user asks several agents to discuss a topic, host one round here. Send the shared question and any material the user chose to the requested sessions in parallel with `--wait`. Keep each message id with its speaker and topic. Give your own view, attribute the replies and point out disagreements. A discussion alone does not authorize edits. If the user stops or changes the topic, stop collecting the old round. A late answer belongs to its original question. Do not start another round unless asked.
-
-If the incoming message says cross-agent returns your answer directly, follow its reply instructions in your final text and do not send a second message.
 
 With ordinary `send`, a reply arrives as a new message. In a busy Codex thread, `cross-agent inbox --json` lists its queued ordinary messages. If you finish handling one in this turn, run `cross-agent ack <messageId>` for that message only. Reading it or starting the work leaves it queued. A question sent with `--wait` still needs its direct answer.
 

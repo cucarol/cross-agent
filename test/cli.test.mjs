@@ -1743,6 +1743,226 @@ function marked(question, text) {
   return `<answer-${tag}>${text}</answer-${tag}>`;
 }
 
+test("one room follows the user from Claude to Codex to Antigravity, even when replies cross", async () => {
+  const { threadId, env, rollout } = fakeCodex();
+  const claude = randomUUID(), gemini = randomUUID();
+  const pipe = pipeName("room");
+  const release = writeClaudeRecord(claude, pipe);
+  const cfile = join(home, ".claude", "projects", home.replace(/[^A-Za-z0-9]/g, "-"), claude + ".jsonl");
+  mkdirSync(join(cfile, ".."), { recursive: true });
+  writeFileSync(cfile, JSON.stringify({ type: "user", message: { role: "user", content: "PRIVATE-SAMPLE" } }) + "\n");
+  const take = claudeAnswers(claude, "taken");
+  const { server, got } = await pipeServer(pipe, 2, (sock, lines) => {
+    take(sock, lines);
+    const text = marked(lines[1].message.content, "Keep one reflection.");
+    appendFileSync(cfile, JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text }] } }) + "\n");
+  });
+  writeAgyConversation("antigravity", gemini, { title: "Room member", workspace: home });
+  const hub = await agyHub({ [gemini]: "RUN_STATE_RUNNING" });
+  const sent = () => hub.got.filter((r) => r.path.endsWith("/SendAgentMessage")).map((r) => r.body.content);
+  const gfile = join(home, ".gemini", "antigravity", "brain", gemini, ".system_generated", "logs", "transcript_full.jsonl");
+  const answer = (i, text) => appendFileSync(gfile, JSON.stringify({ type: "PLANNER_RESPONSE", source: "MODEL", status: "DONE", content: marked(sent()[i], text) }) + "\n");
+  const app = fakeCodexApp(threadId, rollout, { answer: () => "Start with one full screen." });
+  const cc = { CLAUDE_CODE_MESSAGING_SOCKET: pipe };
+  const cx = { CODEX_THREAD_ID: threadId };
+  const ag = { ANTIGRAVITY_CONVERSATION_ID: gemini };
+  const call = async (who, args, input, codes = [0]) => {
+    const r = await run(["room", ...args, "--json"], { env: { ...env, FAKE_CODEX_HELD: "1", ...who }, input });
+    assert.ok(codes.includes(r.code), r.code + " " + r.stderr + r.stdout);
+    return JSON.parse(r.stdout);
+  };
+  const q1 = "一起聊。那座塔开头怎么拍？\n--file is part of this quote.";
+  const q2 = "顺着上面那句，先选哪一张？";
+  const start = ["start", "--to", threadId.slice(0, 20), "--to", threadId, "--to", gemini, "--to", claude, "--id", randomUUID(), "--own", "Pull back slowly.", "-"];
+  try {
+    const [a, b] = await Promise.all([call(cc, start, q1, [3]), call(cc, start, q1, [3])]);
+    const { roomId } = a;
+    assert.equal(b.roomId, roomId);
+    assert.equal([a, b].filter((o) => o.reused).length, 1);
+    assert.deepEqual(a.rounds[0].replies.map((r) => r.to), [threadId, gemini]);
+    assert.equal(got.length, 0);
+    assert.equal(sent().length, 1);
+    assert.ok(sent()[0].includes(q1));
+    assert.ok(!sent()[0].includes("Pull back slowly."));
+    assert.equal((await call(cx, ["list"]))[0].roomId, roomId);
+    const ticket = a.rounds[0].replies[0].messageId;
+    assert.equal((await statusOnce(ticket, "done", env)).answer, "Start with one full screen.");
+    assert.equal(app.ran.length, 1);
+    const original = readFileSync(rollout, "utf8");
+    assert.ok(original.includes("一起聊。那座塔开头怎么拍？"));
+    assert.doesNotMatch(original, /PRIVATE-SAMPLE|<answer-/);
+    const last = (await call(cx, ["read", roomId])).rounds[0];
+    assert.equal(last.question, q1);
+    assert.equal(last.own, "Pull back slowly.");
+    assert.equal(last.replies[0].answer, "Start with one full screen.");
+    const follow = await call(cx, ["ask", roomId, "--to", gemini, "--id", randomUUID(), q2], undefined, [3]);
+    assert.equal(follow.rounds[0].number, 2);
+    assert.deepEqual(follow.rounds[0].replies.map((r) => r.to), [gemini]);
+    assert.equal(got.length, 0);
+    assert.equal(app.ran.length, 1);
+    assert.equal(sent().length, 2);
+    assert.ok(sent()[1].includes(q2));
+    assert.match(sent()[1], /Pull back slowly\./);
+    assert.match(sent()[1], /Start with one full screen\./);
+    assert.ok(!sent()[1].includes(q1));
+    assert.ok(sent().every((text) => !text.includes("PRIVATE-SAMPLE")));
+    answer(1, "Use the reflection.");
+    const read = async () => (await call(ag, ["read", roomId])).rounds;
+    const before = await read();
+    assert.equal(before[0].replies[1].answer, undefined);
+    assert.equal(before[1].replies[0].answer, "Use the reflection.");
+    answer(0, "Give each row a darker shade.");
+    const after = await read();
+    assert.equal(after[0].replies[1].answer, "Give each row a darker shade.");
+    assert.equal(after[1].replies[0].answer, "Use the reflection.");
+    const reply = await call(ag, ["ask", roomId, "--to", claude.slice(0, 20), "--wait", "4", "Final thoughts?"]);
+    assert.equal(reply.rounds[0].replies[0].answer, "Keep one reflection.");
+    assert.equal(got.length, 1);
+    const body = got[0][1].message.content;
+    assert.match(body, /Give each row a darker shade/);
+    assert.match(body, /Use the reflection/);
+    assert.ok(body.includes(q2));
+    assert.doesNotMatch(body, /Pull back slowly|PRIVATE-SAMPLE|<answer-.*<answer-/);
+    const isolated = { CODEX_THREAD_ID: randomUUID() };
+    assert.deepEqual(await call(isolated, ["list"]), []);
+    await call(isolated, ["read", roomId], undefined, [1]);
+    await call(isolated, ["ask", roomId, "No."], undefined, [1]);
+    await call(cc, ["ask", roomId, "--to", gemini, "--to", isolated.CODEX_THREAD_ID, "No."], undefined, [1]);
+    await call(cc, start, "Different words.", [1]);
+    assert.equal((await call(cc, ["read", roomId, "--round", "1"])).rounds.length, 1);
+    assert.equal(got.length, 1);
+    assert.equal(sent().length, 2);
+    assert.equal(app.ran.length, 1);
+  } finally {
+    app.stop();
+    await hub.close();
+    server.close();
+    release();
+  }
+});
+
+test("room speakers are independent when one is held and one is offline", async () => {
+  const me = randomUUID(), claude = randomUUID(), offline = randomUUID(), online = randomUUID();
+  const env = { CODEX_THREAD_ID: me };
+  const pipe = pipeName("room-held");
+  const release = writeClaudeRecord(claude, pipe);
+  const { server, got } = await pipeServer(pipe, 2, claudeAnswers(claude, "held"));
+  const known = { [online]: "RUN_STATE_IDLE" };
+  const hub = await agyHub(known);
+  const sent = () => hub.got.filter((r) => r.path.endsWith("/SendAgentMessage")).map((r) => r.body);
+  const key = randomUUID();
+  const image = join(home, "shared-room.png");
+  writeFileSync(image, "shared-by-user");
+  for (const id of [online, offline]) writeAgyConversation("antigravity", id, { title: "Mock room" });
+  const start = ["room", "start", "--to", claude, "--to", offline, "--to", online, "--id", key, "--file", image, "--json", "Which color?"];
+  try {
+    const r = await run(start, { env });
+    assert.equal(r.code, 1, r.stdout + r.stderr);
+    const { roomId, rounds: [{ replies }] } = JSON.parse(r.stdout);
+    assert.deepEqual(replies.map((r) => r.state), ["held", "failed", "delivered"]);
+    assert.equal(got.length, 1);
+    assert.equal(sent().length, 1);
+    assert.match(sent()[0].content, /1-shared-room.png/);
+    assert.equal(readFileSync(join(home, ".cross-agent", "messages", replies[2].messageId, "1-shared-room.png"), "utf8"), "shared-by-user");
+    const gfile = join(home, ".gemini", "antigravity", "brain", online, ".system_generated", "logs", "transcript_full.jsonl");
+    appendFileSync(gfile, JSON.stringify({ type: "PLANNER_RESPONSE", source: "MODEL", status: "DONE", content: marked(sent()[0].content, "Amber.") }) + "\n");
+    const retry = JSON.parse((await run(start, { env })).stdout);
+    assert.equal(retry.reused, true);
+    assert.equal(retry.rounds[0].replies[2].answer, "Amber.");
+    assert.equal(sent().length, 1);
+    assert.equal(got.length, 1);
+    const own = await run(["room", "ask", roomId, "--to", me, "--own", "A softer one.", "--json", "What's your take?"], { env });
+    assert.equal(own.code, 0, own.stdout + own.stderr);
+    assert.deepEqual(JSON.parse(own.stdout).rounds[0].replies, []);
+    known[offline] = "RUN_STATE_IDLE";
+    const resume = await run(["room", "ask", roomId, "--to", offline, "--json", "What about you?"], { env });
+    assert.equal(resume.code, 3, resume.stderr + resume.stdout);
+    assert.equal(sent().length, 2);
+    assert.match(sent()[1].content, /Which color\?/);
+    assert.match(sent()[1].content, /Amber\./);
+    assert.match(sent()[1].content, /A softer one\./);
+    assert.doesNotMatch(sent()[1].content, /shared-room\.png|Attached files|\.jsonl|<answer-.*<answer-/);
+    assert.equal(got.length, 1);
+    const cfile = join(home, ".claude", "projects", home.replace(/[^A-Za-z0-9]/g, "-"), claude + ".jsonl");
+    const text = marked(got[0][1].message.content, "Copper.");
+    appendFileSync(cfile, JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text }] } }) + "\n");
+    const read = await run(["room", "read", roomId, "--round", "1", "--json"], { env });
+    assert.equal(JSON.parse(read.stdout).rounds[0].replies[0].answer, "Copper.");
+    assert.equal(got.length, 1);
+  } finally {
+    server.close();
+    release();
+    await hub.close();
+  }
+});
+
+test("a slow Claude login check does not hold up a live room member", async () => {
+  const offline = randomUUID(), online = randomUUID();
+  const { dir, env } = signedOutClaude();
+  const ack = join(dir, "other-sent");
+  const observed = join(dir, "observed");
+  const cli = process.platform === "win32" ? "auth" : "claude";
+  const auth = `const fs = require("node:fs");
+    const until = Date.now() + 5000;
+    while (!fs.existsSync("other-sent") && Date.now() < until)
+      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 20);
+    fs.writeFileSync("observed", String(fs.existsSync("other-sent")));
+    console.log(JSON.stringify({ loggedIn: false }));`;
+  writeFileSync(join(dir, cli), (cli === "auth" ? "" : "#!/usr/bin/env node\n") + auth);
+  writeTranscript("Room", offline, [{ type: "user", sessionId: offline, cwd: dir, message: { role: "user", content: "hi" } }]);
+  writeAgyConversation("antigravity", online, { title: "Live app" });
+  const h = await agyHub({ [online]: "RUN_STATE_IDLE" });
+  const timer = setInterval(() => {
+    if (h.got.some((r) => r.path.endsWith("/SendAgentMessage"))) {
+      writeFileSync(ack, "");
+      clearInterval(timer);
+    }
+  }, 20);
+  try {
+    const r = await run(["room", "start", "--to", offline, "--to", online, "--json", "Check both"], {
+      env: { ...env, CODEX_THREAD_ID: randomUUID() }, cwd: dir,
+    });
+    assert.equal(r.code, 1, r.stdout + r.stderr);
+    assert.deepEqual(JSON.parse(r.stdout).rounds[0].replies.map((x) => x.state), ["failed", "delivered"]);
+    assert.equal(readFileSync(observed, "utf8"), "true");
+  } finally {
+    clearInterval(timer);
+    await h.close();
+  }
+});
+
+test("room refuses missing identities, unsupported targets and invalid questions before dispatch", async () => {
+  const env = { CODEX_THREAD_ID: randomUUID() };
+  const dsh = "session-" + randomUUID();
+  writeDshLog(dsh, []);
+  const id = randomUUID();
+  writeAgyConversation("antigravity", id, { title: "Do not wake" });
+  const hub = await agyHub({ [id]: "RUN_STATE_IDLE" });
+  try {
+    assert.equal((await run(["room", "start", "--to", id, "--json", "missing identity"])).code, 1);
+    for (const args of [
+      ["--to", id, "--to", dsh, "unsupported"],
+      ["--to", id, "--to", randomUUID(), "missing target"],
+      ["--to", id, "--wait", "-1", "invalid wait"],
+      ["--to", id, "--file", join(home, "no-such-attachment"), "missing file"],
+      ["--to", env.CODEX_THREAD_ID, "only me"],
+      ["--to", id, "--id", "not-an-id", "bad id"],
+      ["--to", id, "--as", "someone else", "impersonation"],
+      ["--to", id, "--with-history", "private transcript"],
+      ["--to", id, "   "],
+    ]) {
+      const bad = await run(["room", "start", "--json", ...args], { env });
+      assert.notEqual(bad.code, 0, args.join(" "));
+      assert.equal(JSON.parse(bad.stdout).state, "failed");
+    }
+    const empty = await run(["room", "list", "--json"], { env });
+    assert.deepEqual(JSON.parse(empty.stdout), []);
+    assert.equal(hub.got.length, 0);
+  } finally {
+    await hub.close();
+  }
+});
+
 test("--wait returns only the requested Claude answer, including after a timeout", async () => {
   const id = randomUUID();
   const pipe = pipeName("claude-answer");
