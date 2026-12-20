@@ -41,7 +41,12 @@ function reconcile(o: Outcome, queue: CodexQueue, cursor?: Receipt): Outcome {
   const result = o.state === "queued" || o.state === "unknown" ? queue.result(o) : undefined;
   const turn = result?.state;
   const progress = result?.turn ? { turn: result.turn } : undefined;
-  if (o.direct && o.queue && !o.receipt) o = { ...o, answer: result?.answer };
+  if (o.direct && o.queue && !o.receipt) {
+    const answer = result?.answer;
+    if (turn === "started" && o.queue.digest && answer && answer !== o.answer)
+      recordOutcome(id, { state: o.state, detail: "the requested answer arrived", queue: o.queue, answer, progress });
+    o = { ...o, answer };
+  }
   if (o.receipt && ["held", "delivered", "done", "queued", "unknown"].includes(o.state)) {
     try {
       const answer = readAnswer(cursor ?? { ...o.receipt });

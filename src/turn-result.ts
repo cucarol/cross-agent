@@ -48,13 +48,13 @@ const maxLineBytes = 8 * 1024 * 1024;
 // What became of the turn that ran the queued message with this client id, read from the rollout
 // past `offset`, its size before the message was queued. Only the turn the message's own UserMessage
 // names counts, and only that turn's own end; a line with no newline yet is still being written.
-export function queuedResult(rollout: string, offset: number, clientId: string, expected?: string): TurnResult {
+export function queuedResult(rollout: string, offset: number, clientId: string, expected?: string, verifiedAnswer?: string): TurnResult {
   let fd: number;
   try {
     if (statSync(rollout).size < offset) return { state: "unknown" };
     fd = openSync(rollout, "r");
   } catch {
-    return { state: "unknown" };
+    return { state: "unknown", answer: verifiedAnswer };
   }
   try {
     let turn: string | undefined;

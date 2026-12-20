@@ -81,6 +81,7 @@ export class CodexQueue {
   result(o: Outcome): TurnResult | { state: "queued"; answer?: never; turn?: never } | undefined {
     let q = o.queue;
     if (!q) return;
+    const verifiedAnswer = q.digest && o.direct && !o.receipt ? o.answer : undefined;
     if (q.clientId && !q.digest) {
       const job = q.clientId === o.messageId ? original(o) : undefined;
       if (!job) return { state: "unknown" };
@@ -90,7 +91,7 @@ export class CodexQueue {
       const match = this.match(q);
       if (match.state !== "absent") return { state: match.state };
       if (!q.clientId || q.offset === undefined) return { state: "unknown" };
-      return queuedResult(plainPath(q.rollout), q.offset, q.clientId, q.digest);
+      return queuedResult(plainPath(q.rollout), q.offset, q.clientId, q.digest, verifiedAnswer);
     } catch (error) {
       const busy = (error as { errcode?: number }).errcode === 5;
       return { state: busy && q.item && !q.digest ? "queued" : "unknown" };
