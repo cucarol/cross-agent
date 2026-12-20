@@ -1,6 +1,6 @@
 import { spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { appendFileSync, readFileSync } from "node:fs";
+import { appendFileSync, readFileSync, realpathSync } from "node:fs";
 import { basename, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type AgyJob, agyTranscript, deliverAgyHeadless, findAgy, listAgy, noteAgyShell, sendAgy } from "./agy.ts";
@@ -580,13 +580,30 @@ async function list(args: string[]): Promise<number> {
   const root = flags["--folder"]?.[0];
   // Windows paths compare without case; macOS and Linux paths compare as written.
   const norm = (p: string) => {
-    const r = resolve(p).replace(/[\\/]+$/, "");
+    const r = p.replace(/[\\/]+$/, "");
     return process.platform === "win32" ? r.toLowerCase() : r;
   };
-  const inFolder = root === undefined ? () => true : (f: string) => {
+  const identities = new Map<string, { lexical: string; canonical?: string }>();
+  const identity = (folder: string) => {
+    const path = resolve(folder);
+    const cached = identities.get(path);
+    if (cached) return cached;
+    let canonical: string | undefined;
+    try { canonical = norm(realpathSync.native(path)); } catch {}
+    const result = { lexical: norm(path), canonical };
+    identities.set(path, result);
+    return result;
+  };
+  const selected = root === undefined ? undefined : identity(root);
+  const inFolder = selected === undefined ? () => true : (f: string) => {
     if (!f) return false;
-    const a = norm(f), b = norm(root);
-    return a === b || a.startsWith(b + sep);
+    const session = identity(f);
+    const canonicalRoot = selected.canonical;
+    const canonicalSession = session.canonical;
+    const useCanonical = canonicalRoot !== undefined && canonicalSession !== undefined;
+    const rootKey = useCanonical ? canonicalRoot : selected.lexical;
+    const sessionKey = useCanonical ? canonicalSession : session.lexical;
+    return sessionKey === rootKey || sessionKey.startsWith(rootKey + sep);
   };
   const limit = flags["--all"] ? 500 : 15;
   const sessions = [...listClaude(limit, inFolder), ...listCodex(limit, inFolder), ...listDsh(limit, inFolder), ...(await listAgy(limit, inFolder))];
