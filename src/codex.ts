@@ -129,8 +129,8 @@ export async function removeQueued(threadId: string, queuedSubmissionId: string,
   return result.deleted;
 }
 
-async function addQueued(job: CodexJob, permit: () => boolean) {
-  const text = queuedText(job);
+async function addQueued(job: CodexJob, submission: { text: string; digest: string | undefined }, permit: () => boolean) {
+  const { text, digest: expectedDigest } = submission;
   const params = { threadId: job.threadId, clientUserMessageId: job.msgId, input: [{ type: "text", text, text_elements: [] }] };
   try {
     const result = await queueCall("add", params, permit);
@@ -143,7 +143,7 @@ async function addQueued(job: CodexJob, permit: () => boolean) {
       // A lost reply is recoverable only if the exact submission exists.
       // Reuse it so a confirmed correction takes effect without a second send.
       try {
-        const match = new CodexQueue(job.threadId).match({ clientId: job.msgId });
+        const match = new CodexQueue(job.threadId).match({ clientId: job.msgId, digest: expectedDigest });
         if (match.state === "queued") return { item: match.row.item, clientId: job.msgId };
       } catch { /* No evidence. Preserve the original uncertainty. */ }
     }
@@ -248,9 +248,11 @@ export async function deliverCodex(job: CodexJob, status: (s: Step) => void, log
     if (result !== "held") return result;
   }
   const offset = statSync(plainPath(t.rollout_path), { throwIfNoEntry: false })?.size ?? 0;
-  const trace = { rollout: t.rollout_path, offset, digest: job.check ? digest(queuedText(job)) : undefined };
+  const text = queuedText(job);
+  const submission = { text, digest: digest(text) };
+  const trace = { rollout: t.rollout_path, offset, digest: submission.digest };
   const intent = { clientId: job.msgId, ...trace };
-  const submitted = await addQueued(job, () => permit(intent));
+  const submitted = await addQueued(job, submission, () => permit(intent));
   if (!submitted) return "skipped";
   const queuedAt = new Date().toISOString();
   log(`queued as item ${submitted.item}`);
