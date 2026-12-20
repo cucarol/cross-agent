@@ -1618,11 +1618,11 @@ test("a question queued before upgrade can only return the answer to its saved o
   const { env, threadId, rollout } = fakeCodex();
   const root = join(home, ".cross-agent");
   mkdirSync(join(root, "outcomes"), { recursive: true });
-  const check = async (original) => {
+  const check = async (original, answerBeforeUpgrade) => {
     const id = randomUUID(), turn_id = randomUUID();
     const queue = { item: randomUUID(), clientId: id, rollout, offset: 0 };
     writeFileSync(join(root, "outcomes", id + ".json"), JSON.stringify({
-      messageId: id, to: threadId, host: "codex", state: "queued", direct: true, queue,
+      messageId: id, to: threadId, host: "codex", state: "queued", direct: true, queue, answer: answerBeforeUpgrade,
     }));
     if (original) {
       const dir = join(root, "messages", id);
@@ -1639,7 +1639,9 @@ test("a question queued before upgrade can only return the answer to its saved o
   };
   assert.deepEqual(await check("actual question"), { state: "done", answer: "reply" });
   const unconfirmed = { state: "unknown", answer: undefined };
-  assert.deepEqual([await check("original question"), await check()], [unconfirmed, unconfirmed]);
+  assert.deepEqual(await check("original question", "cached reply"), unconfirmed);
+  assert.deepEqual(await check("original question"), unconfirmed);
+  assert.deepEqual(await check(), unconfirmed);
 });
 
 test("a previous plugin's queued job can still be acknowledged without taking native user input", async () => {
