@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { appendFileSync, copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -1623,6 +1623,15 @@ test("an answer is available as soon as it arrives and a later abort still belon
   assert.ok(!text.includes("<answer-"));
   const first = await statusOnce(id, "started", env);
   assert.equal(first.answer, "answer before stop");
+  const moved = rollout + ".moved";
+  renameSync(rollout, moved);
+  try {
+    const offline = JSON.parse((await run(["status", id, "--json"], { env })).stdout);
+    assert.equal(offline.state, "unknown");
+    assert.equal(offline.answer, first.answer);
+  } finally {
+    renameSync(moved, rollout);
+  }
   const wrongAck = await run(["ack", id], { env: { ...env, CODEX_THREAD_ID: threadId } });
   assert.equal(wrongAck.code, 1, wrongAck.stdout);
   appendFileSync(rollout, event({ type: "turn_aborted" }));
