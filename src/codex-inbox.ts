@@ -1,18 +1,5 @@
-import { readFileSync } from "node:fs";
-import { join } from "node:path";
-import type { CodexJob } from "./codex.ts";
-import { CodexQueue, queuedText } from "./codex-queue.ts";
-import { accepted, observe, readOutcome, storeRoot, type Outcome, type Progress } from "./store.ts";
-
-export const messageIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
-
-function original(o: Outcome): CodexJob | undefined {
-  if (!messageIdPattern.test(o.messageId)) return;
-  try {
-    const job: CodexJob = JSON.parse(readFileSync(join(storeRoot, o.messageId, "job.json"), "utf8"));
-    if (job.threadId === o.to && typeof job.text === "string") return job;
-  } catch { /* The recipient may already have finished this job. */ }
-}
+import { CodexQueue, original, queuedText } from "./codex-queue.ts";
+import { accepted, messageIdPattern, observe, readOutcome, type Outcome, type Progress } from "./store.ts";
 
 // A human can edit a queued submission without changing either id. A different
 // body belongs to the host, not to our inbox or our early acknowledgements.
@@ -38,7 +25,7 @@ export function progressFor(o: Outcome, queue: CodexQueue): (Progress & { review
   const { supersededBy: id, ...progress } = o.progress;
   const b = readOutcome(id);
   if (b?.origin && b.origin === o.origin && b.to === o.to && b.progress?.supersedes === o.messageId) {
-    if (b.handledAt || accepted(b.queue ? queue.result(b.queue).state : b.state)) return o.progress;
+    if (b.handledAt || accepted(queue.result(b)?.state ?? b.state)) return o.progress;
   }
   return { ...progress, reviewReplacement: id };
 }

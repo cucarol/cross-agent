@@ -3,9 +3,9 @@ import { withdrawAgy } from "./agy.ts";
 import { readAnswer, type Receipt } from "./answers.ts";
 import { CodexQueue } from "./codex-queue.ts";
 import { removeQueued } from "./codex.ts";
-import { currentNote, messageIdPattern, noteInfo, pendingNotes, progressFor, unchanged } from "./codex-inbox.ts";
+import { currentNote, noteInfo, pendingNotes, progressFor, unchanged } from "./codex-inbox.ts";
 import { detectSender } from "./sender.ts";
-import { markHandled, observe, readOutcome, recordOutcome, removeMessage, reserveEvent, storeRoot, type Outcome } from "./store.ts";
+import { markHandled, messageIdPattern, observe, readOutcome, recordOutcome, removeMessage, reserveEvent, storeRoot, type Outcome } from "./store.ts";
 
 export { messageIdPattern };
 type Flags = Record<string, string[]>;
@@ -38,11 +38,10 @@ export function outcome(id: string, cursor?: Receipt) {
 function reconcile(o: Outcome, queue: CodexQueue, cursor?: Receipt): Outcome {
   if (o.state === "failed") return o;
   const id = o.messageId;
-  const result = o.queue && (o.state === "queued" || o.state === "unknown") ? queue.result(o.queue) : undefined;
+  const result = o.state === "queued" || o.state === "unknown" ? queue.result(o) : undefined;
   const turn = result?.state;
   const progress = result?.turn ? { turn: result.turn } : undefined;
-  const savedAnswer = o.answer;
-  if (o.direct && !o.receipt && !o.answer && result?.answer) o = { ...o, answer: result.answer };
+  if (o.direct && o.queue && !o.receipt) o = { ...o, answer: result?.answer };
   if (o.receipt && ["held", "delivered", "done", "queued", "unknown"].includes(o.state)) {
     try {
       const answer = readAnswer(cursor ?? { ...o.receipt });
@@ -62,8 +61,6 @@ function reconcile(o: Outcome, queue: CodexQueue, cursor?: Receipt): Outcome {
     if (turn === "done" || turn === "aborted") removeMessage(join(storeRoot, id));
     return saved;
   }
-  if (o.answer && !savedAnswer && o.queue)
-    o = recordOutcome(id, { state: o.state, detail: "the requested answer arrived", answer: o.answer, queue: o.queue, progress });
   if (turn === "queued" && o.state === "unknown")
     return recordOutcome(id, { state: turn, detail: "the host queue contains this message", queue: o.queue });
   if (turn === "started") return { ...o, progress: { ...o.progress, ...progress }, error: undefined, state: turn, detail: "the matching message id entered a Codex turn" };

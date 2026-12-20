@@ -1,8 +1,8 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
-import { queueCandidates, type QueueItem, type Queued } from "./store.ts";
+import { messageIdPattern, queueCandidates, storeRoot, type Outcome, type QueueItem, type Queued } from "./store.ts";
 import { digest, messageText, queuedResult, type TurnResult } from "./turn-result.ts";
 
 export const codexHome = process.env.CODEX_HOME ?? join(homedir(), ".codex");
@@ -10,6 +10,16 @@ export const plainPath = (p: string) => p.replace(/^\\\\\?\\/, "");
 
 export function queuedText(job: { text: string; check?: string }): string {
   return job.check ? job.check + "\n" + job.text : job.text;
+}
+
+export function original(o: Outcome): { text: string; check?: string; program?: string } | undefined {
+  if (!messageIdPattern.test(o.messageId)) return;
+  try {
+    const job = JSON.parse(readFileSync(join(storeRoot, o.messageId, "job.json"), "utf8"));
+    if (job?.threadId === o.to && typeof job.text === "string" &&
+        (job.msgId === undefined || job.msgId === o.messageId) &&
+        (job.check === undefined || typeof job.check === "string")) return job;
+  } catch {}
 }
 
 type Ticket = Pick<Queued, "item" | "clientId" | "digest">;
@@ -68,7 +78,14 @@ export class CodexQueue {
     return { state: "queued", row };
   }
 
-  result(q: Queued): TurnResult | { state: "queued"; answer?: never; turn?: never } {
+  result(o: Outcome): TurnResult | { state: "queued"; answer?: never; turn?: never } | undefined {
+    let q = o.queue;
+    if (!q) return;
+    if (q.clientId && !q.digest) {
+      const job = q.clientId === o.messageId ? original(o) : undefined;
+      if (!job) return { state: "unknown" };
+      q = { ...q, digest: digest(queuedText(job)) };
+    }
     try {
       const match = this.match(q);
       if (match.state !== "absent") return { state: match.state };

@@ -8,6 +8,7 @@ import type { Host } from "./types.ts";
 import type { TurnTimes } from "./turn-result.ts";
 
 export const storeRoot = join(homedir(), ".cross-agent", "messages");
+export const messageIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const keepMs = 48 * 3600 * 1000;
 const outcomeRoot = join(homedir(), ".cross-agent", "outcomes");
 const outcomeKeepMs = 7 * 24 * 3600 * 1000;
