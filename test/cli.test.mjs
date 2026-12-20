@@ -1023,7 +1023,7 @@ function fakeCodexApp(threadId, rollout, { abort = false, ready = () => true, an
         appendFileSync(
           rollout,
           line("event_msg", { type: "task_started", turn_id: id, turn_attribution: { turn_trigger: "queue" } }) +
-            line("event_msg", { type: "item_completed", turn_id: id, item: {type: "UserMessage", client_id: item.client_id} }) +
+            line("event_msg", { type: "item_completed", turn_id: id, item: { type: "UserMessage", client_id: item.client_id, content: [{ type: "text", text: item.text }] } }) +
             line("response_item", { type: "message", role: "user", content: [{ type: "input_text", text: item.text }] }) +
             (abort
               ? line("event_msg", { type: "turn_aborted", turn_id: id })
@@ -1541,6 +1541,45 @@ test("ack removes just the handled message from a busy Codex thread", async () =
   assert.equal((await statusOnce(two, "queued", env)).state, "queued");
 });
 
+test("editing a queued question keeps the user's turn and answer out of the original receipt", async () => {
+  const { env, threadId, rollout } = fakeCodex();
+  const sent = await run(["send", threadId, "--wait", "0", "--as", "cue", "--json", "original question"], {
+    env: { ...env, FAKE_CODEX_HELD: "1" },
+  });
+  assert.equal(sent.code, 3, sent.stderr);
+  const { messageId } = JSON.parse(sent.stdout);
+  assert.equal((await statusOnce(messageId, "queued", env)).state, "queued");
+  const [queued] = inspectQueue(env, threadId);
+  assert.equal(queued.client_id, messageId);
+
+  const status = async () => {
+    const r = await run(["status", messageId, "--json"], { env });
+    assert.equal(r.code, 0, r.stderr);
+    const { state, answer } = JSON.parse(r.stdout);
+    return { state, answer };
+  };
+  let waiting;
+  const edited = "human's edited question";
+  const db = new DatabaseSync(join(env.CODEX_HOME, "queue_1.sqlite"));
+  try {
+    db.prepare("update queued_items set payload_json=json_set(payload_json,'$.UserInput.content[0].text',?) where id=?")
+      .run(edited, queued.id);
+    assert.deepEqual(inspectQueue(env, threadId), [{ ...queued, text: edited }]);
+    waiting = await status();
+    db.prepare("delete from queued_items where id=?").run(queued.id);
+  } finally { db.close(); }
+
+  const turn_id = randomUUID();
+  const event = (payload) => JSON.stringify({ type: "event_msg", payload: { turn_id, ...payload } }) + "\n";
+  appendFileSync(rollout, event({ type: "task_started" }) +
+    event({ type: "item_completed", item: { type: "UserMessage", client_id: queued.client_id, content: [{ type: "text", text: edited }] } }));
+  const entered = await status();
+  appendFileSync(rollout, event({ type: "task_complete", last_agent_message: "human's private answer" }));
+  const completed = await status();
+  const unknown = { state: "unknown", answer: undefined };
+  assert.deepEqual({ waiting, entered, completed }, { waiting: unknown, entered: unknown, completed: unknown });
+});
+
 test("an answer is available as soon as it arrives and a later abort still belongs to that turn", async () => {
   const { env, threadId, rollout } = fakeCodex();
   const sent = await run(["send", threadId, "--as", "tester", "--wait", "0", "--json", "question"], {
@@ -1559,7 +1598,7 @@ test("an answer is available as soon as it arrives and a later abort still belon
   }
   const turn_id = randomUUID();
   const event = (payload) => JSON.stringify({ type: "event_msg", payload: { turn_id, ...payload } }) + "\n";
-  appendFileSync(rollout, event({ type: "item_completed", item: { type: "UserMessage", client_id: id } }));
+  appendFileSync(rollout, event({ type: "item_completed", item: { type: "UserMessage", client_id: id, content: [{ type: "text", text }] } }));
   appendFileSync(
     rollout,
     event({ type: "item_completed", item: { type: "AgentMessage", phase: "final_answer", content: [{ type: "Text", text: "answer before stop" }] } }),
