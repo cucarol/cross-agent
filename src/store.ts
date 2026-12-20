@@ -3,6 +3,7 @@ import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
+import { pathToFileURL } from "node:url";
 import type { Receipt } from "./answers.ts";
 import type { Host } from "./types.ts";
 import type { TurnTimes } from "./turn-result.ts";
@@ -81,13 +82,17 @@ type Initial = Step & { to?: string; host?: Host; direct?: boolean; origin?: str
 
 const file = join(homedir(), ".cross-agent", "ledger.sqlite");
 let ledger: DatabaseSync | undefined;
-const busyMs = 2500;
+let passiveLedger = false;
+
+export function usePassiveLedger(): void {
+  passiveLedger = true;
+}
 
 // Concurrent first opens can both need an exclusive lock to switch journal mode.
 // SQLite can return BUSY immediately during a lock upgrade. Only retry this setup,
 // before starting a transaction or attempting any delivery.
-function enableWal(db: DatabaseSync): void {
-  const until = Date.now() + busyMs;
+function enableWal(db: DatabaseSync, retryMs: number): void {
+  const until = Date.now() + retryMs;
   for (;;) {
     try {
       db.exec("PRAGMA journal_mode=WAL");
@@ -101,10 +106,12 @@ function enableWal(db: DatabaseSync): void {
 
 export function database(): DatabaseSync {
   if (ledger) return ledger;
-  mkdirSync(join(homedir(), ".cross-agent"), { recursive: true, mode: 0o700 });
-  const db = new DatabaseSync(file, { timeout: busyMs });
+  if (!passiveLedger) mkdirSync(join(homedir(), ".cross-agent"), { recursive: true, mode: 0o700 });
+  const path = passiveLedger ? `${pathToFileURL(file).href}?mode=rw` : file;
+  const timeout = passiveLedger ? 250 : 10_000;
+  const db = new DatabaseSync(path, { timeout });
   try {
-    enableWal(db);
+    enableWal(db, Math.min(timeout, 2500));
     db.exec("PRAGMA synchronous=FULL");
     if (Number(db.prepare("PRAGMA user_version").get()?.user_version) < 2) {
       db.exec(`
