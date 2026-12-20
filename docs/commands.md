@@ -50,7 +50,7 @@ The `state` field has these values:
 
 ## send
 
-`cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply | --wait <seconds> [--with-history]] [--id <uuid> | --event <key>] [--json] <text>`
+`cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply | --wait <seconds> [--with-history]] [--id <uuid> | --event <key>] [--supersedes <message id>] [--json] <text>`
 
 `send` addresses one session. Ordinary messages appear in the conversation.
 
@@ -65,6 +65,7 @@ The `state` field has these values:
 | `--no-reply` | Ends the message with no reply line. |
 | `--wait <seconds>` | Ask Claude Code, Codex or Antigravity for a direct answer. Use a non-negative whole number, with 0 for later collection. |
 | `--with-history` | Include the original Codex chat when an agent asks a question with `--wait`. Incompatible with `--as`. |
+| `--supersedes <message id>` | Send a complete replacement for one earlier ordinary message from this session to the same Codex thread. Incompatible with `--as`, `--event` and `--wait`. Both originals stay intact. |
 | `--id <uuid>` | Give the message a lowercase UUID. A second send with that id is refused. |
 | `--event <key>` | With `--as <program>`, send an ordinary notification once to each recipient for a stable event key. Incompatible with `--id` and `--wait`. |
 | `--json` | Prints the result as a JSON object. |
@@ -79,7 +80,7 @@ Without `--wait`, `send` finishes within 90 seconds, its checks included. For a 
 |---|---|---|
 | 0 | `delivered` | The running session has the message. It reads it at its next step, or starts a turn on it. |
 | 0 | `started` | The session was not running. A turn on the message has started. |
-| 0 | `queued` | The Codex app, or the program that has the conversation open, runs the message as its next turn. |
+| 0 | `queued` | Codex accepted the message into its queue. Earlier work may still be running. |
 | 0 | `done` | The turn finished or the recipient already handled this event. |
 | 3 | `pending` | A runner is starting the session to run the message. |
 | 3 | `waiting` | A runner runs the message after an earlier message to the same session. |
@@ -172,7 +173,7 @@ For a direct answer, `status` prints the answer as text or includes it in the JS
 | `pending` | `send` is checking the session, or a runner is starting it. |
 | `waiting` | The runner waits for an earlier message to the same session. |
 | `started` | The turn on the message is running. |
-| `queued` | The Codex app, or the program that has the conversation open, runs the message as its next turn. |
+| `queued` | Codex accepted the message into its queue. Earlier work may still be running. |
 | `delivered` | The running session has the message. |
 | `done` | The turn finished, an answer arrived, or the recipient handled the message early. |
 | `aborted` | The host stopped the exact turn that took this message. |
@@ -188,11 +189,25 @@ An interrupted sender or runner gives `failed` before handoff and `unknown` duri
 
 `status` exits with code 1 when it has no record of the id: the id was never sent, or its record is older than 7 days. Such a message is no longer known. The exit code doesn't mean that the message failed.
 
+Ordinary Codex message records can also include the following evidence. A missing field means that milestone has not been confirmed. Times use UTC.
+
+| Field | What it establishes |
+|---|---|
+| `sentAt`, `queuedAt` | The sender began delivery, then cross-agent confirmed the queue entry. |
+| `busyAtQueue`, `earlier` | The thread had an open turn just before submission, and these earlier ids from the same sender were ahead at the time of the check. |
+| `fetchedAt` | The recipient's inbox returned this queued note. A reminder alone never sets it. |
+| `turn.id`, `turn.startedAt`, `turn.enteredAt`, `turn.endedAt` | Codex created this turn, recorded the matching user message id, then ended or aborted that turn. A turn can start before the message is recorded. |
+| `handledAt` | The recipient explicitly acknowledged handling this id. Fetching and turn completion alone never set this. |
+| `supersedes`, `supersededBy` | An explicit link to the earlier message or its confirmed replacement. No match is inferred from words or timing. |
+| `reviewReplacement` | The replacement can no longer be confirmed, for example after an edit or removal. Check the latest decision before acting on either note. |
+
 ## inbox and ack
 
-`cross-agent inbox [--json]`
+`cross-agent inbox [--for <message id>] [--json]`
 
-In a Codex thread, `inbox` lists ordinary cross-agent messages still in that thread's queue in delivery order. Reading the list changes nothing. The JSON array gives each message's `messageId`, `text` and, for a sender using `--as`, its `program` and optional `event`. Native user messages and questions sent with `--wait` stay out of this list.
+In a Codex thread, `inbox` lists ordinary cross-agent messages still in that thread's queue in delivery order. Fetching records the first retrieval of a session note and leaves every item in place. The JSON array gives each message's `messageId`, `text` and, for a sender using `--as`, its `program` and optional `event`. Native user messages, edited queue entries and questions sent with `--wait` stay out of this list.
+
+Use `--for` in the receiving thread before acting on an ordinary note from another session. The JSON result contains `current` with the specified id's status and `pending` with all waiting notes. A `historical` note has been handled or explicitly superseded, even if the newer note has already left the queue. Keep its original text as context. Check the user's latest decision before acting on any remaining requests.
 
 `cross-agent ack <message id> [--json]`
 

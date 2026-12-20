@@ -1,6 +1,20 @@
+import { createHash } from "node:crypto";
 import { closeSync, openSync, readSync, statSync } from "node:fs";
 
-export type TurnResult = { state: "started" | "done" | "aborted" | "unknown"; answer?: string };
+export type TurnTimes = { id: string; startedAt?: string; enteredAt?: string; endedAt?: string };
+export type TurnResult = { turn?: TurnTimes; state: "started" | "done" | "aborted" | "unknown"; answer?: string };
+
+// A human edit can preserve the queue id and client id. Match the exact
+// submitted text even after Codex has removed the item from its queue.
+export function messageText(content: unknown): string | null {
+  if (!Array.isArray(content) || content.length !== 1) return null;
+  const item = content[0];
+  return item?.type === "text" && typeof item.text === "string" && !item.text_elements?.length ? item.text : null;
+}
+
+export function digest(text: string | null | undefined): string | undefined {
+  return typeof text === "string" ? createHash("sha256").update(text).digest("hex") : undefined;
+}
 
 const chunkBytes = 64 * 1024;
 // A line longer than this is skipped unread. A skipped mapping line leaves the result unknown, never another turn's.
@@ -9,7 +23,7 @@ const maxLineBytes = 8 * 1024 * 1024;
 // What became of the turn that ran the queued message with this client id, read from the rollout
 // past `offset`, its size before the message was queued. Only the turn the message's own UserMessage
 // names counts, and only that turn's own end; a line with no newline yet is still being written.
-export function queuedResult(rollout: string, offset: number, clientId: string): TurnResult {
+export function queuedResult(rollout: string, offset: number, clientId: string, expected?: string): TurnResult {
   let fd: number;
   try {
     if (statSync(rollout).size < offset) return { state: "unknown" };
@@ -19,12 +33,14 @@ export function queuedResult(rollout: string, offset: number, clientId: string):
   }
   try {
     let turn: string | undefined;
+    let times: TurnTimes | undefined;
+    const starts = new Map<string, string>();
     let end: "done" | "aborted" | undefined;
     let conflict = false;
     let answer: string | undefined;
     const shared = new Set<string>();
     const take = (line: string) => {
-      let e: { type?: unknown; payload?: { type?: unknown; turn_id?: unknown; last_agent_message?: unknown; item?: { type?: unknown; client_id?: unknown; phase?: unknown; content?: unknown } } };
+      let e: { timestamp?: unknown; type?: unknown; payload?: { type?: unknown; turn_id?: unknown; last_agent_message?: unknown; item?: { type?: unknown; client_id?: unknown; phase?: unknown; content?: unknown } } };
       try {
         e = JSON.parse(line);
       } catch {
@@ -32,10 +48,16 @@ export function queuedResult(rollout: string, offset: number, clientId: string):
       }
       const p = e?.payload;
       if (e?.type !== "event_msg" || !p || typeof p.turn_id !== "string") return;
+      const at = typeof e.timestamp === "string" ? e.timestamp : undefined;
+      if (p.type === "task_started" && at) starts.set(p.turn_id, at);
       if (p.type === "item_completed" && p.item?.type === "UserMessage") {
         if (p.item.client_id !== clientId) shared.add(p.turn_id);
+        else if (expected && digest(messageText(p.item.content)) !== expected) conflict = true;
         else if (turn !== undefined && turn !== p.turn_id) conflict = true;
-        else turn = p.turn_id;
+        else if (!turn) {
+          turn = p.turn_id;
+          times = { id: turn, startedAt: starts.get(turn), enteredAt: at };
+        }
       } else if (p.turn_id === turn && !end) {
         if (p.type === "item_completed" && p.item?.type === "AgentMessage" && p.item.phase === "final_answer" && Array.isArray(p.item.content)) {
           answer = p.item.content.filter(c => c?.type === "Text" && typeof c.text === "string").map(c => c.text).join("").trim() || undefined;
@@ -43,6 +65,7 @@ export function queuedResult(rollout: string, offset: number, clientId: string):
           end = "done";
           if (typeof p.last_agent_message === "string") answer ??= p.last_agent_message.trim() || undefined;
         } else if (p.type === "turn_aborted") end = "aborted";
+        if (end && at && times) times.endedAt = at;
       }
     };
 
@@ -75,7 +98,7 @@ export function queuedResult(rollout: string, offset: number, clientId: string):
     }
     if (conflict || turn === undefined) return { state: "unknown" };
     // A shared turn can include a human's reply. Never return it to a different caller.
-    return { state: end ?? "started", ...(answer && !shared.has(turn) && { answer }) };
+    return { state: end ?? "started", turn: times, ...(answer && !shared.has(turn) && { answer }) };
   } finally {
     closeSync(fd);
   }

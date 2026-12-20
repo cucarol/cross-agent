@@ -29,6 +29,8 @@ codex plugin marketplace add cucarol/cucai
 codex plugin add cross-agent@cucai
 ```
 
+To hear about new messages during a long Codex turn, open **Settings > Hooks** in Codex or use `/hooks` in the CLI. Review the two cross-agent hooks. Once trusted, they can remind the agent to check its inbox after a tool finishes and flag an outdated queued note. They never type a message for you or stop a turn. Without them, ordinary messages still wait in the host queue.
+
 ### Install in DeepSeek Harness
 
 A DSH session receives and sends messages through cross-agent's DSH plugin. DSH loads the plugin from a copy of this repository.

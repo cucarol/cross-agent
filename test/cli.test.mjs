@@ -877,7 +877,15 @@ if (args[0] === "app-server") {
   let ready = false;
   require("node:readline").createInterface({input: process.stdin}).on("line", (line) => {
     const { id, method, params } = JSON.parse(line);
-    if (method === "initialize") return send({id, result:{userAgent:"test"}});
+    if (method === "initialize") {
+      if (process.env.FAKE_EDIT_ON_INIT) {
+        const db = new DatabaseSync(require("node:path").join(process.env.CODEX_HOME, "queue_1.sqlite"));
+        db.prepare("update queued_items set payload_json=json_set(payload_json,'$.UserInput.content[0].text','edited while connecting') where id=?")
+          .run(process.env.FAKE_EDIT_ON_INIT);
+        db.close();
+      }
+      return send({id, result:{userAgent:"test"}});
+    }
     if (method === "initialized") { ready = true; return; }
     if (ready && process.env.PRIVATE_LOG) {
       const fs = require("node:fs");
@@ -1041,6 +1049,200 @@ async function statusOnce(messageId, wanted, env) {
     await new Promise((r) => setTimeout(r, 300));
   }
 }
+
+const codexHook = fileURLToPath(new URL("../bin/codex-hook.mjs", import.meta.url));
+function notifyCodex(env, input) {
+  return new Promise((resolve, reject) => {
+    const child = execFile(process.execPath, [codexHook], { env: testEnv(env), windowsHide: true }, (err, stdout) =>
+      err ? reject(err) : resolve(JSON.parse(stdout).hookSpecificOutput?.additionalContext));
+    child.stdin.end(JSON.stringify(input));
+  });
+}
+
+function inspectQueue(env, id) {
+  const db = new DatabaseSync(join(env.CODEX_HOME, "queue_1.sqlite"), { readOnly: true });
+  try {
+    return db.prepare("SELECT id,payload_json FROM queued_items WHERE thread_id=? ORDER BY queue_order").all(id)
+      .map(({ id, payload_json }) => {
+        const { content, client_id } = JSON.parse(payload_json).UserInput;
+        return { id, text: content[0].text, client_id };
+      });
+  } finally { db.close(); }
+}
+
+test("a correction reaches a busy session before its next turn, with separate queue, fetch, and handling records", async () => {
+  const { env, threadId, rollout } = fakeCodex();
+  const sender = { ...env, CODEX_THREAD_ID: randomUUID(), FAKE_CODEX_HELD: "1" };
+  const receiver = { ...env, CODEX_THREAD_ID: threadId };
+  const turn_id = randomUUID();
+  const start = new Date(Date.now() - 2 * 3600_000).toISOString();
+  const line = (payload, timestamp = new Date().toISOString()) => JSON.stringify({ timestamp, type: "event_msg", payload }) + "\n";
+  appendFileSync(rollout, line({ type: "task_started", turn_id }, start) +
+    line({ type: "item_completed", turn_id, item: { type: "Tool", output: "z".repeat(800_000) } }));
+  const send = async (...args) => {
+    const r = await run(["send", threadId, "--json", ...args], { env: sender });
+    assert.equal(r.code, 0, r.stderr || r.stdout);
+    return JSON.parse(r.stdout);
+  };
+  const hook = { hook_event_name: "PostToolUse", session_id: threadId, turn_id };
+  const before = "  FIRST_DECISION keep these spaces.  ";
+  const original = await send(before);
+  const a = original.messageId;
+  assert.equal(original.state, "queued");
+  assert.ok(original.sentAt <= original.queuedAt);
+  assert.equal(original.busyAtQueue, true);
+  assert.match(original.detail, /busy/);
+  assert.equal(original.fetchedAt, undefined);
+  assert.equal(await notifyCodex(env, { ...hook, agent_id: "subagent" }), undefined);
+  const reminders = await Promise.all([notifyCodex(env, hook), notifyCodex(env, hook)]);
+  assert.equal(reminders.filter(Boolean).length, 1);
+  assert.match(reminders.find(Boolean), /inbox/);
+  assert.doesNotMatch(reminders.find(Boolean), /FIRST_DECISION/);
+  assert.equal((await statusOnce(a, "queued", env)).fetchedAt, undefined);
+  const b = await send("--supersedes", a, "SECOND_DECISION replaces A");
+  assert.deepEqual(b.earlier, [a]);
+  assert.equal(b.supersedes, a);
+  const ids = [a, b.messageId];
+  const newHint = await notifyCodex(env, hook);
+  assert.match(newHint, /correction/i);
+  assert.doesNotMatch(newHint, /SECOND_DECISION/);
+  assert.equal(await notifyCodex(env, hook), undefined);
+  const queue = inspectQueue(env, threadId);
+  assert.deepEqual(queue.map((r) => r.client_id), ids);
+  assert.ok(queue[0].text.includes(before));
+  assert.ok(queue[1].text.includes("SECOND_DECISION"));
+  const result = async () => JSON.parse((await run(["inbox", "--for", a, "--json"], { env: receiver })).stdout);
+  const seen = await result();
+  assert.equal(seen.current.historical, true);
+  assert.equal(seen.current.supersededBy, b.messageId);
+  assert.deepEqual(seen.pending.map((v) => v.messageId), ids);
+  assert.equal(seen.pending[0].historical, true);
+  assert.equal(seen.pending[1].historical, undefined);
+  assert.equal(seen.pending[1].supersedes, a);
+  assert.ok(seen.pending[0].text.includes(before));
+  assert.equal(seen.pending[1].text.includes("SECOND_DECISION"), true);
+  assert.deepEqual(inspectQueue(env, threadId), queue);
+  const fetched = await statusOnce(b.messageId, "queued", env);
+  assert.ok(fetched.fetchedAt);
+  assert.equal(fetched.handledAt, undefined);
+  assert.equal(fetched.turn, undefined);
+  assert.match(await notifyCodex(env, { ...hook, turn_id: randomUUID(), hook_event_name: "UserPromptSubmit", prompt: queue[0].text }), /historical/);
+  assert.equal(await notifyCodex(env, { ...hook, turn_id: randomUUID(), hook_event_name: "UserPromptSubmit", prompt: "human input" }), undefined);
+  const wrong = await run(["inbox", "--for", a, "--json"], { env: sender });
+  assert.equal(wrong.code, 1);
+  for (const id of ids.slice().reverse()) {
+    const receipt = await run(["ack", id, "--json"], { env: receiver });
+    assert.equal(JSON.parse(receipt.stdout).removed, true, receipt.stderr);
+    if (id === b.messageId) assert.equal((await result()).current.historical, true);
+    const outcome = await statusOnce(id, "done", env);
+    assert.ok(outcome.handledAt && outcome.fetchedAt && outcome.queuedAt);
+    assert.equal(outcome.turn, undefined);
+  }
+  assert.equal((await result()).current.historical, true);
+  assert.equal(inspectQueue(env, threadId).length, 0);
+});
+
+test("only a confirmed correction supersedes an earlier note, even when a queue reply goes missing", async () => {
+  const { env, threadId } = fakeCodex();
+  const sender = { ...env, CODEX_THREAD_ID: randomUUID(), FAKE_CODEX_HELD: "1" };
+  const send = async (flags, ...args) => JSON.parse((await run(["send", threadId, "--json", ...args],
+    { env: { ...sender, ...flags } })).stdout);
+  const a = await send({}, "original note");
+  const missing = await send({ FAKE_LOST_REQUEST: "1" }, "--supersedes", a.messageId, "never entered");
+  assert.equal(missing.state, "unknown");
+  assert.equal((await statusOnce(a.messageId, "queued", env)).supersededBy, undefined);
+  const b = await send({ FAKE_LOST_REPLY: "1" }, "--supersedes", a.messageId, "a confirmed update");
+  assert.equal(b.state, "queued");
+  assert.equal((await statusOnce(a.messageId, "queued", env)).supersededBy, b.messageId);
+  const receiver = { ...env, CODEX_THREAD_ID: threadId };
+  const { current, pending } = JSON.parse((await run(["inbox", "--for", a.messageId, "--json"], { env: receiver })).stdout);
+  assert.equal(current.historical, true);
+  assert.equal(current.supersededBy, b.messageId);
+  assert.deepEqual(pending.map(n => n.messageId), [a.messageId, b.messageId]);
+  assert.equal((await statusOnce(b.messageId, "queued", env)).handledAt, undefined);
+});
+
+test("a changed or withdrawn correction calls for review, even if its original client id enters a turn", async () => {
+  const { env, threadId, rollout } = fakeCodex();
+  const sender = { ...env, CODEX_THREAD_ID: randomUUID(), FAKE_CODEX_HELD: "1" };
+  const receiver = { ...env, CODEX_THREAD_ID: threadId };
+  const send = async (...args) => JSON.parse((await run(["send", threadId, "--json", ...args], { env: sender })).stdout);
+  const a = await send("original");
+  const b = await send("--supersedes", a.messageId, "replacement");
+  const [original, replacement] = inspectQueue(env, threadId);
+  const db = new DatabaseSync(join(env.CODEX_HOME, "queue_1.sqlite"));
+  const check = async () => {
+    const result = JSON.parse((await run(["inbox", "--for", a.messageId, "--json"], { env: receiver })).stdout);
+    for (const msg of [result.current, result.pending[0], await statusOnce(a.messageId, "queued", env)]) {
+      assert.equal(msg.supersededBy, undefined);
+      assert.equal(msg.historical, undefined);
+      assert.equal(msg.reviewReplacement, b.messageId);
+    }
+    assert.equal((await statusOnce(b.messageId, "unknown", env)).handledAt, undefined);
+    assert.deepEqual(result.pending.map(m => m.messageId), [a.messageId]);
+  };
+  try {
+    db.prepare("update queued_items set payload_json=json_set(payload_json,'$.UserInput.content[0].text','review this edit') where id=?")
+      .run(replacement.id);
+    await check();
+    const hook = { hook_event_name: "UserPromptSubmit", session_id: threadId, turn_id: randomUUID(), prompt: original.text };
+    assert.match(await notifyCodex(env, hook), /cannot confirm/i);
+    db.prepare("delete from queued_items where id=?").run(replacement.id);
+    await check();
+  } finally { db.close(); }
+  const turn_id = randomUUID();
+  appendFileSync(rollout, JSON.stringify({ type: "event_msg", payload: { type: "item_completed", turn_id,
+    item: { type: "UserMessage", client_id: b.messageId, content: [{ type: "text", text: "review this edit" }] } } }) + "\n");
+  await check();
+  const ack = await run(["ack", a.messageId, "--json"], { env: { ...receiver, FAKE_EDIT_ON_INIT: original.id } });
+  assert.equal(JSON.parse(ack.stdout).removed, false);
+  assert.equal(inspectQueue(env, threadId)[0].text, "edited while connecting");
+});
+
+test("independent messages never supersede one another and a human edit keeps the original ticket", async () => {
+  const { env, threadId, rollout } = fakeCodex();
+  const sender = { ...env, CODEX_THREAD_ID: randomUUID(), FAKE_CODEX_HELD: "1" };
+  const send = (to, extra = [], who = sender) => run(["send", to, "--json", ...extra, "cancel the previous step"], { env: who });
+  const a = JSON.parse((await send(threadId)).stdout);
+  const b = JSON.parse((await send(threadId)).stdout);
+  assert.equal(a.busyAtQueue, false);
+  const correction = ["--supersedes", a.messageId];
+  assert.equal((await send(threadId, correction, { ...sender, CODEX_THREAD_ID: randomUUID() })).code, 1);
+  assert.equal((await send(fakeCodex().threadId, correction)).code, 1);
+  for (const flag of [["--as", "program"], ["--wait", "0"], correction]) {
+    assert.equal((await send(threadId, [...correction, ...flag])).code, 2);
+  }
+  const failed = await send(threadId, [...correction, "--file", join(home, "absent")]);
+  assert.equal(failed.code, 1);
+  assert.equal((await statusOnce(a.messageId, "queued", env)).supersededBy, undefined);
+  const [first, second] = inspectQueue(env, threadId);
+  assert.deepEqual([first.client_id, second.client_id], [a.messageId, b.messageId]);
+  const db = new DatabaseSync(join(env.CODEX_HOME, "queue_1.sqlite"));
+  const update = db.prepare("update queued_items set payload_json=json_set(payload_json,'$.UserInput.content[0].text',?) where id=?");
+  update.run("human edit", first.id);
+  const current = { ...env, CODEX_THREAD_ID: threadId };
+  const inbox = await run(["inbox", "--json"], { env: current });
+  assert.deepEqual(JSON.parse(inbox.stdout).map((o) => o.messageId), [b.messageId]);
+  assert.equal(JSON.parse((await run(["ack", a.messageId, "--json"], { env: current })).stdout).removed, false);
+  assert.equal(inspectQueue(env, threadId)[0].text, "human edit");
+  db.prepare("delete from queued_items where id=?").run(second.id);
+  db.close();
+  const turn_id = randomUUID();
+  const line = (payload, timestamp) => JSON.stringify({ timestamp, type: "event_msg", payload: { turn_id, ...payload } }) + "\n";
+  const started = "2026-12-20T11:00:00.000Z", entered = "2026-12-20T11:00:00.140Z", ended = "2026-12-20T11:05:00.000Z";
+  appendFileSync(rollout, line({ type: "task_started" }, started) +
+    line({ type: "item_completed", item: { type: "UserMessage", client_id: b.messageId, content: [{ type: "text", text: second.text }] } }, entered));
+  const phase = await statusOnce(b.messageId, "started", env);
+  assert.equal(phase.turn.enteredAt, entered);
+  assert.equal(phase.handledAt, undefined);
+  appendFileSync(rollout, line({ type: "task_complete" }, ended));
+  const done = await statusOnce(b.messageId, "done", env);
+  assert.deepEqual(done.turn, { id: turn_id, startedAt: started, enteredAt: entered, endedAt: ended });
+  assert.equal(done.sentAt, b.sentAt);
+  assert.equal(done.queuedAt, b.queuedAt);
+  assert.equal(done.handledAt, undefined);
+  assert.equal(done.supersededBy, undefined);
+});
 
 test("event receipts and sends meet in either order, scoped to program and actual recipient", async () => {
   const { threadId, env } = fakeCodex();

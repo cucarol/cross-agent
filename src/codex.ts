@@ -6,10 +6,10 @@ import { DatabaseSync } from "node:sqlite";
 import { createInterface } from "node:readline";
 import { codexCommand, queueCall, UnsupportedQueue, askCodex } from "./codex-server.ts";
 import { agentEnv } from "./agent-env.ts";
-import { queuedResult, type TurnResult } from "./turn-result.ts";
+import { digest, messageText, queuedResult, type TurnResult } from "./turn-result.ts";
 import { takeTurn } from "./turns.ts";
 import { type Session, UnconfirmedDelivery } from "./types.ts";
-import { matchesTicket, readOutcome, type Queued, type QueueItem, type Step } from "./store.ts";
+import { matchesTicket, queuedOutcomes, readOutcome, type Queued, type QueueItem, type Step } from "./store.ts";
 
 const codexHome = process.env.CODEX_HOME ?? join(homedir(), ".codex");
 
@@ -48,18 +48,32 @@ function displayName(r: Row): string | null {
 export function rolloutState(rolloutPath: string): "busy" | "idle" | "gone" {
   const file = plainPath(rolloutPath);
   if (!existsSync(file)) return "gone";
-  const size = statSync(file).size;
-  const len = Math.min(size, 512 * 1024);
-  const buf = Buffer.alloc(len);
+  return busyAt(file, statSync(file).size) ? "busy" : "idle";
+}
+
+// Tool output can be much larger than a block. Scan backwards to a lifecycle
+// event, overlapping the blocks by one marker. Never load the whole transcript.
+const openTurn = Buffer.from('"type":"event_msg","payload":{"type":"task_started"');
+const closeTurn = Buffer.from('"type":"event_msg","payload":{"type":"task_complete"');
+const abortTurn = Buffer.from('"type":"event_msg","payload":{"type":"turn_aborted"');
+
+export function busyAt(file: string, end: number): boolean {
   const fd = openSync(file, "r");
-  readSync(fd, buf, 0, len, size - len);
-  closeSync(fd);
-  const lines = buf.toString("utf8").split("\n").reverse();
-  for (const l of lines) {
-    const m = l.match(/"type":"event_msg","payload":\{"type":"(task_started|task_complete|turn_aborted)"/);
-    if (m) return m[1] === "task_started" ? "busy" : "idle";
+  try {
+    const block = Buffer.allocUnsafe(Math.min(end, 256 * 1024));
+    while (end > 0) {
+      const start = Math.max(0, end - block.length);
+      const buffer = block.subarray(0, readSync(fd, block, 0, end - start, start));
+      const lastStart = buffer.lastIndexOf(openTurn);
+      const lastEnd = Math.max(buffer.lastIndexOf(closeTurn), buffer.lastIndexOf(abortTurn));
+      if (lastStart !== lastEnd) return lastStart > lastEnd;
+      if (!start) break;
+      end = start + closeTurn.length - 1;
+    }
+    return false;
+  } finally {
+    closeSync(fd);
   }
-  return "idle";
 }
 
 const columns = "*";
@@ -110,6 +124,7 @@ export type CodexJob = {
   text: string;
   images: string[];
   program?: string;
+  check?: string;
   question?: "project" | "history" | "visible";
 };
 
@@ -136,7 +151,11 @@ function legacyQueue(threadId: string, text: string): Promise<string> {
   });
 }
 
-export function queuedItems(threadId: string): QueueItem[] {
+export function queuedText(job: Pick<CodexJob, "text" | "check">): string {
+  return job.check ? job.check + "\n" + job.text : job.text;
+}
+
+export function queuedItems(threadId: string, withText = false): QueueItem[] {
   const queue = join(codexHome, "queue_1.sqlite");
   if (!existsSync(queue)) return [];
   const d = new DatabaseSync(queue, { readOnly: true, timeout: 500 });
@@ -144,10 +163,18 @@ export function queuedItems(threadId: string): QueueItem[] {
     return d
       .prepare(
         `SELECT id, CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.UserInput.client_id') END AS client
+      ${withText ? ", CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.UserInput.content') END AS content" : ""}
       FROM queued_items WHERE thread_id = ? ORDER BY queue_order`,
       )
       .all(threadId)
-      .map((r) => ({ item: String(r.id), clientId: typeof r.client === "string" ? r.client : undefined }));
+      .map((r) => {
+        const row: QueueItem = { item: String(r.id), clientId: typeof r.client === "string" ? r.client : undefined };
+        if (withText) {
+          const content = typeof r.content === "string" ? JSON.parse(r.content) : null;
+          row.text = messageText(content);
+        }
+        return row;
+      });
   } finally {
     d.close();
   }
@@ -155,19 +182,21 @@ export function queuedItems(threadId: string): QueueItem[] {
 
 // The host may commit the insert and then lose its reply. Find that one entry by
 // the client id saved before insertion. Never match on text or queue position.
-export function queueTicket(threadId: string, q: Queued): string | undefined {
+export function queueTicket(threadId: string, q: Pick<Queued, "item" | "clientId">): string | undefined {
   const matches = queuedItems(threadId).filter((row) => matchesTicket(q, row));
   return matches.length === 1 ? matches[0].item : undefined;
 }
 
-export async function removeQueued(threadId: string, queuedSubmissionId: string): Promise<boolean> {
-  const result = await queueCall("delete", { threadId, queuedSubmissionId });
+export async function removeQueued(threadId: string, queuedSubmissionId: string, unchanged: () => boolean): Promise<boolean> {
+  const result = await queueCall("delete", { threadId, queuedSubmissionId }, unchanged);
+  if (!result) return false;
   if (typeof result.deleted !== "boolean") throw new Error("Codex did not confirm removal from its queue.");
   return result.deleted;
 }
 
 async function addQueued(job: CodexJob, permit: () => boolean) {
-  const params = { threadId: job.threadId, clientUserMessageId: job.msgId, input: [{ type: "text", text: job.text, text_elements: [] }] };
+  const text = queuedText(job);
+  const params = { threadId: job.threadId, clientUserMessageId: job.msgId, input: [{ type: "text", text, text_elements: [] }] };
   try {
     const result = await queueCall("add", params, permit);
     if (!result) return;
@@ -175,18 +204,29 @@ async function addQueued(job: CodexJob, permit: () => boolean) {
     if (!added?.id || added.clientUserMessageId !== job.msgId) throw new UnconfirmedDelivery("Codex did not return the submitted message id.");
     return { item: String(added.id), clientId: job.msgId };
   } catch (e) {
+    if (e instanceof UnconfirmedDelivery) {
+      // A lost reply is recoverable only if the exact submission exists.
+      // Reuse it so a confirmed correction takes effect without a second send.
+      try {
+        const item = queueTicket(job.threadId, { clientId: job.msgId });
+        if (item) return { item, clientId: job.msgId };
+      } catch { /* No evidence. Preserve the original uncertainty. */ }
+    }
     if (!(e instanceof UnsupportedQueue)) throw e;
     if (job.question) throw new Error("This Codex version cannot match a queued question to its reply. Nothing was sent.");
-    if (permit()) return { item: await legacyQueue(job.threadId, job.text) };
+    if (permit()) return { item: await legacyQueue(job.threadId, text) };
   }
 }
 
-export function queueResult(threadId: string, q: Queued): TurnResult | { state: "queued"; answer?: never } {
+export function queueResult(threadId: string, q: Queued): TurnResult | { state: "queued"; answer?: never; turn?: never } {
   try {
-    if (queueTicket(threadId, q)) return { state: "queued" };
-    return q.clientId && q.offset !== undefined ? queuedResult(plainPath(q.rollout), q.offset, q.clientId) : { state: "unknown" };
+    if (q.digest) {
+      const rows = queuedItems(threadId, true).filter((r) => matchesTicket(q, r));
+      if (rows.length) return { state: rows.length === 1 && digest(rows[0].text) === q.digest ? "queued" : "unknown" };
+    } else if (queueTicket(threadId, q)) return { state: "queued" };
+    return q.clientId && q.offset !== undefined ? queuedResult(plainPath(q.rollout), q.offset, q.clientId, q.digest) : { state: "unknown" };
   } catch (e) {
-    return { state: q.item && (e as { errcode?: number }).errcode === 5 ? "queued" : "unknown" };
+    return { state: !q.digest && q.item && (e as { errcode?: number }).errcode === 5 ? "queued" : "unknown" };
   }
 }
 
@@ -285,14 +325,32 @@ export async function deliverCodex(job: CodexJob, status: (s: Step) => void, log
     if (result !== "held") return result;
   }
   const offset = statSync(plainPath(t.rollout_path), { throwIfNoEntry: false })?.size ?? 0;
-  const intent = { clientId: job.msgId, rollout: t.rollout_path, offset };
+  const trace = { rollout: t.rollout_path, offset, digest: job.check ? digest(queuedText(job)) : undefined };
+  const intent = { clientId: job.msgId, ...trace };
   const submitted = await addQueued(job, () => permit(intent));
   if (!submitted) return "skipped";
+  const queuedAt = new Date().toISOString();
   log(`queued as item ${submitted.item}`);
-  const queue = { ...submitted, rollout: t.rollout_path, offset };
+  const queue = { ...submitted, ...trace };
+  let earlier: string[] | undefined;
+  try {
+    const origin = readOutcome(job.msgId)?.origin;
+    if (origin) {
+      const items = queuedItems(t.id);
+      const pos = items.findIndex((r) => r.item === submitted.item);
+      if (pos >= 0) earlier = [...queuedOutcomes(items.slice(0, pos)).values()]
+        .filter((o) => o.to === t.id && o.origin === origin && !o.handledAt).map((o) => o.messageId);
+    }
+  } catch { /* The queue acceptance stands even if the snapshot is unavailable. */ }
+  let busy: boolean | undefined;
+  try {
+    busy = busyAt(plainPath(t.rollout_path), offset);
+  } catch { /* The host can rotate a log after accepting the message. */ }
   status({
     state: "queued",
-    detail: app ? "the Codex app runs the message as the thread's next turn" : "another app has the thread open; it runs the message as its next turn",
+    detail: `Codex accepted the message into its queue${busy ? " while the thread was busy" : ""}. Queue acceptance alone does not confirm reading or action.` +
+      (earlier?.length ? ` ${earlier.length} earlier message(s) from you still queued: ${earlier.join(", ")}.` : ""),
+    progress: { queuedAt, busyAtQueue: busy, earlier },
     queue,
   });
   // Delivery is confirmed. An optional wake must not turn that into a failure.

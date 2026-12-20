@@ -8,6 +8,7 @@ import { instruction, readAnswer, receipt, type Receipt } from "./answers.ts";
 import { type ClaudeJob, claudeTranscript, claudeEntrypoint, claudeExe, claudeLogin, deliverClaudeHeadless, findClaude, listClaude, readRecord, sendClaude } from "./claude.ts";
 import { type CodexJob, deliverCodex, findThreads, listCodex, queueResult } from "./codex.ts";
 import { dshTurnEnded, findDsh, listDsh, sendDsh } from "./dsh.ts";
+import { replacement } from "./codex-inbox.ts";
 import { acknowledge, eventKey, inbox, messageIdPattern, withdraw } from "./receipts.ts";
 import { roomCommand, roomUsage } from "./room-command.ts";
 import type { Delivery } from "./rooms.ts";
@@ -23,7 +24,7 @@ const usage = `cross-agent: send a message into another Agent session on this ma
       id, host, state, last active, name, folder.
       --folder keeps the sessions working in that folder or below it.
 
-  cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply | --wait <seconds> [--with-history]] [--id <uuid> | --event <key>] [--json] <text>
+  cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply | --wait <seconds> [--with-history]] [--id <uuid> | --event <key>] [--supersedes <message id>] [--json] <text>
       Delivers <text> into that one session's conversation; an idle session starts a turn on it.
       Use - as <text> to read it from stdin. A unique id prefix is enough.
       The sender is the session that runs the command; --from-name renames it, --as <name> sends as
@@ -35,6 +36,8 @@ const usage = `cross-agent: send a message into another Agent session on this ma
       With --wait, exit 0 includes the answer, 3 means no answer yet. Use status with the same id; do not resend.
       Ordinary delivery waits up to 90 seconds. Exits 0 for delivery or prior handling, 1 for failure, approval
       hold or interruption, 3 for a pending or uncertain outcome. --json prints {messageId, state, detail}, and a reason code when the message is refused.
+      --supersedes marks an explicit correction to your own earlier ordinary message to this Codex thread.
+      It does not delete a queue entry or stop work already underway.
       --id gives the message an id of your own, a lowercase UUID, so you can follow it with status
       even before send ends.
       --as <program> --event <key> sends once per recipient for 7 days, reusing the first delivery or early receipt.
@@ -45,8 +48,9 @@ ${roomUsage}
       What became of a message sent in the last 7 days: pending, waiting, started, queued,
       delivered, done, aborted, unknown, held or failed.
 
-  cross-agent inbox [--json]
-      List ordinary cross-agent messages still queued for this Codex thread. Reading keeps them queued.
+  cross-agent inbox [--for <message id>] [--json]
+      List ordinary cross-agent messages still queued for this Codex thread. Fetching keeps them queued.
+      --for also checks a current note for an explicit correction, even after the correction left the queue.
 
   cross-agent ack <message id> [--json]
   cross-agent ack --as <program> --event <key> [--json]
@@ -65,8 +69,8 @@ function parse(args: string[]) {
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "--all" || a === "--json" || a === "--no-reply" || a === "--with-history") (flags[a] ??= []).push("1");
-    else if (a === "--file" || a === "--from-name" || a === "--as" || a === "--folder" || a === "--reply" || a === "--id" || a === "--event" || a === "--wait") {
-      const missing = (a === "--event" || a === "--as") && args[i + 1]?.startsWith("--");
+    else if (a === "--file" || a === "--from-name" || a === "--as" || a === "--folder" || a === "--reply" || a === "--id" || a === "--event" || a === "--wait" || a === "--supersedes" || a === "--for") {
+      const missing = (a === "--event" || a === "--as" || a === "--supersedes" || a === "--for") && args[i + 1]?.startsWith("--");
       (flags[a] ??= []).push(missing ? "" : args[++i] ?? "");
     } else rest.push(a);
   }
@@ -81,13 +85,13 @@ function resolveTarget(id: string): Session {
 }
 
 // A message that reaches a session as a plain user prompt names its sender in a first line.
-function composeBody(text: string, from: Sender, header: boolean, files: string[], reply: string | null): string {
+function composeBody(text: string, from: Sender, header: boolean, files: string[], reply: string | null, stamp?: string): string {
   const parts: string[] = [];
   if (header) {
     const who = from.id ? `${from.name} (${hostLabel[from.host!]} session ${from.id})` : from.name;
-    parts.push(`Message from ${who}, sent with cross-agent:`, "");
+    parts.push(`Message from ${who}, sent with cross-agent${stamp ?? ""}:`, "");
   }
-  parts.push(text.trim());
+  parts.push(stamp ? text : text.trim());
   if (files.length) {
     parts.push("", "Attached files (open them by path; they are removed once this turn ends):");
     for (const f of files) parts.push(`- ${f}`);
@@ -149,6 +153,13 @@ async function send(args: string[]): Promise<number> {
   }
   const json = !!flags["--json"];
   const wait = flags["--wait"];
+  const replace = flags["--supersedes"];
+  if (replace && (replace.length !== 1 || !messageIdPattern.test(replace[0]) || flags["--as"] || flags["--event"] || wait)) {
+    const detail = "--supersedes takes one message id and requires an ordinary session send, without --as, --event or --wait.";
+    if (json) console.log(JSON.stringify({ state: "failed", detail }));
+    else console.error(detail);
+    return 2;
+  }
   if (flags["--with-history"] && (!wait || flags["--as"] || flags["--with-history"].length !== 1)) {
     const detail = "--with-history requires --wait and cannot be combined with --as or repeated.";
     if (json) console.log(JSON.stringify({ state: "failed", detail }));
@@ -206,8 +217,8 @@ async function send(args: string[]): Promise<number> {
         ? "--id takes a lowercase UUID."
         : !claim(msgId, id, !!wait)
           ? `Message id ${msgId} is already taken. Check its status before doing anything else.`
-          : !recording && (flags["--id"] || wait)
-            ? "A message with --id or --wait needs a writable cross-agent message store."
+          : !recording && (flags["--id"] || wait || replace)
+            ? "A message with --id, --wait or --supersedes needs a writable cross-agent message store."
             : "";
     if (why) {
       if (json) console.log(JSON.stringify({ messageId: msgId, state: "failed", detail: why }));
@@ -234,6 +245,7 @@ async function send(args: string[]): Promise<number> {
         messageId: msgId,
         state: step.state,
         detail,
+        ...step.progress,
         ...(step.answer && { answer: step.answer }),
         ...(step.reason && { reason: step.reason }),
       }),
@@ -247,6 +259,7 @@ async function send(args: string[]): Promise<number> {
   else if (exitCode[step.state] === 1) console.error(`Not delivered to ${who}: ${detail}. Message ${msgId}.`);
   else if (step.answer) console.log(step.answer);
   else if (unanswered) console.log(`No direct answer yet (${step.state}). Do not resend. Run: cross-agent status ${msgId}`);
+  else if (step.state === "queued" && to?.host === "codex") console.log(`Queued for ${who}: ${detail} Check: cross-agent status ${msgId}`);
   else if (exitCode[step.state] === 3) console.log(`Accepted for ${who}: ${detail}. Message ${msgId}; its outcome: cross-agent status ${msgId}`);
   else console.log(`Sent to ${who}: ${detail}. Message ${msgId}.`);
   return code;
@@ -287,15 +300,26 @@ function roomDelivery(): Delivery {
 // Throws when the message is refused before anything was sent.
 async function deliver(flags: Record<string, string[]>, id: string, words: string[], msgId: string, deadline: number, target: (to: Session) => void, resolved?: Session): Promise<Step> {
   if (flags["--as"] && flags["--from-name"]) throw new Error("--as and --from-name both name the sender; give one.");
+  const sentAt = new Date().toISOString();
   let text = words.join(" ");
   if (text === "-") text = readFileSync(0, "utf8");
   const to = resolved ?? resolveTarget(id);
   target(to);
   if (flags["--with-history"] && to.host !== "codex")
     throw new Refused("--with-history requires a Codex thread. Nothing was sent.", "wait-unsupported");
-  note(msgId, { state: "pending", detail: "send is checking the session", to: to.id, host: to.host, pid: process.pid, sender: true });
   const from: Sender = flags["--as"] ? { name: flags["--as"][0] || "cross-agent" } : detectSender(flags["--from-name"]?.[0]);
   if (from.id === to.id) throw new Error("That is this session; pick another one.");
+  const origin = to.host === "codex" && !flags["--wait"] && from.id && from.host ? from.host + ":" + from.id : undefined;
+  const supersedes = flags["--supersedes"]?.[0];
+  if (supersedes) {
+    const previous = readOutcome(supersedes);
+    if (!origin || !previous || previous.host !== "codex" || previous.to !== to.id || previous.origin !== origin ||
+        previous.direct || previous.program || previous.state === "failed" || previous.state === "held")
+      throw new Error("Only the original sending session can correct its own ordinary message to the same Codex thread.");
+    if (!text.trim()) throw new Error("A correction needs the new instruction.");
+  }
+  const progress = to.host === "codex" && !flags["--wait"] ? { sentAt, supersedes } : undefined;
+  note(msgId, { state: "pending", detail: "send is checking the session", to: to.id, host: to.host, pid: process.pid, sender: true, origin, progress });
   // A stopped session is listed from its transcript; one whose process runs is reached through its inbox.
   const headless = to.host === "claude-code" && "transcript" in to.native;
   if (flags["--wait"] && to.host === "dsh")
@@ -332,7 +356,8 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
     ? null
     : flags["--reply"]?.[0] ??
       (!from.id ? null : to.host === "dsh" ? `To reply: call cross_agent_send with to "${from.id}".` : `To reply: node "${binPath.replaceAll("\\", "/")}" send ${from.id} "<text>"`);
-  const o: Outgoing = { to, from, body: composeBody(text, from, to.host !== "claude-code" || headless, files, reply), files, msgId };
+  const stamp = origin ? ` at ${sentAt}` + (supersedes ? ` (supersedes ${supersedes})` : "") : undefined;
+  const o: Outgoing = { to, from, body: composeBody(text, from, to.host !== "claude-code" || headless, files, reply, stamp), files, msgId };
   const log = join(dir, "log.txt");
   const permit = () => (!recording && !flags["--event"] && !flags["--id"] && !flags["--wait"]) || beginHandoff(msgId);
   const skipped = (): Step => {
@@ -396,7 +421,8 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
     } satisfies AgyJob);
   }
 
-  return run("_codex-run", { msgId, threadId: to.id, question, text: o.body, images: files.filter(isImage), program: flags["--as"]?.[0] } satisfies CodexJob);
+  const check = origin && recording ? `Queued note. Check for later decisions before acting: node "${binPath.replaceAll("\\", "/")}" inbox --for ${msgId} --json` : undefined;
+  return run("_codex-run", { msgId, threadId: to.id, check, question, text: o.body, images: files.filter(isImage), program: flags["--as"]?.[0] } satisfies CodexJob);
 }
 
 const isImage = (f: string) => /\.(png|jpe?g|gif|webp)$/i.test(f);
@@ -455,7 +481,7 @@ async function runJob<J>(
       await reconcile(msgId);
       return 0;
     }
-    keep({ state: "done", detail: "the turn that read the message ended", ...(typeof completed === "object" ? completed : {}) });
+    keep({ state: "done", detail: "the receiving turn ended. Turn completion alone does not confirm the work was performed", ...(typeof completed === "object" ? completed : {}) });
     removeMessage(dir);
     return 0;
   } catch (e) {
@@ -501,6 +527,7 @@ function outcome(id: string, cursor?: Receipt) {
   if (!o || o.state === "failed") return o;
   const result = o.queue && (o.state === "queued" || o.state === "unknown") ? queueResult(o.to, o.queue) : undefined;
   const turn = result?.state;
+  if (result?.turn) o = { ...o, progress: { ...o.progress, turn: result.turn } };
   const savedAnswer = o.answer;
   if (o.direct && !o.receipt && !o.answer && result?.answer) o = { ...o, answer: result.answer };
   if (o.receipt && ["held", "delivered", "done", "queued", "unknown"].includes(o.state)) {
@@ -517,15 +544,16 @@ function outcome(id: string, cursor?: Receipt) {
         ? "the recipient stopped this turn"
         : o.answer
           ? "the requested answer arrived"
-          : "the turn that read the message ended";
-    const saved = recordOutcome(id, { state: turn === "aborted" ? "aborted" : "done", detail, answer: o.answer });
+          : "the receiving turn ended. Turn completion alone does not confirm the work was performed";
+    const saved = recordOutcome(id, { state: turn === "aborted" ? "aborted" : "done", detail, answer: o.answer, progress: o.progress });
     if (turn === "done" || turn === "aborted") removeMessage(join(storeRoot, id));
     return saved;
   }
   if (o.answer && !savedAnswer && o.queue)
-    o = recordOutcome(id, { state: o.state, detail: "the requested answer arrived", answer: o.answer, queue: o.queue });
-  if (turn === "queued" && o.state === "unknown") return { ...o, error: undefined, state: turn, detail: "the host queue contains this message" };
-  if (turn === "started") return { ...o, error: undefined, state: turn, detail: "this message's turn started" };
+    o = recordOutcome(id, { state: o.state, detail: "the requested answer arrived", answer: o.answer, queue: o.queue, progress: o.progress });
+  if (turn === "queued" && o.state === "unknown")
+    return recordOutcome(id, { state: turn, detail: "the host queue contains this message", queue: o.queue });
+  if (turn === "started") return { ...o, error: undefined, state: turn, detail: "the matching message id entered a Codex turn" };
   if (turn === "unknown") return { ...o, state: turn, detail: "no matching turn has been confirmed" };
   return o;
 }
@@ -541,8 +569,21 @@ function status(args: string[]): number {
     console.error(`No message ${rest[0]} in the last 7 days. send prints the id of each message it takes.`);
     return 1;
   }
-  const { pid, sender, queue, receipt, direct, dispatching, ...out } = o;
-  console.log(flags["--json"] ? JSON.stringify(out) : (o.answer ?? `${o.state}: ${o.error ?? o.detail ?? ""}`));
+  const { pid, sender, queue, receipt, direct, dispatching, origin, noticeTurn, progress, ...out } = o;
+  const link = replacement(o);
+  const facts = [
+    progress?.sentAt && `sent ${progress.sentAt}`,
+    progress?.queuedAt && `queued ${progress.queuedAt}`,
+    progress?.fetchedAt && `inbox fetched ${progress.fetchedAt}`,
+    progress?.turn?.enteredAt && `entered turn ${progress.turn.enteredAt}`,
+    progress?.turn?.endedAt && `turn ended ${progress.turn.endedAt}`,
+    progress?.supersedes && `correction to ${progress.supersedes}`,
+    link.supersededBy && `superseded by ${link.supersededBy}`,
+    link.reviewReplacement && `cannot confirm replacement ${link.reviewReplacement}, check the latest decision`,
+    o.handledAt && `recipient acknowledged handling ${o.handledAt}`,
+  ].filter(Boolean);
+  console.log(flags["--json"] ? JSON.stringify({ ...out, ...progress, supersededBy: link.supersededBy, reviewReplacement: link.reviewReplacement }) :
+    (o.answer ?? `${o.state}: ${o.error ?? o.detail ?? ""}${facts.length ? " [" + facts.join(", ") + "]" : ""}`));
   return 0;
 }
 

@@ -5,6 +5,7 @@ import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import type { Receipt } from "./answers.ts";
 import type { Host } from "./types.ts";
+import type { TurnTimes } from "./turn-result.ts";
 
 export const storeRoot = join(homedir(), ".cross-agent", "messages");
 const keepMs = 48 * 3600 * 1000;
@@ -38,8 +39,19 @@ export function removeMessage(dir: string): void {
 }
 
 export type OutcomeState = "pending" | "waiting" | "started" | "queued" | "delivered" | "done" | "held" | "failed" | "aborted" | "unknown";
-export type Queued = { item?: string; rollout: string; offset?: number; clientId?: string };
+export type Queued = { item?: string; rollout: string; offset?: number; clientId?: string; digest?: string };
+export type Progress = {
+  sentAt?: string;
+  queuedAt?: string;
+  busyAtQueue?: boolean;
+  earlier?: string[];
+  fetchedAt?: string;
+  turn?: TurnTimes;
+  supersedes?: string;
+  supersededBy?: string;
+};
 export type Step = {
+  progress?: Progress;
   state: OutcomeState;
   detail?: string;
   error?: string;
@@ -54,6 +66,8 @@ export type Outcome = Step & {
   messageId: string;
   to: string;
   host?: Host;
+  origin?: string;
+  noticeTurn?: string;
   program?: string;
   event?: string;
   handledAt?: string;
@@ -62,7 +76,7 @@ export type Outcome = Step & {
   at: string;
 };
 export type Address = { host: Host; to: string; program: string; event: string };
-type Initial = Step & { to?: string; host?: Host; direct?: boolean };
+type Initial = Step & { to?: string; host?: Host; direct?: boolean; origin?: string };
 
 const file = join(homedir(), ".cross-agent", "ledger.sqlite");
 let ledger: DatabaseSync | undefined;
@@ -154,11 +168,11 @@ function stored(id: string): Outcome | undefined {
   return undefined;
 }
 
-export type QueueItem = { item: string; clientId?: string };
+export type QueueItem = { item: string; clientId?: string; text?: string | null };
 
 // A host may generate its own client id. Only a request that supplied our id can
 // use it for recovery. A confirmed ticket is authoritative for older senders.
-export function matchesTicket(q: Queued, row: QueueItem): boolean {
+export function matchesTicket(q: Pick<Queued, "item" | "clientId">, row: QueueItem): boolean {
   if (q.item) return q.item === row.item && (!q.clientId || !row.clientId || q.clientId === row.clientId);
   return !!q.clientId && q.clientId === row.clientId;
 }
@@ -257,8 +271,12 @@ export function recordOutcome(id: string, step: Initial): Outcome {
     if (prev && (prev.state === "done" || prev.state === "aborted")) {
       return !prev.answer && step.answer ? save({ ...prev, receipt: undefined, answer: step.answer }) : prev;
     }
+    const progress = prev?.progress || step.progress ? { ...prev?.progress, ...step.progress } : undefined;
     const next: Outcome = {
       ...step,
+      progress,
+      origin: prev?.origin ?? step.origin,
+      noticeTurn: prev?.noticeTurn,
       messageId: id,
       to: step.to ?? prev?.to ?? "",
       host: step.host ?? prev?.host,
@@ -270,7 +288,40 @@ export function recordOutcome(id: string, step: Initial): Outcome {
     };
     if (!step.answer && prev?.receipt && !step.receipt) next.receipt = prev.receipt;
     if (step.state === "unknown" && prev?.queue) next.queue = prev.queue;
+    // A correction only takes effect after the host has accepted this exact
+    // message. It never removes, rewrites or acknowledges the earlier ticket.
+    const accepted = (state?: OutcomeState) => state === "queued" || state === "started" || state === "done";
+    if (progress?.supersedes && accepted(next.state) && !accepted(prev?.state)) {
+      const earlier = stored(progress.supersedes);
+      if (earlier && next.origin && next.origin === earlier.origin && earlier.to === next.to) {
+        save({ ...earlier, progress: { ...earlier.progress, supersededBy: id }, at: next.at });
+      }
+    }
     return save(next);
+  });
+}
+
+// Noticing an id, fetching its body and handling it are three different
+// actions. Parallel tool completions emit at most one reminder per turn.
+export function observe(ids: string[], to: string, noticeTurn?: string): number {
+  if (!ids.length) return 0;
+  return change(() => {
+    let count = 0;
+    for (const id of ids) {
+      const o = stored(id);
+      if (!o || o.to !== to || o.host !== "codex" || !o.origin || o.handledAt || o.direct || o.receipt) continue;
+      if (o.state !== "queued" && o.state !== "unknown" && !o.dispatching) continue;
+      if (noticeTurn) {
+        if (o.noticeTurn === noticeTurn) continue;
+        save({ ...o, noticeTurn });
+      } else {
+        if (o.progress?.fetchedAt) continue;
+        const at = new Date().toISOString();
+        save({ ...o, progress: { ...o.progress, fetchedAt: at }, at });
+      }
+      count++;
+    }
+    return count;
   });
 }
 

@@ -100,11 +100,9 @@ async function withServer<T>(use: (rpc: Rpc) => Promise<T>, cwd?: string): Promi
 export class UnsupportedQueue extends Error {}
 
 type QueueReply = { deleted?: boolean; queuedSubmission?: { id: string; clientUserMessageId: string } };
-export function queueCall(method: "delete", params: object): Promise<QueueReply>;
-export function queueCall(method: "add", params: object, permit: () => boolean): Promise<QueueReply | null>;
-export function queueCall(method: "add" | "delete", params: object, permit?: () => boolean) {
+export function queueCall(method: "add" | "delete", params: object, permit: () => boolean) {
   return withServer(async ({ call }) => {
-    if (permit && !permit()) return null;
+    if (!permit()) return null;
     try {
       return await call<QueueReply>("thread/queue/" + method, params);
     } catch (error) {

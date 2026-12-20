@@ -33,6 +33,18 @@ test("three identical messages and one typed by hand each get only their own tur
   assert.equal(queuedResult(f, 0, "d").state, "unknown");
 });
 
+test("the queue time, turn start, transcript entry and end are different facts", () => {
+  const emit = (time, payload) => JSON.stringify({ type: "event_msg", timestamp: time, payload }) + "\n";
+  const started = "2026-12-20T11:00:00.000Z", entered = "2026-12-20T11:00:00.140Z", ended = "2026-12-20T11:05:00.000Z";
+  const f = file(emit(started, { type: "task_started", turn_id: "ours" }) +
+    emit(entered, { type: "item_completed", turn_id: "ours", item: { type: "UserMessage", client_id: "a" } }) +
+    emit(ended, { type: "task_complete", turn_id: "else" }));
+  assert.deepEqual(queuedResult(f, 0, "a").turn, { id: "ours", startedAt: started, enteredAt: entered });
+  appendFileSync(f, emit(ended, { type: "task_complete", turn_id: "ours" }));
+  assert.deepEqual(queuedResult(f, 0, "a").turn, { id: "ours", startedAt: started, enteredAt: entered, endedAt: ended });
+  assert.equal(queuedResult(f, 0, "unrelated").turn, undefined);
+});
+
 test("an end before the message's turn is known, or of another turn, is not its end", () => {
   const f = file(done("t9") + done("t1") + user("t1", "a") + done("t9") + aborted("t8"));
   assert.equal(queuedResult(f, 0, "a").state, "started");
@@ -76,11 +88,12 @@ test("long output across read chunks, and a line too long to read, never give an
 test("a direct question gets the final text of its single-client turn, never a different user's reply", () => {
   const reply = (turn_id, last_agent_message) => ev({ type: "task_complete", turn_id, last_agent_message });
   const f = file(user("t1", "a") + user("t2", "b") + reply("t2", "their text") + reply("t1", "our text"));
-  assert.deepEqual(queuedResult(f, 0, "a"), { state: "done", answer: "our text" });
-  assert.deepEqual(queuedResult(f, 0, "b"), { state: "done", answer: "their text" });
+  const turn = (id) => ({ id, startedAt: undefined, enteredAt: "2026-12-13T00:00:00Z", endedAt: "2026-12-13T00:00:00Z" });
+  assert.deepEqual(queuedResult(f, 0, "a"), { state: "done", answer: "our text", turn: turn("t1") });
+  assert.deepEqual(queuedResult(f, 0, "b"), { state: "done", answer: "their text", turn: turn("t2") });
   for (const mixed of [user("t1", "a") + user("t1"), user("t1", "b") + user("t1", "a")]) {
-    assert.deepEqual(queuedResult(file(mixed + reply("t1", "mixed")), 0, "a"), { state: "done" });
+    assert.deepEqual(queuedResult(file(mixed + reply("t1", "mixed")), 0, "a"), { state: "done", turn: turn("t1") });
   }
   const progress = ev({ type:"item_completed", turn_id:"t1", item:{ type:"AgentMessage", phase:"commentary", content:[{ type:"Text", text:"working" }] } });
-  assert.deepEqual(queuedResult(file(user("t1", "a") + progress), 0, "a"), { state: "started" });
+  assert.deepEqual(queuedResult(file(user("t1", "a") + progress), 0, "a"), { state: "started", turn: { id: "t1", startedAt: undefined, enteredAt: "2026-12-13T00:00:00Z" } });
 });

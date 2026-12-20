@@ -1,11 +1,11 @@
-import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { withdrawAgy } from "./agy.ts";
-import { queuedItems, queueTicket, removeQueued } from "./codex.ts";
+import { queuedItems, removeQueued } from "./codex.ts";
+import { currentNote, messageIdPattern, noteInfo, pendingNotes, unchanged } from "./codex-inbox.ts";
 import { detectSender } from "./sender.ts";
-import { markHandled, queuedOutcomes, recordOutcome, removeMessage, reserveEvent, storeRoot, type Outcome } from "./store.ts";
+import { markHandled, matchesTicket, observe, recordOutcome, removeMessage, reserveEvent, storeRoot, type Outcome } from "./store.ts";
 
-export const messageIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+export { messageIdPattern };
 type Flags = Record<string, string[]>;
 
 export function eventKey(flags: Flags) {
@@ -26,27 +26,25 @@ export function eventKey(flags: Flags) {
 }
 
 export function inbox({ flags, rest }: { flags: Flags; rest: string[] }): number {
-  if (rest.length || Object.keys(flags).some((k) => k !== "--json")) {
-    console.error("Usage: cross-agent inbox [--json]");
+  const key = flags["--for"];
+  if (rest.length || (key && (key.length !== 1 || !messageIdPattern.test(key[0]))) ||
+      Object.keys(flags).some((k) => k !== "--json" && k !== "--for")) {
+    console.error("Usage: cross-agent inbox [--for <message id>] [--json]");
     return 2;
   }
   const from = detectSender();
   if (from.host !== "codex" || !from.id) throw new Error("Run inbox in the receiving Codex thread.");
-  const order = queuedItems(from.id);
-  const pending = queuedOutcomes(order);
-  const items = [];
-  for (const { item } of order) {
-    const o = pending.get(item);
-    if (!o || o.host !== from.host || o.to !== from.id || o.direct || o.receipt || !messageIdPattern.test(o.messageId)) continue;
-    try {
-      const job = JSON.parse(readFileSync(join(storeRoot, o.messageId, "job.json"), "utf8"));
-      if (job.threadId === from.id) items.push({ messageId: o.messageId, text: job.text, program: o.program ?? job.program, event: o.event });
-    } catch {
-      /* A simultaneous ack may already have collected the job. */
-    }
+  const current = key ? currentNote(from.id, key[0]) : undefined;
+  const notes = pendingNotes(from.id);
+  const items = notes.map(({ o, job }) => ({
+    ...noteInfo(o), text: job.text, program: o.program ?? job.program, event: o.event,
+  }));
+  if (flags["--json"]) console.log(JSON.stringify(current ? { current, pending: items } : items));
+  else {
+    if (current) console.log("Current:", JSON.stringify(current));
+    for (const { text, ...meta } of items) console.log(`Message ${JSON.stringify(meta)}\n${text}\n`);
   }
-  if (flags["--json"]) console.log(JSON.stringify(items));
-  else for (const m of items) console.log(`Message ${m.messageId}\n${m.text}\n`);
+  observe(notes.filter(({ o }) => o.origin && !o.progress?.fetchedAt).map(({ o }) => o.messageId), from.id);
   return 0;
 }
 
@@ -54,8 +52,17 @@ export function inbox({ flags, rest }: { flags: Flags; rest: string[] }): number
 // after recording their own fact. Only a successful host removal retires the ticket.
 export async function withdraw(o: Outcome): Promise<boolean> {
   if (!o.handledAt || o.state === "done" || o.state === "aborted") return false;
-  const ticket = o.host === "codex" && o.queue && queueTicket(o.to, o.queue);
-  const removed = ticket ? await removeQueued(o.to, ticket) : o.host === "agy" && withdrawAgy(o.to, o.messageId);
+  let removed = false;
+  if (o.host === "codex" && o.queue) {
+    const queue = o.queue;
+    const originalTicket = () => {
+      const rows = queuedItems(o.to, true).filter((r) => matchesTicket(queue, r));
+      return rows.length === 1 && unchanged(o, rows[0].text) ? rows[0].item : undefined;
+    };
+    const ticket = originalTicket();
+    // The host can take seconds to start. Recheck immediately before delete.
+    if (ticket) removed = await removeQueued(o.to, ticket, () => originalTicket() === ticket);
+  } else if (o.host === "agy") removed = withdrawAgy(o.to, o.messageId);
   if (removed) {
     recordOutcome(o.messageId, { state: "done", detail: "the recipient handled the message and the queued copy was removed" });
     removeMessage(join(storeRoot, o.messageId));

@@ -20,6 +20,19 @@ test("both marketplaces list cross-agent from the repository root", () => {
   assert.ok(existsSync(join(root, json(".codex-plugin", "plugin.json").skills)));
 });
 
+test("the Codex plugin declares its two passive, bounded inbox hooks", () => {
+  const manifest = json(".codex-plugin", "plugin.json");
+  const { hooks } = json(manifest.hooks);
+  assert.deepEqual(Object.keys(hooks).sort(), ["PostToolUse", "UserPromptSubmit"]);
+  for (const [group] of Object.values(hooks)) {
+    const [handler] = group.hooks;
+    assert.equal(handler.type, "command");
+    assert.match(handler.command, /PLUGIN_ROOT.*codex-hook\.mjs/);
+    assert.ok(handler.timeout > 0 && handler.timeout < 5);
+  }
+  assert.ok(existsSync(join(root, "bin", "codex-hook.mjs")));
+});
+
 test("the manifests agree on the name and the version", () => {
   const manifests = [
     json("package.json"),
