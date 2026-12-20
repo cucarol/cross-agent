@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { appendFileSync, copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -544,6 +544,23 @@ test("workspace lookup matches any local root once and never treats a missing fo
   const global = JSON.parse((await run(["list", "--all", "--json"])).stdout);
   assert.equal(global.find(s => s.id === multi).folder, primary);
   assert.equal(global.find(s => s.id === unknown).folder, "");
+});
+
+test("workspace lookup finds the same session through a directory link in either direction", async () => {
+  const root = join(home, "workspace");
+  const alias = join(home, "linked workspace");
+  mkdirSync(join(root, "stills"), { recursive: true });
+  symlinkSync(root, alias, "junction");
+  const direct = randomUUID(), linked = randomUUID();
+  writeAgyConversation("antigravity-cli", direct, { workspace: join(root, "stills") });
+  writeAgyConversation("antigravity-cli", linked, { workspace: join(alias, "stills") });
+  for (const folder of [root, alias]) {
+    const result = await run(["list", "--folder", folder, "--all", "--json"]);
+    assert.equal(result.code, 0, result.stderr);
+    const sessions = JSON.parse(result.stdout);
+    assert.deepEqual(sessions.map(s => s.id).sort(), [direct, linked].sort());
+    assert.equal(sessions.find(s => s.id === linked).folder, join(alias, "stills"));
+  }
 });
 
 test("self names the agy conversation it runs in", async () => {
