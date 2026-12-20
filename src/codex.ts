@@ -1,17 +1,15 @@
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { existsSync, statSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createInterface } from "node:readline";
 import { codexCommand, queueCall, UnsupportedQueue, askCodex } from "./codex-server.ts";
 import { agentEnv } from "./agent-env.ts";
-import { busyAt, digest, messageText, queuedResult, type TurnResult } from "./turn-result.ts";
+import { busyAt, digest } from "./turn-result.ts";
+import { CodexQueue, codexHome, plainPath, queuedText } from "./codex-queue.ts";
 import { takeTurn } from "./turns.ts";
 import { type Session, UnconfirmedDelivery } from "./types.ts";
-import { matchesTicket, queuedOutcomes, readOutcome, type Queued, type QueueItem, type Step } from "./store.ts";
-
-const codexHome = process.env.CODEX_HOME ?? join(homedir(), ".codex");
+import { readOutcome, type Queued, type Step } from "./store.ts";
 
 const listedSources = ["vscode", "cli", "exec", "appServer"];
 
@@ -34,8 +32,6 @@ const stateDb = join(codexHome, "state_5.sqlite");
 function db(): DatabaseSync {
   return new DatabaseSync(stateDb, { readOnly: true });
 }
-
-const plainPath = (p: string) => p.replace(/^\\\\\?\\/, "");
 
 function displayName(r: Row): string | null {
   if (r.name) return r.name;
@@ -126,42 +122,6 @@ function legacyQueue(threadId: string, text: string): Promise<string> {
   });
 }
 
-export function queuedText(job: Pick<CodexJob, "text" | "check">): string {
-  return job.check ? job.check + "\n" + job.text : job.text;
-}
-
-export function queuedItems(threadId: string, withText = false): QueueItem[] {
-  const queue = join(codexHome, "queue_1.sqlite");
-  if (!existsSync(queue)) return [];
-  const d = new DatabaseSync(queue, { readOnly: true, timeout: 500 });
-  try {
-    return d
-      .prepare(
-        `SELECT id, CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.UserInput.client_id') END AS client
-      ${withText ? ", CASE WHEN json_valid(payload_json) THEN json_extract(payload_json, '$.UserInput.content') END AS content" : ""}
-      FROM queued_items WHERE thread_id = ? ORDER BY queue_order`,
-      )
-      .all(threadId)
-      .map((r) => {
-        const row: QueueItem = { item: String(r.id), clientId: typeof r.client === "string" ? r.client : undefined };
-        if (withText) {
-          const content = typeof r.content === "string" ? JSON.parse(r.content) : null;
-          row.text = messageText(content);
-        }
-        return row;
-      });
-  } finally {
-    d.close();
-  }
-}
-
-// The host may commit the insert and then lose its reply. Find that one entry by
-// the client id saved before insertion. Never match on text or queue position.
-export function queueTicket(threadId: string, q: Pick<Queued, "item" | "clientId">): string | undefined {
-  const matches = queuedItems(threadId).filter((row) => matchesTicket(q, row));
-  return matches.length === 1 ? matches[0].item : undefined;
-}
-
 export async function removeQueued(threadId: string, queuedSubmissionId: string, unchanged: () => boolean): Promise<boolean> {
   const result = await queueCall("delete", { threadId, queuedSubmissionId }, unchanged);
   if (!result) return false;
@@ -183,25 +143,13 @@ async function addQueued(job: CodexJob, permit: () => boolean) {
       // A lost reply is recoverable only if the exact submission exists.
       // Reuse it so a confirmed correction takes effect without a second send.
       try {
-        const item = queueTicket(job.threadId, { clientId: job.msgId });
-        if (item) return { item, clientId: job.msgId };
+        const match = new CodexQueue(job.threadId).match({ clientId: job.msgId });
+        if (match.state === "queued") return { item: match.row.item, clientId: job.msgId };
       } catch { /* No evidence. Preserve the original uncertainty. */ }
     }
     if (!(e instanceof UnsupportedQueue)) throw e;
     if (job.question) throw new Error("This Codex version cannot match a queued question to its reply. Nothing was sent.");
     if (permit()) return { item: await legacyQueue(job.threadId, text) };
-  }
-}
-
-export function queueResult(threadId: string, q: Queued): TurnResult | { state: "queued"; answer?: never; turn?: never } {
-  try {
-    if (q.digest) {
-      const rows = queuedItems(threadId, true).filter((r) => matchesTicket(q, r));
-      if (rows.length) return { state: rows.length === 1 && digest(rows[0].text) === q.digest ? "queued" : "unknown" };
-    } else if (queueTicket(threadId, q)) return { state: "queued" };
-    return q.clientId && q.offset !== undefined ? queuedResult(plainPath(q.rollout), q.offset, q.clientId, q.digest) : { state: "unknown" };
-  } catch (e) {
-    return { state: !q.digest && q.item && (e as { errcode?: number }).errcode === 5 ? "queued" : "unknown" };
   }
 }
 
@@ -311,10 +259,8 @@ export async function deliverCodex(job: CodexJob, status: (s: Step) => void, log
   try {
     const origin = readOutcome(job.msgId)?.origin;
     if (origin) {
-      const items = queuedItems(t.id);
-      const pos = items.findIndex((r) => r.item === submitted.item);
-      if (pos >= 0) earlier = [...queuedOutcomes(items.slice(0, pos)).values()]
-        .filter((o) => o.to === t.id && o.origin === origin && !o.handledAt).map((o) => o.messageId);
+      earlier = [...new CodexQueue(t.id).messages(submitted.item)]
+        .filter(({ o }) => o.origin === origin && !o.handledAt).map(({ o }) => o.messageId);
     }
   } catch { /* The queue acceptance stands even if the snapshot is unavailable. */ }
   let busy: boolean | undefined;
@@ -331,7 +277,7 @@ export async function deliverCodex(job: CodexJob, status: (s: Step) => void, log
   // Delivery is confirmed. An optional wake must not turn that into a failure.
   if (app) {
     try {
-      if (!readOutcome(job.msgId)?.handledAt && queueTicket(t.id, queue)) wakeDesktopApp(t.id);
+      if (!readOutcome(job.msgId)?.handledAt && new CodexQueue(t.id).match(queue).state === "queued") wakeDesktopApp(t.id);
     } catch (e) {
       log(`could not check the desktop wake: ${(e as Error).message}`);
     }

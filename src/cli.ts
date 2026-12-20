@@ -4,12 +4,11 @@ import { appendFileSync, readFileSync } from "node:fs";
 import { basename, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type AgyJob, agyTranscript, deliverAgyHeadless, findAgy, listAgy, noteAgyShell, sendAgy } from "./agy.ts";
-import { instruction, readAnswer, receipt, type Receipt } from "./answers.ts";
+import { instruction, receipt, type Receipt } from "./answers.ts";
 import { type ClaudeJob, claudeTranscript, claudeEntrypoint, claudeExe, claudeLogin, deliverClaudeHeadless, findClaude, listClaude, readRecord, sendClaude } from "./claude.ts";
-import { type CodexJob, deliverCodex, findThreads, listCodex, queueResult } from "./codex.ts";
+import { type CodexJob, deliverCodex, findThreads, listCodex } from "./codex.ts";
 import { dshTurnEnded, findDsh, listDsh, sendDsh } from "./dsh.ts";
-import { replacement } from "./codex-inbox.ts";
-import { acknowledge, eventKey, inbox, messageIdPattern, withdraw } from "./receipts.ts";
+import { acknowledge, eventKey, inbox, messageIdPattern, outcome, withdraw } from "./receipts.ts";
 import { roomCommand, roomUsage } from "./room-command.ts";
 import type { Delivery } from "./rooms.ts";
 import { detectSender } from "./sender.ts";
@@ -522,42 +521,6 @@ async function waitForAnswer(id: string, first: Step, until: number): Promise<St
   return step;
 }
 
-function outcome(id: string, cursor?: Receipt) {
-  let o = readOutcome(id);
-  if (!o || o.state === "failed") return o;
-  const result = o.queue && (o.state === "queued" || o.state === "unknown") ? queueResult(o.to, o.queue) : undefined;
-  const turn = result?.state;
-  if (result?.turn) o = { ...o, progress: { ...o.progress, turn: result.turn } };
-  const savedAnswer = o.answer;
-  if (o.direct && !o.receipt && !o.answer && result?.answer) o = { ...o, answer: result.answer };
-  if (o.receipt && ["held", "delivered", "done", "queued", "unknown"].includes(o.state)) {
-    try {
-      const answer = readAnswer(cursor ?? { ...o.receipt });
-      if (answer) o = { ...o, answer };
-    } catch {
-      // The transcript can be busy while the host is writing it.
-    }
-  }
-  if (turn === "aborted" || turn === "done" || (o.answer && o.receipt && !o.queue)) {
-    const detail =
-      turn === "aborted"
-        ? "the recipient stopped this turn"
-        : o.answer
-          ? "the requested answer arrived"
-          : "the receiving turn ended. Turn completion alone does not confirm the work was performed";
-    const saved = recordOutcome(id, { state: turn === "aborted" ? "aborted" : "done", detail, answer: o.answer, progress: o.progress });
-    if (turn === "done" || turn === "aborted") removeMessage(join(storeRoot, id));
-    return saved;
-  }
-  if (o.answer && !savedAnswer && o.queue)
-    o = recordOutcome(id, { state: o.state, detail: "the requested answer arrived", answer: o.answer, queue: o.queue, progress: o.progress });
-  if (turn === "queued" && o.state === "unknown")
-    return recordOutcome(id, { state: turn, detail: "the host queue contains this message", queue: o.queue });
-  if (turn === "started") return { ...o, error: undefined, state: turn, detail: "the matching message id entered a Codex turn" };
-  if (turn === "unknown") return { ...o, state: turn, detail: "no matching turn has been confirmed" };
-  return o;
-}
-
 function status(args: string[]): number {
   const { flags, rest } = parse(args);
   if (rest.length !== 1) {
@@ -570,7 +533,6 @@ function status(args: string[]): number {
     return 1;
   }
   const { pid, sender, queue, receipt, direct, dispatching, origin, noticeTurn, progress, ...out } = o;
-  const link = replacement(o);
   const facts = [
     progress?.sentAt && `sent ${progress.sentAt}`,
     progress?.queuedAt && `queued ${progress.queuedAt}`,
@@ -578,11 +540,11 @@ function status(args: string[]): number {
     progress?.turn?.enteredAt && `entered turn ${progress.turn.enteredAt}`,
     progress?.turn?.endedAt && `turn ended ${progress.turn.endedAt}`,
     progress?.supersedes && `correction to ${progress.supersedes}`,
-    link.supersededBy && `superseded by ${link.supersededBy}`,
-    link.reviewReplacement && `cannot confirm replacement ${link.reviewReplacement}, check the latest decision`,
+    progress?.supersededBy && `superseded by ${progress.supersededBy}`,
+    progress?.reviewReplacement && `cannot confirm replacement ${progress.reviewReplacement}, check the latest decision`,
     o.handledAt && `recipient acknowledged handling ${o.handledAt}`,
   ].filter(Boolean);
-  console.log(flags["--json"] ? JSON.stringify({ ...out, ...progress, supersededBy: link.supersededBy, reviewReplacement: link.reviewReplacement }) :
+  console.log(flags["--json"] ? JSON.stringify({ ...out, ...progress }) :
     (o.answer ?? `${o.state}: ${o.error ?? o.detail ?? ""}${facts.length ? " [" + facts.join(", ") + "]" : ""}`));
   return 0;
 }

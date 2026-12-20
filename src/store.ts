@@ -168,16 +168,9 @@ function stored(id: string): Outcome | undefined {
   return undefined;
 }
 
-export type QueueItem = { item: string; clientId?: string; text?: string | null };
+export type QueueItem = { item: string; clientId?: string; text: string | null };
 
-// A host may generate its own client id. Only a request that supplied our id can
-// use it for recovery. A confirmed ticket is authoritative for older senders.
-export function matchesTicket(q: Pick<Queued, "item" | "clientId">, row: QueueItem): boolean {
-  if (q.item) return q.item === row.item && (!q.clientId || !row.clientId || q.clientId === row.clientId);
-  return !!q.clientId && q.clientId === row.clientId;
-}
-
-export function queuedOutcomes(items: QueueItem[]): Map<string, Outcome> {
+export function queueCandidates(items: QueueItem[]): Map<string, Outcome> {
   const result = new Map<string, Outcome>();
   if (!items.length) return result;
   const db = database();
@@ -187,8 +180,7 @@ export function queuedOutcomes(items: QueueItem[]): Map<string, Outcome> {
   for (const ticket of items) {
     const row = byTicket.get(ticket.item) ?? (ticket.clientId ? byId.get(ticket.clientId) : undefined);
     if (row) {
-      const o: Outcome = JSON.parse(String(row.data));
-      if (o.queue && matchesTicket(o.queue, ticket)) result.set(ticket.item, o);
+      result.set(ticket.item, JSON.parse(String(row.data)));
     } else legacy.add(ticket.item);
   }
   if (legacy.size && existsSync(outcomeRoot)) {
@@ -265,6 +257,10 @@ export function beginHandoff(id: string, queue?: Queued): boolean {
   });
 }
 
+export function accepted(state?: OutcomeState): boolean {
+  return state === "queued" || state === "started" || state === "done";
+}
+
 export function recordOutcome(id: string, step: Initial): Outcome {
   return change(() => {
     const prev = stored(id);
@@ -290,7 +286,6 @@ export function recordOutcome(id: string, step: Initial): Outcome {
     if (step.state === "unknown" && prev?.queue) next.queue = prev.queue;
     // A correction only takes effect after the host has accepted this exact
     // message. It never removes, rewrites or acknowledges the earlier ticket.
-    const accepted = (state?: OutcomeState) => state === "queued" || state === "started" || state === "done";
     if (progress?.supersedes && accepted(next.state) && !accepted(prev?.state)) {
       const earlier = stored(progress.supersedes);
       if (earlier && next.origin && next.origin === earlier.origin && earlier.to === next.to) {
@@ -303,7 +298,7 @@ export function recordOutcome(id: string, step: Initial): Outcome {
 
 // Noticing an id, fetching its body and handling it are three different
 // actions. Parallel tool completions emit at most one reminder per turn.
-export function observe(ids: string[], to: string, noticeTurn?: string): number {
+export function observe(ids: string[], to: string, action: "fetch" | { noticeTurn: string }): number {
   if (!ids.length) return 0;
   return change(() => {
     let count = 0;
@@ -311,9 +306,9 @@ export function observe(ids: string[], to: string, noticeTurn?: string): number 
       const o = stored(id);
       if (!o || o.to !== to || o.host !== "codex" || !o.origin || o.handledAt || o.direct || o.receipt) continue;
       if (o.state !== "queued" && o.state !== "unknown" && !o.dispatching) continue;
-      if (noticeTurn) {
-        if (o.noticeTurn === noticeTurn) continue;
-        save({ ...o, noticeTurn });
+      if (action !== "fetch") {
+        if (o.noticeTurn === action.noticeTurn) continue;
+        save({ ...o, noticeTurn: action.noticeTurn });
       } else {
         if (o.progress?.fetchedAt) continue;
         const at = new Date().toISOString();
