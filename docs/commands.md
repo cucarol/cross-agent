@@ -126,7 +126,7 @@ A receiver that finished the work before delivery can [acknowledge that key](#in
 
 For Codex, `--wait` runs a temporary read-only consultation in the target project. It has the question, attachments and local project instructions. Use `--with-history` when the answer depends on the selected chat. This copies its available history into the model context and can cost more. Neither mode adds a message or a new entry to the user's chat list. The original conversation will not remember the answer. If separate delivery fails, the request stays out of that conversation. Use ordinary `send` for work, decisions and handoffs that belong in the original chat.
 
-A program using `--as` keeps its Codex questions in the visible conversation. A queued answer must match the submitted message and its turn. A turn shared with another user message provides no answer to the program.
+A program using `--as` keeps its Codex questions in the visible conversation. If you edit a queued question in Codex, the edited question stays in your chat. The original sender sees `unknown` and gets no answer. A turn shared with another user message also provides no answer to the program.
 
 For a stopped Claude Code session or a headless agy conversation the runner keeps the result of its own invocation. For running Claude Code and open Antigravity conversations, cross-agent asks for a unique pair of tags around the reply. Only matching assistant text written after delivery began qualifies. A busy session may receive the question later or omit the tags. A finished turn without an `answer` does not establish what the recipient said. Direct answers are stored locally with the message status for seven days. They do not wake the sender when the sender has already left.
 
