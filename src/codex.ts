@@ -1,12 +1,12 @@
 import { spawn, spawnSync } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { createInterface } from "node:readline";
 import { codexCommand, queueCall, UnsupportedQueue, askCodex } from "./codex-server.ts";
 import { agentEnv } from "./agent-env.ts";
-import { digest, messageText, queuedResult, type TurnResult } from "./turn-result.ts";
+import { busyAt, digest, messageText, queuedResult, type TurnResult } from "./turn-result.ts";
 import { takeTurn } from "./turns.ts";
 import { type Session, UnconfirmedDelivery } from "./types.ts";
 import { matchesTicket, queuedOutcomes, readOutcome, type Queued, type QueueItem, type Step } from "./store.ts";
@@ -49,31 +49,6 @@ export function rolloutState(rolloutPath: string): "busy" | "idle" | "gone" {
   const file = plainPath(rolloutPath);
   if (!existsSync(file)) return "gone";
   return busyAt(file, statSync(file).size) ? "busy" : "idle";
-}
-
-// Tool output can be much larger than a block. Scan backwards to a lifecycle
-// event, overlapping the blocks by one marker. Never load the whole transcript.
-const openTurn = Buffer.from('"type":"event_msg","payload":{"type":"task_started"');
-const closeTurn = Buffer.from('"type":"event_msg","payload":{"type":"task_complete"');
-const abortTurn = Buffer.from('"type":"event_msg","payload":{"type":"turn_aborted"');
-
-export function busyAt(file: string, end: number): boolean {
-  const fd = openSync(file, "r");
-  try {
-    const block = Buffer.allocUnsafe(Math.min(end, 256 * 1024));
-    while (end > 0) {
-      const start = Math.max(0, end - block.length);
-      const buffer = block.subarray(0, readSync(fd, block, 0, end - start, start));
-      const lastStart = buffer.lastIndexOf(openTurn);
-      const lastEnd = Math.max(buffer.lastIndexOf(closeTurn), buffer.lastIndexOf(abortTurn));
-      if (lastStart !== lastEnd) return lastStart > lastEnd;
-      if (!start) break;
-      end = start + closeTurn.length - 1;
-    }
-    return false;
-  } finally {
-    closeSync(fd);
-  }
 }
 
 const columns = "*";

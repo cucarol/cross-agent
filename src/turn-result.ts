@@ -16,6 +16,31 @@ export function digest(text: string | null | undefined): string | undefined {
   return typeof text === "string" ? createHash("sha256").update(text).digest("hex") : undefined;
 }
 
+// Tool output can be much larger than a block. Scan backwards to a lifecycle
+// event, overlapping the blocks by one marker. Never load the whole transcript.
+const openTurn = Buffer.from('"type":"event_msg","payload":{"type":"task_started"');
+const closeTurn = Buffer.from('"type":"event_msg","payload":{"type":"task_complete"');
+const abortTurn = Buffer.from('"type":"event_msg","payload":{"type":"turn_aborted"');
+
+export function busyAt(file: string, end: number): boolean {
+  const fd = openSync(file, "r");
+  try {
+    const block = Buffer.allocUnsafe(Math.min(end, 256 * 1024));
+    while (end > 0) {
+      const start = Math.max(0, end - block.length);
+      const buffer = block.subarray(0, readSync(fd, block, 0, end - start, start));
+      const lastStart = buffer.lastIndexOf(openTurn);
+      const lastEnd = Math.max(buffer.lastIndexOf(closeTurn), buffer.lastIndexOf(abortTurn));
+      if (lastStart !== lastEnd) return lastStart > lastEnd;
+      if (!start) break;
+      end = start + closeTurn.length - 1;
+    }
+    return false;
+  } finally {
+    closeSync(fd);
+  }
+}
+
 const chunkBytes = 64 * 1024;
 // A line longer than this is skipped unread. A skipped mapping line leaves the result unknown, never another turn's.
 const maxLineBytes = 8 * 1024 * 1024;
