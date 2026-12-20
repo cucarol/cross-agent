@@ -1614,6 +1614,34 @@ test("an answer is available as soon as it arrives and a later abort still belon
   assert.equal(last.state, "aborted");
 });
 
+test("a question queued before upgrade can only return the answer to its saved original", async () => {
+  const { env, threadId, rollout } = fakeCodex();
+  const root = join(home, ".cross-agent");
+  mkdirSync(join(root, "outcomes"), { recursive: true });
+  const check = async (original) => {
+    const id = randomUUID(), turn_id = randomUUID();
+    const queue = { item: randomUUID(), clientId: id, rollout, offset: 0 };
+    writeFileSync(join(root, "outcomes", id + ".json"), JSON.stringify({
+      messageId: id, to: threadId, host: "codex", state: "queued", direct: true, queue,
+    }));
+    if (original) {
+      const dir = join(root, "messages", id);
+      mkdirSync(dir, { recursive: true });
+      writeFileSync(join(dir, "job.json"), JSON.stringify({ threadId, msgId: id, text: original }));
+    }
+    const event = (payload) => JSON.stringify({ type: "event_msg", payload: { turn_id, ...payload } }) + "\n";
+    const item = { type: "UserMessage", client_id: id, content: [{ type: "text", text: "actual question" }] };
+    appendFileSync(rollout, event({ type: "item_completed", item }) + event({ type: "task_complete", last_agent_message: "reply" }));
+    const r = await run(["status", id, "--json"], { env });
+    assert.equal(r.code, 0, r.stderr);
+    const { state, answer } = JSON.parse(r.stdout);
+    return { state, answer };
+  };
+  assert.deepEqual(await check("actual question"), { state: "done", answer: "reply" });
+  const unconfirmed = { state: "unknown", answer: undefined };
+  assert.deepEqual([await check("original question"), await check()], [unconfirmed, unconfirmed]);
+});
+
 test("a previous plugin's queued job can still be acknowledged without taking native user input", async () => {
   const { env, threadId, rollout } = fakeCodex();
   const id = randomUUID(),
