@@ -129,27 +129,33 @@ export async function removeQueued(threadId: string, queuedSubmissionId: string,
   return result.deleted;
 }
 
-async function addQueued(job: CodexJob, submission: { text: string; digest: string | undefined }, permit: () => boolean) {
-  const { text, digest: expectedDigest } = submission;
+async function addQueued(
+  job: CodexJob,
+  position: { rollout: string; offset: number },
+  permit: (queue: Queued) => boolean,
+) {
+  const text = queuedText(job);
+  const trace = { ...position, digest: digest(text) };
+  const intent = { ...trace, clientId: job.msgId };
   const params = { threadId: job.threadId, clientUserMessageId: job.msgId, input: [{ type: "text", text, text_elements: [] }] };
   try {
-    const result = await queueCall("add", params, permit);
+    const result = await queueCall("add", params, () => permit(intent));
     if (!result) return;
     const added = result.queuedSubmission;
     if (!added?.id || added.clientUserMessageId !== job.msgId) throw new UnconfirmedDelivery("Codex did not return the submitted message id.");
-    return { item: String(added.id), clientId: job.msgId };
+    return { ...intent, item: String(added.id) };
   } catch (e) {
     if (e instanceof UnconfirmedDelivery) {
       // A lost reply is recoverable only if the exact submission exists.
       // Reuse it so a confirmed correction takes effect without a second send.
       try {
-        const match = new CodexQueue(job.threadId).match({ clientId: job.msgId, digest: expectedDigest });
-        if (match.state === "queued") return { item: match.row.item, clientId: job.msgId };
+        const match = new CodexQueue(job.threadId).match(intent);
+        if (match.state === "queued") return { ...intent, item: match.row.item };
       } catch { /* No evidence. Preserve the original uncertainty. */ }
     }
     if (!(e instanceof UnsupportedQueue)) throw e;
     if (job.question) throw new Error("This Codex version cannot match a queued question to its reply. Nothing was sent.");
-    if (permit()) return { item: await legacyQueue(job.threadId, text) };
+    if (permit(trace)) return { ...trace, item: await legacyQueue(job.threadId, text) };
   }
 }
 
@@ -248,20 +254,15 @@ export async function deliverCodex(job: CodexJob, status: (s: Step) => void, log
     if (result !== "held") return result;
   }
   const offset = statSync(plainPath(t.rollout_path), { throwIfNoEntry: false })?.size ?? 0;
-  const text = queuedText(job);
-  const submission = { text, digest: digest(text) };
-  const trace = { rollout: t.rollout_path, offset, digest: submission.digest };
-  const intent = { clientId: job.msgId, ...trace };
-  const submitted = await addQueued(job, submission, () => permit(intent));
-  if (!submitted) return "skipped";
+  const queue = await addQueued(job, { rollout: t.rollout_path, offset }, permit);
+  if (!queue) return "skipped";
   const queuedAt = new Date().toISOString();
-  log(`queued as item ${submitted.item}`);
-  const queue = { ...submitted, ...trace };
+  log(`queued as item ${queue.item}`);
   let earlier: string[] | undefined;
   try {
     const origin = readOutcome(job.msgId)?.origin;
     if (origin) {
-      earlier = [...new CodexQueue(t.id).messages(submitted.item)]
+      earlier = [...new CodexQueue(t.id).messages(queue.item)]
         .filter(({ o }) => o.origin === origin && !o.handledAt).map(({ o }) => o.messageId);
     }
   } catch { /* The queue acceptance stands even if the snapshot is unavailable. */ }
