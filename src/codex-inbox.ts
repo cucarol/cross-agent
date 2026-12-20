@@ -77,5 +77,5 @@ export function reminder(input: Hook, command: string): string | undefined {
   if (!observe(notes.map(({ o }) => o.messageId), to, { noticeTurn: turn })) return;
   const kind = notes.some(({ o }) => o.progress?.supersedes) ? "A correction is waiting" : "New project messages are waiting";
   return kind + ". Before acting or reporting completion, check " + command +
-    " inbox --json. Respect later decisions. Only ack exact ids after handling them.";
+    " inbox --json. After verifying a replacement, ack the superseded id without executing it. Ack each other id only after handling it.";
 }

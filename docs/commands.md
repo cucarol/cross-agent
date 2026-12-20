@@ -213,7 +213,7 @@ Use `--for` in the receiving thread before acting on an ordinary note from anoth
 
 `cross-agent ack --as <program> --event <key> [--json]`
 
-Only the receiving session can acknowledge its own ordinary messages. Complete the work and save any required receipts first. Use the exact message id, or use the program and key even if the sender has yet to hand off the event. For the build example the receiver runs `cross-agent ack --as build --event run-42 --json`. A direct question still needs its requested answer.
+Only the receiving session can acknowledge its own ordinary messages. After verifying a replacement, acknowledge the superseded id without carrying out its instructions. For an active message, complete the work and save any required receipts first. Use the exact message id, or use the program and key even if the sender has yet to hand off the event. For the build example the receiver runs `cross-agent ack --as build --event run-42 --json`. A direct question still needs its requested answer.
 
 The JSON result contains `messageId`, `handledAt`, `removed` and `detail`. The first acknowledgement sets `handledAt`. A queued copy can be withdrawn from the Codex queue or an unclaimed Antigravity hook inbox. Only confirmed removal gives `removed: true`. Already running turns and messages in a host's private inbox stay with the host. Repeat acknowledgements keep the first timestamp. Exit 1 means the request was refused or could not be confirmed. Do not resend the original message.
 

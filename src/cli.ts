@@ -53,7 +53,7 @@ ${roomUsage}
 
   cross-agent ack <message id> [--json]
   cross-agent ack --as <program> --event <key> [--json]
-      Only the receiver can record successful handling, even before an event arrives.
+      Only the receiver can acknowledge a handled message or retire a superseded one.
       Withdraw a waiting copy where supported. Direct questions require their answer.
 
   cross-agent self [--json]
