@@ -260,12 +260,17 @@ export function markHandled(id: string, host: Host, to: string): Outcome {
 
 // Check after any wait for the host. A crash after this point has an uncertain delivery.
 export function beginHandoff(id: string, queue?: Queued): boolean {
-  return change(() => {
+  return change((db) => {
     const o = stored(id);
     if (!o) throw new Error("No record for the pending message.");
     if (o.handledAt) {
       const { pid, sender, dispatching, queue, ...rest } = o;
       save({ ...rest, ...handledEarly, at: new Date().toISOString() });
+      return false;
+    }
+    if (db.prepare("SELECT 1 FROM room_rounds, json_each(data, '$.was.requests') WHERE value ->> '$.messageId' = ?").get(id)) {
+      const { pid, sender, dispatching, queue, ...rest } = o;
+      save({ ...rest, state: "aborted", reason: "round-replaced", detail: "the user replaced this question before it was delivered", at: new Date().toISOString() });
       return false;
     }
     save({ ...o, queue, dispatching: true, at: new Date().toISOString() });

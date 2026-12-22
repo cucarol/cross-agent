@@ -18,7 +18,7 @@ const oldId = randomUUID();
 legacy.exec("PRAGMA user_version=1; CREATE TABLE messages(id TEXT PRIMARY KEY, address TEXT UNIQUE, updated INTEGER NOT NULL, data TEXT NOT NULL);");
 legacy.prepare("INSERT INTO messages VALUES (?,NULL,?,?)").run(oldId, Date.now(), JSON.stringify({ state: "done", answer: "UNRELATED" }));
 legacy.close();
-const { database, readOutcome, recordOutcome, sweep } = await import("../src/store.ts");
+const { beginHandoff, database, readOutcome, recordOutcome, sweep } = await import("../src/store.ts");
 const { ask, listRooms, markRead, readRoom } = await import("../src/rooms.ts");
 after(() => {
   database().close();
@@ -214,6 +214,22 @@ test("a member whose queued question quotes words that are then replaced is told
   await say(me, { roomId, to: [friend.id], question: "Start?" });
   assert.match(last(sent, friend).text, /replaced #2 by #5\.[^]*#5 User \(replaces #2, #4\)\n> GREEN/);
   assert.doesNotMatch(last(sent, friend).text, /BLUE|RED/);
+});
+
+test("replaced words are out of reach of a version that quotes every round, and are not delivered late", async () => {
+  const { sent, say } = fixture();
+  const { round: { roomId } } = await say(me, { to: [friend.id], question: "BLUE", own: "BLUE suits it" });
+  const { id } = last(sent, friend);
+  recordOutcome(id, { state: "pending" });
+  assert.equal(beginHandoff(id), true);
+  await say(me, { roomId, record: true, question: "RED", supersedes: 1 });
+  const row = JSON.parse(database().prepare("SELECT data FROM room_rounds WHERE room=? AND number=1").get(roomId).data);
+  assert.deepEqual([row.question, row.own, row.requests], ["(Replaced by #2.)", undefined, []]);
+  const [first] = readRoom(me, roomId, "all");
+  assert.deepEqual([first.question, first.own, first.requests[0].messageId], ["BLUE", "BLUE suits it", id]);
+  assert.equal(beginHandoff(id), false);
+  recordOutcome(id, { state: "done" });
+  assert.deepEqual([readOutcome(id).state, readOutcome(id).reason], ["aborted", "round-replaced"]);
 });
 
 test("a follow-up that requires the current room is refused after a pause or a switch, except as a retry", async () => {

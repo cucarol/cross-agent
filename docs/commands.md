@@ -175,7 +175,7 @@ Each session can follow one room, so an agent can look up which group its user i
 
 The old round and its answers stay readable, including answers that arrive later. Read marks it with `supersededBy`, the round whose words count now. The new round has `supersedes`, the round it named, and `replaces`, every earlier wording in that chain. Later questions no longer quote anything from the old round. A member who was given the old words is told once which round replaced them.
 
-A round can be replaced once. A second correction to it exits 1 with the reason `round-replaced` and names the current round, so that two sessions cannot overwrite each other unnoticed. Correct the current round instead.
+A round can be replaced once. A second correction to it exits 1 with the reason `round-replaced` and names the current round, so that two sessions cannot overwrite each other unnoticed. Correct the current round instead. If the old question had not reached a member yet, it is not delivered: its reply shows `aborted` with the same reason.
 
 ### Results
 

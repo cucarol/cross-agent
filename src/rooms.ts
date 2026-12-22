@@ -45,7 +45,8 @@ export type Delivery = {
 };
 
 function decode(row: Record<string, unknown>): Round {
-  return { ...JSON.parse(String(row.data)), roomId: row.room, number: row.number, id: row.id, created: row.created };
+  const { was, ...data } = JSON.parse(String(row.data));
+  return { ...data, ...was, roomId: row.room, number: row.number, id: row.id, created: row.created };
 }
 
 // Check the session as well as its host. The caller cannot supply either as a flag.
@@ -65,6 +66,13 @@ export function corrections(roomId: string) {
     for (const n of chain) supersededBy.set(n, Number(row.number));
   }
   return { replaces, supersededBy };
+}
+
+// Sessions keep running the plugin version they started with, and versions before 0.8 quote every round as
+// current. Moving the old words and requests under `was` leaves those versions only the pointer to quote.
+function retire({ id, question, own, requests }: Round, by: number) {
+  const moved = { question: `(Replaced by #${by}.)`, own: null, requests: [], was: { question, own, requests } };
+  database().prepare("UPDATE room_rounds SET data=json_patch(data, ?) WHERE id=?").run(JSON.stringify(moved), id);
 }
 
 export const numbers = (list: number[]) => list.map((n) => "#" + n).join(", ");
@@ -259,6 +267,7 @@ export async function ask(me: Member, input: Ask, io: Delivery) {
       });
       const data = { from: me.id, question, own, members, requests, fingerprint, supersedes };
       db.prepare("INSERT INTO room_rounds (id,room,number,created,data) VALUES (?,?,?,?,?)").run(id, roomId, number, created, JSON.stringify(data));
+      if (target) retire(target, number);
       if (input.follow) followRoom(me, roomId);
       return { round: { id, roomId, number, created, ...data, replaces } as Round, reused: false };
     });
