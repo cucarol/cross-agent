@@ -18,8 +18,9 @@ export type Round = {
   own?: string;
   requests: Request[];
   fingerprint: string;
-  // The round this one was written to correct, and the round whose words count now.
   supersedes?: number;
+  // Derived on read: every earlier round these words replace, and the round whose words count now.
+  replaces?: number[];
   supersededBy?: number;
 };
 
@@ -53,15 +54,22 @@ function decode(row: Record<string, unknown>): Round {
 const hasMember = `EXISTS (SELECT 1 FROM json_each(data, '$.members')
   WHERE value ->> '$.id' = ? AND value ->> '$.host' = ?)`;
 
-// Each corrected round, with the round whose words count now. A correction can only name a round that
-// is still current, so every chain is a single line and its end does not depend on who asks.
-export function replacements(roomId: string): Map<number, number> {
-  const current = new Map<number, number>();
+// A correction can only name a round that is still current, so every chain is a single line.
+export function corrections(roomId: string) {
+  const replaces = new Map<number, number[]>();
+  const supersededBy = new Map<number, number>();
   const rows = database().prepare(`SELECT number, data ->> '$.supersedes' AS old FROM room_rounds
-    WHERE room = ? AND data ->> '$.supersedes' IS NOT NULL ORDER BY number DESC`).all(roomId);
-  for (const { number, old } of rows) current.set(Number(old), current.get(Number(number)) ?? Number(number));
-  return current;
+    WHERE room = ? AND data ->> '$.supersedes' IS NOT NULL ORDER BY number`).all(roomId);
+  for (const row of rows) {
+    const old = Number(row.old);
+    const chain = [...(replaces.get(old) ?? []), old];
+    replaces.set(Number(row.number), chain);
+    for (const n of chain) supersededBy.set(n, Number(row.number));
+  }
+  return { replaces, supersededBy };
 }
+
+export const numbers = (list: number[]) => list.map((n) => "#" + n).join(", ");
 
 export function listRooms(me: Member) {
   const preview = database().prepare("SELECT substr(data ->> 'question', 1, 120) AS text FROM room_rounds WHERE room=? AND number=?");
@@ -77,7 +85,7 @@ export function listRooms(me: Member) {
     const first = Number(r.first);
     return {
       roomId, members: JSON.parse(String(r.members)) as Member[],
-      topic: String(preview.get(roomId, replacements(roomId).get(first) ?? first)?.text),
+      topic: String(preview.get(roomId, corrections(roomId).supersededBy.get(first) ?? first)?.text),
       number: Number(r.number), question: String(r.question), at: new Date(Number(r.created)).toISOString(),
     };
   });
@@ -88,13 +96,9 @@ export function readRoom(me: Member, roomId: string, which?: number | "all"): Ro
   const rows = database().prepare(`SELECT * FROM room_rounds
     WHERE room = ? AND ${hasMember} AND (? IS NULL OR number = ?) ORDER BY number DESC LIMIT ?`)
     .all(roomId, me.id, me.host, number, number, which === undefined ? 3 : -1);
-  if (!rows.length) throw new Error("No such room or round for this session in the last seven days.");
-  const current = replacements(roomId);
-  return rows.reverse().map((row) => {
-    const round = decode(row);
-    const supersededBy = current.get(round.number);
-    return supersededBy === undefined ? round : { ...round, supersededBy };
-  });
+  if (!rows.length) throw new Refused("No such room or round for this session in the last seven days.", "room-not-found");
+  const { replaces, supersededBy } = corrections(roomId);
+  return rows.reverse().map(decode).map((r) => ({ ...r, replaces: replaces.get(r.number), supersededBy: supersededBy.get(r.number) }));
 }
 
 // Lines this session has already been shown by a command, so a later question does not repeat them.
@@ -121,6 +125,8 @@ type History = { selected: string[]; quoted: string[]; corrected: string[]; omit
 // A corrected round stays readable but is never quoted: a late answer to it is not a current opinion.
 function context(rounds: Round[], recipients: Member[], inspect: Delivery["inspect"]) {
   const known = new Map(recipients.map((m) => [m.id, new Set<string>()]));
+  // Everything addressed to a member, even if it still waits in a queue and may be read later.
+  const sent = new Map(recipients.map((m) => [m.id, new Set<string>()]));
   if (rounds.length)
     for (const { session, line } of database().prepare("SELECT session, line FROM room_read WHERE room=?").all(rounds[0].roomId))
       known.get(String(session))?.add(String(line));
@@ -133,6 +139,7 @@ function context(rounds: Round[], recipients: Member[], inspect: Delivery["inspe
     for (const { to, messageId, included } of r.requests) {
       const o = inspect(messageId);
       if (o?.answer) lines.push({ id: messageId, round: r, author: to, text: o.answer });
+      for (const key of [id, ...included]) sent.get(to)?.add(key);
       const seen = known.get(to);
       // The user can still edit or delete a queued question, so only a turn that took it counts.
       if (seen && o && (o.answer || ["delivered", "started", "done"].includes(o.state))) {
@@ -144,11 +151,11 @@ function context(rounds: Round[], recipients: Member[], inspect: Delivery["inspe
   const byNumber = new Map(rounds.map((r) => [r.number, r]));
   return (to: string): History => {
     const seen = known.get(to)!;
-    // Corrections to words this member was given and has not been told about. Their new words go first.
+    const old = new Set([...seen, ...sent.get(to)!]);
+    // Corrections to words this member has or will read, and has not been told about. Their new words go first.
     const corrected = rounds.filter((r) => {
       const now = r.supersededBy === undefined ? undefined : byNumber.get(r.supersededBy);
-      return now && !seen.has(now.id) &&
-        (r.requests.some((q) => q.to === to) || lines.some((l) => l.round === r && (l.author === to || seen.has(l.id))));
+      return now && !seen.has(now.id) && lines.some((l) => l.round === r && (l.author === to || old.has(l.id)));
     });
     const urgent = new Set(corrected.map((r) => byNumber.get(r.supersededBy!)!.id));
     const unread = lines.filter((l) => l.round.supersededBy === undefined && l.author !== to && !seen.has(l.id)).reverse();
@@ -156,9 +163,9 @@ function context(rounds: Round[], recipients: Member[], inspect: Delivery["inspe
     let remaining = 3600;
     let omitted: number | undefined;
     for (const line of [...unread.filter((l) => urgent.has(l.id)), ...unread.filter((l) => !urgent.has(l.id))]) {
-      const { number, supersedes } = line.round;
+      const { number, replaces } = line.round;
       const who = line.author ? speaker(rounds[0].members, line.author) : "User";
-      let block = `#${number} ${who}${supersedes && !line.author ? ` (replaces #${supersedes})` : ""}\n> ${line.text.replaceAll("\n", "\n> ")}`;
+      let block = `#${number} ${who}${replaces && !line.author ? ` (replaces ${numbers(replaces)})` : ""}\n> ${line.text.replaceAll("\n", "\n> ")}`;
       if (block.length > remaining || block.length > 1600) {
         omitted ??= number;
         if (remaining < 200) break;
@@ -176,7 +183,7 @@ function context(rounds: Round[], recipients: Member[], inspect: Delivery["inspe
   };
 }
 
-function prompt(r: Round, history: History, replaced: number[]) {
+function prompt(r: Round, history: History) {
   const lines = [
     `Shared discussion ${r.roomId} · #${r.number} via ${speaker(r.members, r.from)}`,
     r.members.map((m) => speaker(r.members, m.id)).join(" · "),
@@ -185,7 +192,7 @@ function prompt(r: Round, history: History, replaced: number[]) {
   if (history.corrected.length) lines.push("", `The user has since replaced ${history.corrected.join(", ")}.`);
   if (history.quoted.length) lines.push("", "Earlier comments, for context only:", ...history.quoted);
   if (history.omitted) lines.push(`Some context shortened. If needed, use cross-agent room read ${r.roomId} --round ${history.omitted}.`);
-  lines.push("", `User · #${r.number}${replaced.length ? ` (replaces ${replaced.map((n) => "#" + n).join(", ")})` : ""}`, r.question);
+  lines.push("", `User · #${r.number}${r.replaces ? ` (replaces ${numbers(r.replaces)})` : ""}`, r.question);
   return lines.join("\n");
 }
 
@@ -227,15 +234,14 @@ export async function ask(me: Member, input: Ask, io: Delivery) {
     const last = rounds.at(-1)?.number;
     const number = (last ?? 0) + 1;
     const target = rounds.find((r) => r.number === supersedes);
-    // The words being replaced, including any that the target itself had replaced.
-    const replaced = target ? rounds.filter((r) => r === target || r.supersededBy === target.number) : [];
+    const replaces = target && [...(target.replaces ?? []), target.number];
     const group = rounds[0]?.members;
     const peers = input.record ? [] : targets(me, input.to, group, io.resolve);
     if (!peers.length && !(group && (own || input.record)))
       throw new Error("Choose another session with --to. To add the user's words without asking anyone, use room note.");
     const members = group ?? [me, ...peers];
     const roomId = input.roomId ?? randomUUID();
-    const forMember = context(rounds.map((r) => (replaced.includes(r) ? { ...r, supersededBy: number } : r)), peers, io.inspect);
+    const forMember = context(rounds.map((r) => (replaces?.includes(r.number) ? { ...r, supersededBy: number } : r)), peers, io.inspect);
     const tasks = peers.map((peer) => ({ peer, messageId: randomUUID(), history: forMember(peer.id) }));
     const result = change((db) => {
       const concurrent = existing();
@@ -257,13 +263,11 @@ export async function ask(me: Member, input: Ask, io: Delivery) {
       const data = { from: me.id, question, own, members, requests, fingerprint, supersedes };
       db.prepare("INSERT INTO room_rounds (id,room,number,created,data) VALUES (?,?,?,?,?)").run(id, roomId, number, created, JSON.stringify(data));
       if (input.follow) followRoom(me, roomId);
-      return { round: { id, roomId, number, created, ...data } as Round, reused: false };
+      return { round: { id, roomId, number, created, ...data, replaces } as Round, reused: false };
     });
     if (!result) continue;
-    if (!result.reused) {
-      const numbers = replaced.map((r) => r.number);
-      await Promise.all(tasks.map(({ peer, messageId, history }) => io.send(peer, messageId, prompt(result.round, history, numbers), files)));
-    }
+    if (!result.reused)
+      await Promise.all(tasks.map(({ peer, messageId, history }) => io.send(peer, messageId, prompt(result.round, history), files)));
     return result;
   }
 }

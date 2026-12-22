@@ -167,13 +167,13 @@ Note records the user's words as a round without asking anyone. The other member
 
 Each session can follow one room, so an agent can look up which group its user is talking with. Only `start --follow`, `follow` and `pause` in that session change it. Receiving a question, answering or reading does not.
 
-`current` prints the room with `paused`, or `null` in JSON when there is none. `ask` and `note` always name their room. With `--following` they check the choice in the same transaction that records the round. After a pause, a switch or an expiry they exit 1 with the reason `room-not-followed`, and nothing is sent. Without `--following` they work in any room of this session. The choice lasts seven days from the latest round at the time, or from the last question or note sent with `--following`.
+`current` prints the room with `paused`, or `null` in JSON when there is none. `ask` and `note` always name their room. With `--following` they check the choice in the same transaction that records the round. After a pause, a switch or an expiry they exit 1 with the reason `room-not-followed`, or `room-not-found` once the room itself has expired, and nothing is sent. Without `--following` they work in any room of this session. The choice lasts seven days from the latest round at the time, or from the last question or note sent with `--following`.
 
 ### Corrections
 
 `--supersedes <round>` states that the user's new words replace those of an earlier round in the same room. Any member can correct any round. cross-agent never infers a correction from the wording.
 
-The old round and its answers stay readable, including answers that arrive later. Read marks it with `supersededBy`, the round whose words count now. The new round has `supersedes`. Later questions no longer quote anything from the old round. A member who was given the old words is told once which round replaced them.
+The old round and its answers stay readable, including answers that arrive later. Read marks it with `supersededBy`, the round whose words count now. The new round has `supersedes`, the round it named, and `replaces`, every earlier wording in that chain. Later questions no longer quote anything from the old round. A member who was given the old words is told once which round replaced them.
 
 A round can be replaced once. A second correction to it exits 1 with the reason `round-replaced` and names the current round, so that two sessions cannot overwrite each other unnoticed. Correct the current round instead.
 
@@ -181,7 +181,7 @@ A round can be replaced once. A second correction to it exits 1 with the reason 
 
 Read returns the last three rounds in chronological order, a numbered round with `--round`, or all retained rounds with `--all`. A wait on read follows the newest selected round. Neither reading nor receiving an answer starts another turn.
 
-The JSON for each round has `id`, `number`, `at`, `from`, `question`, optional `own`, `supersedes` and `supersededBy`, and `replies`. Each reply identifies the member (`to`), its `messageId`, delivery `state`, and any `answer`, `detail` or refusal `reason`. Use the session ids in `members` to identify speakers. A delivery state alone does not imply an answer.
+The JSON for each round has `id`, `number`, `at`, `from`, `question`, optional `own`, `supersedes`, `replaces` and `supersededBy`, and `replies`. Each reply identifies the member (`to`), its `messageId`, delivery `state`, and any `answer`, `detail` or refusal `reason`. Use the session ids in `members` to identify speakers. A delivery state alone does not imply an answer.
 
 Start and ask exit 0 when every requested answer is available, 1 if any delivery failed, was held or was interrupted, and 3 for other outstanding answers. Check each result even on exit 1. Use `room read` for the same round to pick up late replies. A successful list or read exits 0 regardless of delivery states.
 

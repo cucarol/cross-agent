@@ -134,7 +134,7 @@ test("a member away for many rounds learns which words were replaced, once", asy
   await say(me, { roomId, to: [friend.id], question: "Back to you." });
   const { text } = last(sent, friend);
   assert.match(text, /The user has since replaced #1 by #3\./);
-  assert.match(text, /#3 User \(replaces #2\)\n> RIGHT/);
+  assert.match(text, /#3 User \(replaces #1, #2\)\n> RIGHT/);
   assert.doesNotMatch(text, /WRONG|NEARLY/);
   assert.ok(text.length < 4400, String(text.length));
   assert.deepEqual(readRoom(other, roomId, "all").slice(0, 3).map((r) => r.supersededBy), [3, 3, undefined]);
@@ -194,6 +194,21 @@ test("a question still in a queue is not taken as read, and what a member read i
   await say(friend, { roomId, to: [me.id], question: "What do you think?" });
   assert.match(last(sent, me).text, /NOT YET READ/);
   assert.doesNotMatch(last(sent, me).text, /READ ALREADY|FIRST|SECOND/);
+});
+
+test("a member whose queued question quotes words that are then replaced is told", async () => {
+  const { sent, say } = fixture();
+  const { round: { roomId } } = await say(me, { to: [friend.id, other.id], question: "seed" });
+  await say(me, { roomId, to: [other.id], question: "BLUE" });
+  await say(me, { roomId, to: [friend.id], question: "Any concerns?" });
+  assert.match(last(sent, friend).text, /BLUE/);
+  recordOutcome(last(sent, friend).id, { state: "queued" });
+  await say(me, { roomId, record: true, question: "RED", supersedes: 2 });
+  await say(me, { roomId, record: true, question: "GREEN", supersedes: 4 });
+  for (let i = 0; i < 4; i++) await say(me, { roomId, record: true, question: "long ".repeat(250) });
+  await say(me, { roomId, to: [friend.id], question: "Start?" });
+  assert.match(last(sent, friend).text, /replaced #2 by #5\.[^]*#5 User \(replaces #2, #4\)\n> GREEN/);
+  assert.doesNotMatch(last(sent, friend).text, /BLUE|RED/);
 });
 
 test("a follow-up that requires the current room is refused after a pause or a switch, except as a retry", async () => {

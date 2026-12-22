@@ -2,7 +2,7 @@ import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { messageIdPattern } from "./receipts.ts";
 import { currentRoom, followRoom, pauseRoom, type Focus } from "./room-focus.ts";
-import { ask, listRooms, markRead, readRoom, replacements, type Delivery, type Member, type Round } from "./rooms.ts";
+import { ask, listRooms, corrections, markRead, numbers, readRoom, type Delivery, type Member, type Round } from "./rooms.ts";
 import { detectSender } from "./sender.ts";
 import { Refused } from "./types.ts";
 
@@ -81,8 +81,8 @@ async function report(round: Round, io: Delivery, until: number) {
     const { state, detail, error, reason, answer } = result;
     return { to, messageId, state, answer, detail: error ?? detail, reason };
   }));
-  const { id, number, created, from, question, own, supersedes } = round;
-  return { id, number, at: new Date(created).toISOString(), from, question, own, supersedes, supersededBy: undefined as number | undefined, replies };
+  const { id, number, created, from, question, own, supersedes, replaces } = round;
+  return { id, number, at: new Date(created).toISOString(), from, question, own, supersedes, replaces, supersededBy: undefined as number | undefined, replies };
 }
 
 function focusReport(me: Member, focus: Focus | undefined) {
@@ -121,14 +121,14 @@ export async function roomCommand(args: string[], io: Delivery) {
     const { roomId, members } = selected[0];
     const rounds = await Promise.all(selected.map((r, i) => report(r, io, i === selected.length - 1 ? p.until : 0)));
     // A correction may have arrived during the wait.
-    const current = replacements(roomId);
-    for (const r of rounds) r.supersededBy = current.get(r.number);
+    const { supersededBy } = corrections(roomId);
+    for (const r of rounds) r.supersededBy = supersededBy.get(r.number);
     if (p.json) console.log(JSON.stringify({ roomId, members, rounds, reused }));
     else {
       const label = (who: string) => members.find((m) => m.id === who)!.host + " " + who;
       console.log(`Room ${roomId}${reused ? " (already asked)" : ""}`);
       for (const r of rounds) {
-        const link = r.supersededBy ? ` (replaced by #${r.supersededBy})` : r.supersedes ? ` (replaces #${r.supersedes})` : "";
+        const link = r.supersededBy ? ` (replaced by #${r.supersededBy})` : r.replaces ? ` (replaces ${numbers(r.replaces)})` : "";
         console.log(`#${r.number} via ${label(r.from)}${link}\n${r.question}`);
         if (r.own) console.log(`${label(r.from)}  ${r.own}`);
         for (const reply of r.replies) console.log(`${label(reply.to)}  ${reply.answer ?? [reply.state, reply.detail].filter(Boolean).join(" · ")}`);

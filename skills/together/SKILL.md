@@ -33,7 +33,7 @@ Answer everything else only here: an aside, a new topic, something private, or a
 
 If a message mixes an aside with something for the group, send only the sentences meant for the group, word for word, and answer the rest here.
 
-If you no longer know which room this chat follows, run `room current --json`. When the user wants to stop or talk privately, run `room pause`, and resume with `room follow <room-id>` only when they ask. If a command is refused with `room-not-followed`, nothing was sent. Ask the user. Leave out `--following` only when the user names a room for a single message.
+If you no longer know which room this chat follows, run `room current --json`. When the user wants to stop or talk privately, run `room pause`, and resume with `room follow <room-id>` only when they ask. If a command is refused with `room-not-followed` or `room-not-found`, nothing was sent. Ask the user. Leave out `--following` only when the user names a room for a single message.
 
 - Pass the words you send unchanged. Use `-` and stdin for several lines. Attach only files the user chose, with `--file`.
 - Put your own short view in `--own`. The others answer without seeing it first. Keep private chat history out of both.
