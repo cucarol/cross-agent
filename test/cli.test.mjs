@@ -2158,6 +2158,54 @@ test("room speakers are independent when one is held and one is offline", async 
   }
 });
 
+test("the same Mesh can narrow recipients without changing membership or exposing the closed part later", async () => {
+  const me = randomUUID(), left = randomUUID(), right = randomUUID();
+  for (const id of [left, right]) writeAgyConversation("antigravity", id, { title: "Recipient" });
+  const hub = await agyHub({ [left]: "RUN_STATE_IDLE", [right]: "RUN_STATE_IDLE" });
+  const deliveries = () => hub.got.filter(r => r.path.endsWith("/SendAgentMessage")).map(r => r.body.content);
+  const room = async (args, code = 0, env = { CODEX_THREAD_ID: me }) => {
+    const r = await run(["room", ...args, "--json"], {env});
+    assert.equal(r.code, code, r.stderr + r.stdout);
+    return JSON.parse(r.stdout);
+  };
+  try {
+    const outsider = { ANTIGRAVITY_CONVERSATION_ID: right };
+    const group = await room(["create", "Studio", "--to", left, "--to", right]);
+    const id = group.roomId;
+    assert.equal(group.number, 0);
+    assert.equal(group.name, "Studio");
+    assert.deepEqual((await room(["read", id])).rounds, []);
+    assert.equal(await room(["current"], 0, outsider), null);
+    assert.equal(deliveries().length, 0);
+    await room(["ask", id, "--following", "Talk with the left side."], 3);
+    assert.equal((await room(["create", "Studio", "--to", left], 1)).reason, "room-roster-mismatch");
+    const change = await room(["channels", id, "--off", right]);
+    assert.equal(change.revision, 1);
+    assert.equal((await room(["channels", id, "--off", right])).revision, 1);
+    assert.equal((await room(["channels", id, "--only", left.slice(0, 7)], 2)).reason, "room-usage");
+    assert.equal((await room(["channels", id, "--on", right, "--none"], 2)).reason, "room-usage");
+    assert.equal((await room(["ask", id, "--to", right, "A closed recipient"], 1)).reason, "room-channel-off");
+    const text = "  PRIVATE_SKETCH\n  second line  ";
+    const limited = await room(["ask", id, "--following", text], 3);
+    assert.deepEqual(limited.rounds[0].audience.map(m => m.id), [me, left]);
+    assert.equal((await room(["read", id, "--round", "2"], 1, outsider)).reason, "room-not-found");
+    assert.equal((await room(["list"], 0, outsider))[0].question, "Talk with the left side.");
+    const other = await room(["channels", id], 0, outsider);
+    assert.ok(other.channels.every(c => c.enabled));
+    await room(["pause"]);
+    assert.deepEqual((await room(["follow", id])).channels.map(c => c.enabled), [true, false]);
+    await room(["channels", id, "--all"]);
+    await room(["ask", id, "--following", "Together again."], 3);
+    const messages = deliveries();
+    assert.equal(messages.length, 5);
+    assert.equal(messages.filter(t => t.includes("PRIVATE_SKETCH")).length, 1);
+    assert.ok(messages[2].includes(text));
+    const reopened = await room(["read", id, "--all"], 0, outsider);
+    assert.doesNotMatch(JSON.stringify(reopened), /PRIVATE_SKETCH/);
+    assert.deepEqual(reopened.rounds.map(r => r.number), [1, 3]);
+  } finally { hub.close(); }
+});
+
 test("a session keeps talking in the room its user chose until they pause it, and can correct a round", async () => {
   const me = randomUUID(), gemini = randomUUID();
   writeAgyConversation("antigravity", gemini, { title: "Room member" });

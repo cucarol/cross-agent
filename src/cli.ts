@@ -8,6 +8,7 @@ import { instruction, receipt, type Receipt } from "./answers.ts";
 import { type ClaudeJob, claudeTranscript, claudeEntrypoint, claudeExe, claudeLogin, deliverClaudeHeadless, findClaude, listClaude, readRecord, sendClaude } from "./claude.ts";
 import { type CodexJob, deliverCodex, findThreads, listCodex } from "./codex.ts";
 import { acknowledge, eventKey, inbox, messageIdPattern, outcome, withdraw } from "./receipts.ts";
+import { hostAction } from "./mesh-host.ts";
 import { roomCommand, roomUsage } from "./room-command.ts";
 import type { Delivery } from "./rooms.ts";
 import { detectSender } from "./sender.ts";
@@ -88,7 +89,7 @@ function composeBody(text: string, from: Sender, header: boolean, files: string[
     const who = from.id ? `${from.name} (${hostLabel[from.host!]} session ${from.id})` : from.name;
     parts.push(`Message from ${who}, sent with cross-agent${stamp ?? ""}:`, "");
   }
-  parts.push(stamp ? text : text.trim());
+  parts.push(text);
   if (files.length) {
     parts.push("", "Attached files (open them by path; they are removed once this turn ends):");
     for (const f of files) parts.push(`- ${f}`);
@@ -618,6 +619,7 @@ export async function main(argv: string[]): Promise<number> {
     sweep();
     noteAgyShell();
     if (cmd === "list") return await list(args);
+    if (cmd === "mesh-host") return await hostAction(args, roomDelivery());
     if (cmd === "room") return await roomCommand(args, roomDelivery());
     if (cmd === "self") return self(args);
     if (cmd === "status") return status(args);

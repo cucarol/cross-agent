@@ -2,8 +2,12 @@ import { createHash, randomUUID } from "node:crypto";
 import { statSync } from "node:fs";
 import { resolve } from "node:path";
 import { followRoom, requireFollowing } from "./room-focus.ts";
-import { change, database, reserveMessage, type Step } from "./store.ts";
+import { audienceFor, requireChannels } from "./room-channels.ts";
+import { catalogMember, roomInfo } from "./room-names.ts";
+import { change, database, outcomeKeepMs, reserveMessage, type Step } from "./store.ts";
 import { Refused, type Session } from "./types.ts";
+
+export { roomInfo } from "./room-names.ts";
 
 export type Member = Pick<Session, "id" | "host">;
 type Request = { to: string; messageId: string; included: string[] };
@@ -13,6 +17,7 @@ export type Round = {
   number: number;
   created: number;
   members: Member[];
+  audience?: Member[];
   from: string;
   question: string;
   own?: string;
@@ -36,6 +41,8 @@ export type Ask = {
   follow?: boolean;
   following?: boolean;
   opinions?: "none" | number;
+  meshLease?: number;
+  channelRevision?: number;
 };
 
 export type Delivery = {
@@ -45,21 +52,22 @@ export type Delivery = {
   wait: (messageId: string, until: number) => Promise<Step>;
 };
 
-function decode(row: Record<string, unknown>): Round {
-  const { was, ...data } = JSON.parse(String(row.data));
-  return { ...data, ...was, roomId: row.room, number: row.number, id: row.id, created: row.created };
-}
-
-// Check the session as well as its host. The caller cannot supply either as a flag.
-const hasMember = `EXISTS (SELECT 1 FROM json_each(data, '$.members')
+// In Mesh the roster belongs to the group. The recipients of a particular line are fixed at
+// send time. Clients that only recognize "members" cannot read or re-quote those lines.
+const visible = `EXISTS (SELECT 1 FROM json_each(coalesce(data -> '$.audience',data -> '$.members'))
   WHERE value ->> '$.id' = ? AND value ->> '$.host' = ?)`;
 
+function decode(row: Record<string, unknown>, members: Member[]): Round {
+  const { was, ...data } = JSON.parse(String(row.data));
+  return { ...data, ...was, members, roomId: row.room, number: row.number, id: row.id, created: row.created };
+}
+
 // A correction can only name a round that is still current, so every chain is a single line.
-export function corrections(roomId: string) {
+export function corrections(me: Member, roomId: string) {
   const replaces = new Map<number, number[]>();
   const supersededBy = new Map<number, number>();
   const rows = database().prepare(`SELECT number, data ->> '$.supersedes' AS old FROM room_rounds
-    WHERE room = ? AND data ->> '$.supersedes' IS NOT NULL ORDER BY number`).all(roomId);
+    WHERE room = ? AND data ->> '$.supersedes' IS NOT NULL AND ${visible} ORDER BY number`).all(roomId, me.id, me.host);
   for (const row of rows) {
     const old = Number(row.old);
     const chain = [...(replaces.get(old) ?? []), old];
@@ -79,33 +87,38 @@ function retire({ id, question, own, requests }: Round, by: number) {
 export const numbers = (list: number[]) => list.map((n) => "#" + n).join(", ");
 
 export function listRooms(me: Member) {
-  const preview = database().prepare("SELECT substr(data ->> 'question', 1, 120) AS text FROM room_rounds WHERE room=? AND number=?");
-  const rows = database().prepare(`
-    SELECT room, number, created, data -> 'members' AS members,
-      substr(data ->> 'question', 1, 120) AS question,
+  const db = database();
+  const preview = db.prepare("SELECT substr(data ->> 'question', 1, 120) AS text FROM room_rounds WHERE room=? AND number=?");
+  const latest = db.prepare(`SELECT number, created, substr(data ->> 'question',1,120) AS question FROM room_rounds
+    WHERE room=? AND ${visible} ORDER BY number DESC LIMIT 1`);
+  const rows = db.prepare(`
+    SELECT room, name, members, (SELECT created FROM room_names WHERE room = r.room) AS started,
       (SELECT min(first.number) FROM room_rounds first WHERE first.room = r.room) AS first
-    FROM room_rounds r WHERE ${hasMember}
-      AND number = (SELECT max(last.number) FROM room_rounds last WHERE last.room = r.room)
-    ORDER BY created DESC`).all(me.id, me.host);
+    FROM room_catalog r WHERE activity > ? AND ${catalogMember}`).all(Date.now() - outcomeKeepMs, me.id, me.host);
   return rows.map((r) => {
     const roomId = String(r.room);
     const first = Number(r.first);
+    const name = r.name === null ? undefined : String(r.name);
+    const last = latest.get(roomId, me.id, me.host);
     return {
       roomId, members: JSON.parse(String(r.members)) as Member[],
-      topic: String(preview.get(roomId, corrections(roomId).supersededBy.get(first) ?? first)?.text),
-      number: Number(r.number), question: String(r.question), at: new Date(Number(r.created)).toISOString(),
+      ...(name !== undefined && { name }),
+      topic: name ?? String(preview.get(roomId, corrections(me,roomId).supersededBy.get(first) ?? first)?.text),
+      number: Number(last?.number ?? 0), question: String(last?.question ?? ""), at: new Date(Number(last?.created ?? r.started)).toISOString(),
     };
-  });
+  }).sort((a,b) => b.at.localeCompare(a.at));
 }
 
 export function readRoom(me: Member, roomId: string, which?: number | "all"): Round[] {
+  const group = roomInfo(me,roomId);
   const number = typeof which === "number" ? which : null;
   const rows = database().prepare(`SELECT * FROM room_rounds
-    WHERE room = ? AND ${hasMember} AND (? IS NULL OR number = ?) ORDER BY number DESC LIMIT ?`)
+    WHERE room=? AND ${visible} AND (? IS NULL OR number=?) ORDER BY number DESC LIMIT ?`)
     .all(roomId, me.id, me.host, number, number, which === undefined ? 3 : -1);
-  if (!rows.length) throw new Refused("No such room or round for this session in the last seven days.", "room-not-found");
-  const { replaces, supersededBy } = corrections(roomId);
-  return rows.reverse().map(decode).map((r) => ({ ...r, replaces: replaces.get(r.number), supersededBy: supersededBy.get(r.number) }));
+  if (!rows.length && number !== null) throw new Refused("No such room or round for this session in the last seven days.", "room-not-found");
+  const { replaces, supersededBy } = corrections(me,roomId);
+  return rows.reverse().map(row => decode(row, group.members))
+    .map(r => ({ ...r, replaces: replaces.get(r.number), supersededBy: supersededBy.get(r.number) }));
 }
 
 // Lines this session has already been shown by a command, so a later question does not repeat them.
@@ -130,7 +143,9 @@ type History = { selected: string[]; quoted: string[]; corrected: string[]; omit
 // A reply may appear after several later questions. Remember which individual
 // messages travelled to each member, never a high-water mark for the room.
 // A corrected round stays readable but is never quoted: a late answer to it is not a current opinion.
-function context(rounds: Round[], recipients: Member[], inspect: Delivery["inspect"], opinions: Ask["opinions"]) {
+function context(rounds: Round[], recipients: Member[], inspect: Delivery["inspect"], input: Ask) {
+  const direct = input.meshLease !== undefined;
+  const opinions = direct ? "none" : input.opinions;
   const known = new Map(recipients.map((m) => [m.id, new Set<string>()]));
   // Everything addressed to a member, even if it still waits in a queue and may be read later.
   const sent = new Map(recipients.map((m) => [m.id, new Set<string>()]));
@@ -144,7 +159,9 @@ function context(rounds: Round[], recipients: Member[], inspect: Delivery["inspe
     known.get(r.from)?.add(id);
     if (r.own) lines.push({ id: id + "/own", round: r, author: r.from, text: r.own });
     for (const { to, messageId, included } of r.requests) {
-      const o = inspect(messageId);
+      // Direct text already has its own place in the recipient’s queue. Never quote it again
+      // or inspect earlier answers on that path. Corrections and new notes still travel.
+      const o = direct ? undefined : inspect(messageId);
       if (o?.answer) lines.push({ id: messageId, round: r, author: to, text: o.answer });
       for (const key of [id, ...included]) sent.get(to)?.add(key);
       const seen = known.get(to);
@@ -157,16 +174,18 @@ function context(rounds: Round[], recipients: Member[], inspect: Delivery["inspe
   }
   const byNumber = new Map(rounds.map((r) => [r.number, r]));
   return (to: string): History => {
+    const canRead = (r: Round) => !r.audience || r.audience.some(m => m.id === to);
     const seen = known.get(to)!;
     const old = new Set([...seen, ...sent.get(to)!]);
+    const skip = direct ? old : seen;
     // Corrections to words this member has or will read, and has not been told about. Their new words go first.
     const corrected = rounds.filter((r) => {
       const now = r.supersededBy === undefined ? undefined : byNumber.get(r.supersededBy);
-      return now && !seen.has(now.id) && lines.some((l) => l.round === r && (l.author === to || old.has(l.id)));
+      return now && canRead(r) && canRead(now) && !skip.has(now.id) && lines.some((l) => l.round === r && (l.author === to || old.has(l.id)));
     });
     const urgent = new Set(corrected.map((r) => byNumber.get(r.supersededBy!)!.id));
     const unread = lines.filter((l) =>
-      l.round.supersededBy === undefined && l.author !== to && !seen.has(l.id) &&
+      canRead(l.round) && l.round.supersededBy === undefined && l.author !== to && !skip.has(l.id) &&
       (!l.author || opinions === undefined || opinions === l.round.number)
     ).reverse();
     const quoted = new Map<string, string>();
@@ -193,10 +212,10 @@ function context(rounds: Round[], recipients: Member[], inspect: Delivery["inspe
   };
 }
 
-function prompt(r: Round, history: History) {
+function prompt(r: Round, history: History, name?: string) {
   const lines = [
     `Shared discussion ${r.roomId} · #${r.number} via ${speaker(r.members, r.from)}`,
-    r.members.map((m) => speaker(r.members, m.id)).join(" · "),
+    name ? `Mesh · ${name}` : r.members.map((m) => speaker(r.members, m.id)).join(" · "),
     "Give one public answer to the user's question. Do not forward it, start another round or change files.",
   ];
   if (history.corrected.length) lines.push("", `The user has since replaced ${history.corrected.join(", ")}.`);
@@ -240,9 +259,10 @@ export async function ask(me: Member, input: Ask, io: Delivery) {
   if (previous) return previous;
   for (const file of files) if (!statSync(file, { throwIfNoEntry: false })?.isFile()) throw new Error("No such file: " + file);
   for (;;) {
+    const info = input.roomId ? roomInfo(me, input.roomId) : undefined;
     const rounds = input.roomId ? readRoom(me, input.roomId, "all") : [];
-    const last = rounds.at(-1)?.number;
-    const number = (last ?? 0) + 1;
+    const last = info?.number ?? 0;
+    const number = last + 1;
     if (typeof input.opinions === "number") {
       const source = rounds.find((r) => r.number === input.opinions);
       if (!source) throw new Refused(`Round #${input.opinions} is not in this room.`, "round-not-found");
@@ -251,21 +271,30 @@ export async function ask(me: Member, input: Ask, io: Delivery) {
     }
     const target = rounds.find((r) => r.number === supersedes);
     const replaces = target && [...(target.replaces ?? []), target.number];
-    const group = rounds[0]?.members;
-    const peers = input.record ? [] : targets(me, input.to, group, io.resolve);
-    if (!peers.length && !(group && (own || input.record)))
+    const members = info?.members;
+    const routing = info?.name ? audienceFor(me, info, target?.audience, input.channelRevision) : undefined;
+    const audience = routing?.audience;
+    const peers = input.record ? [] : targets(me, input.to, input.to.length ? members : audience ?? members, io.resolve);
+    if (audience && peers.some(p => !audience.some(m => m.id === p.id)))
+      throw new Refused("That session is outside this message's audience. Nothing sent.", "room-channel-off");
+    if (!peers.length && !(members && (own || input.record)))
       throw new Error("Choose another session with --to. To add the user's words without asking anyone, use room note.");
-    const members = group ?? [me, ...peers];
+    const roster = members ?? [me, ...peers];
     const roomId = input.roomId ?? randomUUID();
-    const forMember = context(rounds.map((r) => (replaces?.includes(r.number) ? { ...r, supersededBy: number } : r)), peers, io.inspect, input.opinions);
+    const forMember = context(rounds.map((r) => (replaces?.includes(r.number) ? { ...r, supersededBy: number } : r)), peers, io.inspect, input);
     const tasks = peers.map((peer) => ({ peer, messageId: randomUUID(), history: forMember(peer.id) }));
     const result = change((db) => {
       const concurrent = existing();
       if (concurrent) return concurrent;
-      const now = db.prepare("SELECT max(number) AS last FROM room_rounds WHERE room=?").get(roomId)?.last;
-      if (input.roomId && !now) throw new Error("This discussion expired.");
+      const latest = input.roomId ? roomInfo(me, roomId).number : 0;
+      if (latest !== last) return "quotes are out of date";
+      if (routing) requireChannels(me,roomId,routing.revision);
+      if (input.meshLease !== undefined) {
+        const active = db.prepare("UPDATE mesh_windows SET updated=? WHERE host=? AND session=? AND active=1 AND lease=?")
+          .run(Date.now(), me.host, me.id, input.meshLease);
+        if (!active.changes) throw new Refused("You left that room. Nothing was sent.", "mesh-left");
+      }
       if (input.following) requireFollowing(me, roomId);
-      if (Number(now ?? 0) !== (last ?? 0)) return "quotes are out of date";
       if (supersedes !== undefined && !target) throw new Refused(`Round #${supersedes} is not in this room.`, "round-not-found");
       if (target?.supersededBy !== undefined)
         throw new Refused(`Round #${supersedes} was already replaced by #${target.supersededBy}. Read that round before correcting it. Nothing was sent.`, "round-replaced");
@@ -275,15 +304,15 @@ export async function ask(me: Member, input: Ask, io: Delivery) {
           throw new Error("Message id already reserved.");
         return { to: peer.id, messageId, included: history.selected };
       });
-      const data = { from: me.id, question, own, members, requests, fingerprint, supersedes };
+      const data = { from: me.id, question, own, ...(audience ? { audience } : { members: roster }), requests, fingerprint, supersedes };
       db.prepare("INSERT INTO room_rounds (id,room,number,created,data) VALUES (?,?,?,?,?)").run(id, roomId, number, created, JSON.stringify(data));
       if (target) retire(target, number);
       if (input.follow) followRoom(me, roomId);
-      return { round: { id, roomId, number, created, ...data, replaces } as Round, reused: false };
+      return { round: { id, roomId, number, created, ...data, members: roster, replaces } as Round, reused: false };
     });
     if (typeof result === "string") continue;
     if (!result.reused)
-      await Promise.all(tasks.map(({ peer, messageId, history }) => io.send(peer, messageId, prompt(result.round, history), files)));
+      await Promise.all(tasks.map(({ peer, messageId, history }) => io.send(peer, messageId, prompt(result.round, history, info?.name), files)));
     return result;
   }
 }

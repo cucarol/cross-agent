@@ -133,7 +133,9 @@ For a stopped Claude Code session or a headless agy conversation the runner keep
 Run these commands inside a Claude Code, Codex or Antigravity session. A room connects the specific sessions you select, including the one you are in. It has no permanent host.
 
 ```shell
+cross-agent room create <name> --to <session-id> [--to <session-id>]... [--json]
 cross-agent room start --to <session-id> [--to <session-id>]... [options] "<question>"
+cross-agent room channels <room-id> [--off <id> | --on <id> | --only <id>... | --all | --none] [--json]
 cross-agent room list [--json]
 cross-agent room read <room-id> [--round <number> | --all] [--wait <seconds>] [--json]
 cross-agent room ask <room-id> [--to <member-id>]... [options] "<follow-up>"
@@ -143,15 +145,21 @@ cross-agent room current [--json]
 cross-agent room pause [--json]
 ```
 
-Use `list` to find sessions and `room list` to find discussions that include this session. It shows the first available question, in its current wording, and the latest question as short previews in JSON. Use the full room id. A unique session id prefix works with `--to`.
+Use `list` to find sessions and `room list` to find discussions that include this session. In JSON the topic is the group name or the first available question. Use the full room id. A unique session id prefix works with `--to` on start and ask.
 
-Start sends a question to the other selected sessions in their original conversations. Ask addresses all the other members by default. Repeating `--to` selects who should answer. Each session receives at most one copy per round. The current session never gets a new turn. All members can read all rounds, even if a question was directed to one member. A different group needs a new room.
+Create chooses a named group, including this session, without sending anything. Use full session ids. Members are fixed. Reusing the name and members returns the same room. Two groups with a shared member need distinct names. The name `leave` is reserved. A new group starts with zero rounds. Only named groups appear in the [Mesh picker](../README.md#share-what-you-type-with-mesh).
+
+Start asks the selected sessions in their original conversations. All members of this unnamed discussion can read its rounds. In a named Mesh group, the sender’s channel settings determine each new round’s audience.
+
+Use `channels` with a group id to see or change outgoing channels for this session. Use full peer session ids. Repeat one of `--on`, `--off` or `--only` for several peers. Use `--none` for local conversation without leaving Mesh or `--all` to include everyone from now on. Changing groups or leaving keeps each group’s settings. With all channels off, the plugin records no new shared round from this session.
+
+Ask invites everyone in the audience by default. Repeating `--to` chooses who should answer. This keeps the same audience. The current session gets no second turn. Each recipient gets at most one message per round. A correction keeps the original audience and is refused if a required channel is closed.
 
 | Start and ask options | Effect |
 | --- | --- |
 | `-` in place of the question | Read the user's words from stdin. |
-| `--own <text>` | Include the initiating speaker's public view in the record. Other members receive the question independently and can read this view or see it in a follow-up. To contribute your view without waking anyone, ask with just your own id as `--to`. |
-| `--opinions none` or `--opinions <round>` | Ask only. For this question, omit earlier replies or include unread replies from just that round. Without the option, include unread replies across the discussion. User messages and corrections still travel. Members can always read the room. |
+| `--own <text>` | Include the initiating speaker's public view in the record. Speakers receive the question independently and can read this view or see it in a follow-up. To contribute your view without waking anyone, ask with just your own id as `--to`. |
+| `--opinions none` or `--opinions <round>` | Ask only. For this question, omit earlier replies or include unread replies from just that round. Without the option, include unread replies across the discussion. User messages and corrections still travel. Members can read the rounds addressed to them. |
 | `--supersedes <round>` | Ask only. Replace the words of this round. See [Corrections](#corrections). |
 | `--follow` | Start only. Make the new room this session's current one. |
 | `--following` | Ask only. Refuse unless this session still follows that room. |
@@ -160,11 +168,11 @@ Start sends a question to the other selected sessions in their original conversa
 | `--id <uuid>` | Use a lowercase UUID for this round. Repeating the same request with the same id returns the existing round. Different content or a different initiating session with that id is refused. |
 | `--json` | Return the room id, members, rounds and whether a previous request was reused. |
 
-Note records the user's words as a round without asking anyone. The other members see them with their next question.
+Note records the user's words as a round without asking anyone. People in the original audience see them with their next question.
 
 ### The current room
 
-Each session can follow one room, so an agent can look up which group its user is talking with. Only `start --follow`, `follow` and `pause` in that session change it. Receiving a question, answering or reading does not.
+Each session can follow one room, so an agent can look up which group its user is talking with. Use `create`, `start --follow`, `follow` or `pause` in that session. The Mesh controls in Claude Code also select or pause a group for that chat. Receiving a question, answering or reading does not.
 
 `current` prints the room with `paused`, or `null` in JSON when there is none. `ask` and `note` always name their room. With `--following` they check the choice in the same transaction that records the round. After a pause, a switch or an expiry they exit 1 with the reason `room-not-followed`, or `room-not-found` once the room itself has expired, and nothing is sent. Without `--following` they work in any room of this session. The choice lasts seven days from the latest round at the time, or from the last question or note sent with `--following`.
 
@@ -180,7 +188,7 @@ A round can be replaced once. A second correction to it exits 1 with the reason 
 
 Read returns the last three rounds in chronological order, a numbered round with `--round`, or all retained rounds with `--all`. A wait on read follows the newest selected round. Neither reading nor receiving an answer starts another turn.
 
-The JSON for each round has `id`, `number`, `at`, `from`, `question`, optional `own`, `supersedes`, `replaces` and `supersededBy`, and `replies`. Each reply identifies the member (`to`), its `messageId`, delivery `state`, and any `answer`, `detail` or refusal `reason`. Use the session ids in `members` to identify speakers. A delivery state alone does not imply an answer.
+The JSON for each round has `id`, `number`, `at`, `from`, `question`, optional `audience` for a named group, `own`, `supersedes`, `replaces` and `supersededBy`, and `replies`. Each reply identifies the member (`to`), its `messageId`, delivery `state`, and any `answer`, `detail` or refusal `reason`. Use the session ids in `members` to identify speakers. A delivery state alone does not imply an answer.
 
 Start and ask exit 0 when every requested answer is available, 1 if any delivery failed, was held or was interrupted, and 3 for other outstanding answers. Check each result even on exit 1. Use `room read` for the same round to pick up late replies. A successful list or read exits 0 regardless of delivery states.
 

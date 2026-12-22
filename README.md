@@ -48,6 +48,24 @@ The plugin gives Antigravity the same skill and lets an open agy terminal conver
 
 To run `cross-agent` from a terminal, clone the repository and run `npm link` in the clone.
 
+## Share what you type with Mesh
+
+In a local Claude Code window with the plugin loaded, ask Claude to set up a named group. For example, “Make a Mesh group called Studio with the Codex and Gemini sessions on this project.” This chooses the conversations without sending a question.
+
+| In the Claude Code message box | What happens |
+| --- | --- |
+| `/mesh` | With one named group, join it. With several, pick a name. With none, tell Claude who to invite. |
+| `/mesh Studio` | Select Studio directly. An unknown name leaves sharing off. |
+| `/mesh leave` | Stop sharing from this window. |
+
+The group name and **Leave** appear above the input. Press the name to see the channels, turn individual recipients on or off, or switch groups. With Gemini off in a group of three, **Studio · 2/3** includes you and the remaining recipient. Your choice survives leaving and rejoining. Other members keep their own settings. A group expires after seven days without a new round.
+
+**Check the recipients before typing private text.** When you say “I want to talk just with Codex”, the current recipients hear that sentence. Wait for Claude to change the channels. You can also use the controls first. The window you type in always receives your words.
+
+A closed channel stays closed for those messages. Turning it back on shares future text only. Mesh sends text typed by you. It leaves other agents’ messages, the local assistant’s replies, tool output and inputs with attachments in their original chat. When a desktop tool takes in text ahead of queued commands, the plugin keeps the text here and shows a notice.
+
+Restarting or reloading starts with sharing off. Codex and Antigravity can participate and use the regular discussion skill. Direct sharing starts in Claude Code.
+
 ## Talk together
 
 Ask in the desktop app or terminal where you already work. For example, in Claude Code:
@@ -58,7 +76,7 @@ Keep typing in the original chat. The agent passes your group questions to the s
 
 > Actually the tower is red, not blue. No need to answer again.
 
-The new words replace the old ones for everyone. A late answer to the old question stays readable but no longer counts as a current view.
+The new words replace the old ones for the original audience. A late answer to the old question stays readable but no longer counts as a current view.
 
 Later, in the Codex conversation you invited:
 
@@ -66,7 +84,7 @@ Later, in the Codex conversation you invited:
 
 The selected conversations share a local [room](docs/commands.md#room). The original chat stays available in each app. Each question wakes only the other speakers you ask for. Their answers stay with that question even if they arrive out of order. Read the discussion from any member without waking anyone.
 
-A room shares its questions and public replies. Choosing a speaker still lets everyone in the room read the exchange. The plugin does not copy whole private chats into the room. It keeps each round locally for seven days. The apps keep their own conversations as usual.
+A room keeps each round locally for seven days. Only that round's audience can read the question and public replies through cross-agent. Choosing a speaker alone keeps the same audience. Each app retains its own chat history.
 
 ## Send a message
 
@@ -111,7 +129,7 @@ cross-agent reads files that the hosts don't document, so a host update can brea
 
 ## Development
 
-`npm test` runs the tests. `npm run typecheck` installs TypeScript and Node's types into `node_modules` without adding them to `package.json`, then checks the source files. CI runs both on Windows, macOS, and Linux when you start it with `gh workflow run ci.yml`.
+`npm test` runs the Node tests. `claude plugin test .` checks the Claude Code module's controls and input handling with the host's test kit. `npm run typecheck` installs TypeScript and Node's types into `node_modules` without adding them to `package.json`, then checks the source files. CI runs both on Windows, macOS, and Linux when you start it with `gh workflow run ci.yml`.
 
 ## License
 

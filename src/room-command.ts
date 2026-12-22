@@ -1,16 +1,21 @@
 import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { messageIdPattern } from "./receipts.ts";
-import { currentRoom, followRoom, pauseRoom, type Focus } from "./room-focus.ts";
-import { ask, listRooms, corrections, markRead, numbers, readRoom, type Delivery, type Member, type Round } from "./rooms.ts";
+import { currentRoom, enterRoom, followRoom, pauseRoom, type Focus } from "./room-focus.ts";
+import { ask, listRooms, roomInfo, corrections, markRead, numbers, readRoom, type Delivery, type Member, type Round } from "./rooms.ts";
+import { channels, editChannels } from "./room-channels.ts";
 import { detectSender } from "./sender.ts";
 import { Refused } from "./types.ts";
 
-export const roomUsage = `  cross-agent room start --to <session id> [--to <session id>]... [options] <text>
+export const roomUsage = `  cross-agent room create <name> --to <session id> [--to <session id>]... [--json]
+      Choose a named group without sending a question. This session joins automatically.
+  cross-agent room channels <room id> [--off <id> | --on <id> | --only <id>... | --all | --none] [--json]
+      Choose who receives future messages from this session in this named group. Use full member ids.
+  cross-agent room start --to <session id> [--to <session id>]... [options] <text>
   cross-agent room ask <room id> [--to <member id>]... [options] <text>
       Ask in the original conversations. Includes this session without waking it.
       Options: --own <your public view>, --file <path>..., --wait <seconds>, --id <uuid>, --json.
-      A follow-up asks the other members by default. --to selects speakers. All members can read it.
+      A follow-up asks the other members by default. --to selects speakers within the audience. It does not change who can read the question.
       On a follow-up, --opinions none or --opinions <round> limits which replies travel with the question.
       --supersedes <round> replaces the user's words in that round. The old round stays readable.
   cross-agent room note <room id> [--supersedes <round>] [--own <your public view>] [--id <uuid>] [--json] <text>
@@ -28,16 +33,22 @@ const invalid = (message: string): never => { throw new Refused(message, "room-u
 
 function parseRoom(args: string[]) {
   const [action, ...rest] = args;
+  const creating = action === "create";
   const asking = action === "start" || action === "ask";
   const noting = action === "note";
   const reading = action === "read";
-  if (!asking && !noting && !reading && !["list", "follow", "current", "pause"].includes(action)) invalid(roomUsage);
+  const routing = action === "channels";
+  if (!creating && !asking && !noting && !reading && !routing && !["list", "follow", "current", "pause"].includes(action)) invalid(roomUsage);
   const parsed = parseArgs({
     args: rest,
     options: {
       json: { type: "boolean" },
       wait: { type: "string" },
       all: { type: "boolean" },
+      none: { type: "boolean" },
+      on: { type: "string", multiple: true },
+      off: { type: "string", multiple: true },
+      only: { type: "string", multiple: true },
       round: { type: "string" },
       id: { type: "string" },
       own: { type: "string" },
@@ -52,19 +63,19 @@ function parseRoom(args: string[]) {
     tokens: true,
   });
   const allowed = new Set(["json",
-    ...(asking ? ["to", "file", "id", "own", "wait"] : noting ? ["id", "own"] : reading ? ["round", "all", "wait"] : []),
+    ...(routing ? ["on", "off", "only", "all", "none"] : creating ? ["to"] : asking ? ["to", "file", "id", "own", "wait"] : noting ? ["id", "own"] : reading ? ["round", "all", "wait"] : []),
     ...(action === "ask" ? ["opinions"] : []),
     ...(action === "start" ? ["follow"] : action === "ask" || noting ? ["supersedes", "following"] : [])]);
   for (const token of parsed.tokens) {
     if (token.kind !== "option") continue;
     if (!allowed.has(token.name)) invalid(`Unexpected option ${token.rawName} for room ${action}.`);
-    if (token.name !== "to" && token.name !== "file") allowed.delete(token.name);
+    if (!["to", "file", "on", "off", "only"].includes(token.name)) allowed.delete(token.name);
   }
   const { values, positionals } = parsed;
-  const named = action === "ask" || noting || reading || action === "follow";
+  const named = action === "ask" || noting || reading || routing || action === "follow";
   const roomId = named ? positionals.shift() : undefined;
   if (named && !messageIdPattern.test(roomId ?? "")) invalid("Provide the full room id from room list.");
-  if (positionals.length !== Number(asking || noting)) invalid(roomUsage);
+  if (positionals.length !== Number(creating || asking || noting) || (creating && !values.to?.length)) invalid(roomUsage);
   const wait = values.wait ?? "0";
   const until = Date.now() + Number(wait) * 1000;
   if (!/^\d+$/.test(wait) || !Number.isSafeInteger(until)) invalid("--wait takes a non-negative integer in seconds.");
@@ -75,7 +86,7 @@ function parseRoom(args: string[]) {
   if (values.supersedes !== undefined && !isRound(values.supersedes)) invalid("--supersedes takes the number of the round to replace.");
   if (values.id !== undefined && !messageIdPattern.test(values.id)) invalid("--id takes a lowercase UUID.");
   if (values.to?.some((s) => !s.trim()) || (values.own !== undefined && !values.own.trim())) invalid("Do not leave --to or --own empty.");
-  const question = positionals[0] === "-" ? readFileSync(0, "utf8") : positionals[0];
+  const question = !creating && positionals[0] === "-" ? readFileSync(0, "utf8") : positionals[0];
   if ((asking || noting) && !question.trim()) invalid("A discussion needs a question.");
   const opinions = values.opinions === undefined || values.opinions === "none" ? values.opinions : Number(values.opinions);
   return { ...values, action, roomId, question, until, opinions, supersedes: values.supersedes === undefined ? undefined : Number(values.supersedes) } as const;
@@ -88,12 +99,12 @@ async function report(round: Round, io: Delivery, until: number) {
     return { to, messageId, state, answer, detail: error ?? detail, reason };
   }));
   const { id, number, created, from, question, own, supersedes, replaces } = round;
-  return { id, number, at: new Date(created).toISOString(), from, question, own, supersedes, replaces, supersededBy: undefined as number | undefined, replies };
+  return { id, number, at: new Date(created).toISOString(), from, question, own, ...(round.audience && {audience: round.audience}), supersedes, replaces, supersededBy: undefined as number | undefined, replies };
 }
 
 function focusReport(me: Member, focus: Focus | undefined) {
   const room = focus && listRooms(me).find((r) => r.roomId === focus.roomId);
-  return room && { ...room, paused: focus.paused };
+  return room && { ...room, paused: focus.paused, ...(room.name && { channels: channels(me, room).channels }) };
 }
 
 export async function roomCommand(args: string[], io: Delivery) {
@@ -102,14 +113,22 @@ export async function roomCommand(args: string[], io: Delivery) {
     const { id, host } = detectSender();
     if (!id || !host) throw new Error("Run room from a Claude Code, Codex or Antigravity session.");
     const me = { id, host };
+    if (p.action === "channels") {
+      const result = editChannels(me,p.roomId!,p);
+      if (p.json) console.log(JSON.stringify(result));
+      else for (const c of result.channels) console.log(`${c.enabled ? "On" : "Off"}  ${c.host} ${c.id}`);
+      return 0;
+    }
     if (p.action === "list") {
       const list = listRooms(me);
       if (p.json) console.log(JSON.stringify(list));
       else for (const r of list) console.log(`${r.roomId}  #${r.number}  ${r.members.map((m) => m.host).join(", ")}  ${r.topic.replace(/\s+/g, " ")}`);
       return 0;
     }
-    if (p.action === "follow" || p.action === "pause" || p.action === "current") {
-      const room = focusReport(me, p.action === "follow" ? followRoom(me, p.roomId!) : p.action === "pause" ? pauseRoom(me) : currentRoom(me));
+    if (p.action === "create" || p.action === "follow" || p.action === "pause" || p.action === "current") {
+      const focus = p.action === "create" ? enterRoom(me, p.question, p.to!, io.resolve)
+        : p.action === "follow" ? followRoom(me, p.roomId!) : p.action === "pause" ? pauseRoom(me) : currentRoom(me);
+      const room = focusReport(me, focus);
       if (p.json) console.log(JSON.stringify(room ?? null));
       else console.log(room ? `${room.paused ? "Paused" : "Following"} ${room.roomId}  #${room.number}  ${room.topic.replace(/\s+/g, " ")}` : "This session follows no room.");
       return 0;
@@ -124,9 +143,9 @@ export async function roomCommand(args: string[], io: Delivery) {
       selected = [result.round];
       reused = result.reused;
     }
-    const { roomId, members } = selected[0];
+    const { roomId, members } = selected[0] ?? roomInfo(me, p.roomId!);
     const rounds = await Promise.all(selected.map((r, i) => report(r, io, i === selected.length - 1 ? p.until : 0)));
-    const { supersededBy } = corrections(roomId);
+    const { supersededBy } = corrections(me,roomId);
     for (const r of rounds) r.supersededBy = supersededBy.get(r.number);
     if (p.json) console.log(JSON.stringify({ roomId, members, rounds, reused }));
     else {

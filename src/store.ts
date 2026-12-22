@@ -114,7 +114,7 @@ export function database(): DatabaseSync {
   try {
     enableWal(db, Math.min(timeout, 2500));
     db.exec("PRAGMA synchronous=FULL");
-    if (Number(db.prepare("PRAGMA user_version").get()?.user_version) < 3) {
+    if (Number(db.prepare("PRAGMA user_version").get()?.user_version) < 5) {
       db.exec(`
         BEGIN IMMEDIATE;
         CREATE TABLE IF NOT EXISTS messages (
@@ -136,7 +136,28 @@ export function database(): DatabaseSync {
           room TEXT NOT NULL, session TEXT NOT NULL, line TEXT NOT NULL, at INTEGER NOT NULL,
           PRIMARY KEY(room, session, line)
         ) WITHOUT ROWID;
-        PRAGMA user_version=3;
+        CREATE TABLE IF NOT EXISTS mesh_windows (
+          host TEXT NOT NULL, session TEXT NOT NULL, active INTEGER NOT NULL, lease INTEGER NOT NULL, updated INTEGER NOT NULL,
+          PRIMARY KEY(host,session)
+        ) WITHOUT ROWID;
+        CREATE TABLE IF NOT EXISTS room_names (
+          room TEXT PRIMARY KEY, name TEXT NOT NULL, members TEXT NOT NULL, created INTEGER NOT NULL
+        );
+        CREATE INDEX IF NOT EXISTS room_names_name ON room_names(name);
+        CREATE VIEW IF NOT EXISTS room_catalog AS
+          SELECT n.room, n.name, n.members, max(n.created, coalesce(r.created, n.created)) AS activity,
+            coalesce(r.number, 0) AS number
+          FROM room_names n LEFT JOIN room_rounds r ON r.room=n.room
+            AND r.number=(SELECT max(last.number) FROM room_rounds last WHERE last.room=n.room)
+          UNION ALL
+          SELECT r.room, NULL, r.data -> '$.members', r.created, r.number
+          FROM room_rounds r WHERE r.number=(SELECT max(last.number) FROM room_rounds last WHERE last.room=r.room)
+            AND NOT EXISTS (SELECT 1 FROM room_names n WHERE n.room=r.room);
+        CREATE TABLE IF NOT EXISTS room_channels (
+          host TEXT NOT NULL, session TEXT NOT NULL, room TEXT NOT NULL, revision INTEGER NOT NULL, closed TEXT NOT NULL,
+          PRIMARY KEY(host, session, room)
+        ) WITHOUT ROWID;
+        PRAGMA user_version=5;
         COMMIT;
       `);
     }
@@ -384,10 +405,17 @@ export function sweep(): void {
         db.prepare("DELETE FROM messages WHERE updated < ?").run(now - outcomeKeepMs);
       if (db.prepare("SELECT 1 FROM room_rounds WHERE created < ? LIMIT 1").get(now - outcomeKeepMs))
         db.prepare("DELETE FROM room_rounds WHERE created < ?").run(now - outcomeKeepMs);
+      if (db.prepare("SELECT 1 FROM mesh_windows WHERE updated < ? LIMIT 1").get(now - outcomeKeepMs))
+        db.prepare("DELETE FROM mesh_windows WHERE updated < ?").run(now - outcomeKeepMs);
+      const expiredNames = "SELECT room FROM room_catalog WHERE name IS NOT NULL AND activity <= ?";
+      if (db.prepare(`${expiredNames} LIMIT 1`).get(now - outcomeKeepMs))
+        db.prepare(`DELETE FROM room_names WHERE room IN (${expiredNames})`).run(now - outcomeKeepMs);
+      const orphaned = "FROM room_channels WHERE room NOT IN (SELECT room FROM room_names)";
+      if (db.prepare(`SELECT 1 ${orphaned} LIMIT 1`).get()) db.prepare(`DELETE ${orphaned}`).run();
       // A line is read after it was written, so its round is gone by then.
       if (db.prepare("SELECT 1 FROM room_read WHERE at < ? LIMIT 1").get(now - outcomeKeepMs))
         db.prepare("DELETE FROM room_read WHERE at < ?").run(now - outcomeKeepMs);
-      const lapsed = "FROM room_focus WHERE expires <= ? OR room NOT IN (SELECT room FROM room_rounds)";
+      const lapsed = "FROM room_focus WHERE expires <= ? OR room NOT IN (SELECT room FROM room_catalog)";
       if (db.prepare(`SELECT 1 ${lapsed} LIMIT 1`).get(now)) db.prepare(`DELETE ${lapsed}`).run(now);
     } catch { /* The next command also sweeps. */ }
   }

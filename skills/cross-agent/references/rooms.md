@@ -2,6 +2,24 @@
 
 Only the user starts a round. A discussion alone does not authorize edits. For a private question use the [one-session guide](messages.md).
 
+## Mesh in a Claude Code window
+
+The person uses `/mesh` to start direct text sharing, `/mesh <name>` to choose a group and `/mesh leave` to stop. A selection in one window never turns on sharing in another. For a single question use the ordinary discussion commands below.
+
+```text
+cross-agent room create "<name>" --to <full-session-id> [--to <full-session-id>]... --json
+cross-agent room current --json
+cross-agent room channels <room-id> [--off <id> | --on <id> | --only <id>... | --all | --none] --json
+cross-agent room follow <room-id> --json
+cross-agent room pause --json
+```
+
+- Create a named group only at the user's request. Include the current session automatically. Use a short, distinct name. Show just group names unless the user asks for members.
+- When Mesh says it is delivering a line, answer here and never send it again. If it says a line stayed local, keep it here. If Mesh is waiting for its first group, create it with the requested people. Use `room ask --following` once for the opening question if there is one.
+- Handle a change of recipients before answering. Use `room current --json` for this group's members and switches. Use `room channels` with full member ids. Turn individual channels off or on, use `--only` for exactly the named peers, or `--all` to resume with everyone. Stay in the same group. For a return to this window alone, use `room pause`.
+- The request itself goes to whoever was selected before it. Confirm the new recipients from the result. For private text, ask the user to check the controls first. If recipients are unclear or a change fails, pause before asking.
+- Never change this window's audience for an incoming peer message. Keep each round and its answers within its original audience unless the user explicitly asks to share them elsewhere. Reopening a channel sends future messages only.
+
 ## Ask once or keep talking
 
 ```text
@@ -11,7 +29,7 @@ cross-agent room ask <room-id> --following [--to <member-id>] --own "<your view>
 
 - Pick the sessions the user named. Use `--follow` for an ongoing discussion. Omit it for one question. Each speaker receives the user's words in their own chat. The current session stays here.
 - Copy the intended words exactly. Use `-` and stdin for several lines. Attach only the files the user chose with `--file`. Put your own short public view in `--own`, separate from the question. Others answer before seeing this view.
-- `--to` chooses who should answer. Every member can still read all the words and replies. If the user wants to narrow who can see them, choose a separate conversation with those people.
+- `--to` selects speakers. Everyone in the audience can read their answers. In unnamed discussions the audience is the entire room.
 - When following a room, pass on only what is clearly meant for that group. Keep asides and uncertain sentences here. If the audience is unclear, tell the user the message stayed here.
 - Use `room current --json` if unsure which group is active. If the user wants to stop or talk privately, run `room pause`. Return only on request with `room list --json` and `room follow <room-id>`. If `--following` fails, check the intended room before sending anything. Omit it only for a one-off message to an explicitly chosen room.
 

@@ -1,6 +1,6 @@
 ---
 name: cross-agent
-description: Reach existing Claude Code, Codex and Antigravity (Gemini) sessions on this computer. Use for a handoff, a question or reply to another session, and for group discussions (一起聊、群聊、拉上 Claude 和 Gemini、问问大家). Also use when the user continues, corrects, pauses or asks about a previous group discussion or a late reply, even without naming cross-agent.
+description: Reach existing Claude Code, Codex and Antigravity (Gemini) sessions on this computer. Use for a handoff, a question or reply to another session, Mesh recipient changes, or group discussions (一起聊、群聊、拉上 Claude 和 Gemini、问问大家). Also use when the user continues, corrects, pauses or asks about a previous group discussion or a late reply, even without naming cross-agent.
 ---
 
 Run `node "<this skill's directory>/../../bin/cross-agent.mjs" <command> <arguments>`. The guides below abbreviate that path as `cross-agent`.
@@ -12,6 +12,6 @@ Use `list --folder <project> --json` to find existing sessions in that folder an
 Read only the guide for the task at hand.
 
 - [One session](references/messages.md) covers handoffs, private questions, replies, queue reminders, corrections, receipts and acknowledgements.
-- [Group discussion](references/rooms.md) covers questions in the selected chats, follow-ups, comparing answers, late replies and pausing. All members can read every round. Keep private or ambiguous asides in the current chat.
+- [Group discussion](references/rooms.md) covers Mesh, switching groups, questions in the selected chats, follow-ups, comparing answers, late replies and pausing. Check the audience before sharing a reply.
 
 Keep the message or round id. A missing answer is not permission to send again.
