@@ -244,7 +244,7 @@ async function sendApp(o: Outgoing, permit: () => boolean): Promise<SendResult |
       throw new Error("The Antigravity app is not running, so the conversation cannot be reached. Start the app, then send again.");
     if (!permit()) return "skipped";
     leaveInInbox(o.to.id, o.msgId, o.body);
-    return { note: "the Antigravity app is not running: the conversation reads the message when it next starts a turn" };
+    return { state: "queued", note: "the Antigravity app is not running: the conversation reads the message when it next starts a turn" };
   }
   const got = await getConversation(h, o.to.id);
   if (got.status !== 200) throw new Error(`The Antigravity app does not know conversation ${o.to.id}: ${got.json.message ?? got.status}`);
@@ -312,7 +312,11 @@ async function sendHeldCli(o: Outgoing, permit: () => boolean): Promise<SendResu
   if (!pluginInstalled())
     throw new Error(`Conversation ${o.to.id} is open in an agy terminal, which takes messages only through the cross-agent plugin for Antigravity. Install it, then send again.`);
   leaveInInbox(o.to.id, o.msgId, o.body);
-  return { note: "the conversation is open in an agy terminal: it reads the message at its next step, or when it next starts a turn" };
+  return { state: "queued", note: "the conversation is open in an agy terminal: it reads the message at its next step, or when it next starts a turn" };
+}
+
+export function waitingForAgy(id: string, msgId: string): boolean {
+  return existsSync(join(inboxRoot, id, msgId + ".txt"));
 }
 
 // Use the hook's exclusive claim. An in-flight injection belongs to the host.

@@ -1,5 +1,5 @@
 import { join } from "node:path";
-import { withdrawAgy } from "./agy.ts";
+import { waitingForAgy, withdrawAgy } from "./agy.ts";
 import { readAnswer, type Receipt } from "./answers.ts";
 import { CodexQueue } from "./codex-queue.ts";
 import { removeQueued } from "./codex.ts";
@@ -66,6 +66,8 @@ function reconcile(o: Outcome, queue: CodexQueue, cursor?: Receipt): Outcome {
     if (turn === "done" || turn === "aborted") removeMessage(join(storeRoot, id));
     return saved;
   }
+  if (o.host === "agy" && o.state === "queued" && !waitingForAgy(o.to, id))
+    return { ...o, state: "unknown", detail: "the message left the hook inbox, but Antigravity has not confirmed receipt" };
   if (turn === "queued" && o.state === "unknown")
     return recordOutcome(id, { state: turn, detail: "the host queue contains this message", queue: o.queue });
   if (turn === "started") return { ...o, progress: { ...o.progress, ...progress }, error: undefined, state: turn, detail: "the matching message id entered a Codex turn" };

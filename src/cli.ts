@@ -258,7 +258,7 @@ async function send(args: string[]): Promise<number> {
   else if (exitCode[step.state] === 1) console.error(`Not delivered to ${who}: ${detail}. Message ${msgId}.`);
   else if (step.answer) console.log(step.answer);
   else if (unanswered) console.log(`No direct answer yet (${step.state}). Do not resend. Run: cross-agent status ${msgId}`);
-  else if (step.state === "queued" && to?.host === "codex") console.log(`Queued for ${who}: ${detail} Check: cross-agent status ${msgId}`);
+  else if (step.state === "queued") console.log(`Queued for ${who}: ${detail} Check: cross-agent status ${msgId}`);
   else if (exitCode[step.state] === 3) console.log(`Accepted for ${who}: ${detail}. Message ${msgId}; its outcome: cross-agent status ${msgId}`);
   else console.log(`Sent to ${who}: ${detail}. Message ${msgId}.`);
   return code;
@@ -364,7 +364,7 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
     return { state: "done", detail: "the recipient handled the event before delivery" };
   };
   const sent = (r: SendResult): Step => {
-    const step: Step = { state: r.held ? "held" : "delivered", detail: r.note };
+    const step: Step = { state: r.state ?? "delivered", detail: r.note };
     note(msgId, { ...step, to: to.id, host: to.host });
     return step;
   };

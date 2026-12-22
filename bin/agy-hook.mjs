@@ -1,40 +1,56 @@
 #!/usr/bin/env node
-// The cross-agent plugin's hooks for Antigravity (agy). agy runs them before every model call and
-// when a turn ends, so this file loads nothing beyond node:fs.
-//
-// PreInvocation hands every message waiting in the conversation's inbox to the model as a user
-// message; Stop keeps the conversation going while one waits. Several copies of the plugin may run
-// the same hook, so a hook first creates <message>.claim, which only one of them can do (a rename
-// is not exclusive on Windows: two processes can both move the same file). The holder deletes the
-// message before the claim, and a claim left by a hook that died is taken over after a minute. A
-// hook that fails or prints nothing lets agy carry on as if it were not there.
 import { closeSync, openSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 
-function answer(event, id) {
-  if (!id || !/^[0-9a-f-]{36}$/.test(id)) return {};
-  const dir = join(homedir(), ".cross-agent", "agy", "inbox", id);
-  let files;
+const root = join(homedir(), ".cross-agent");
+
+// Reservations are inserted once. Later receipts update the same row, even when
+// several messages share a timestamp. Files can outlive the seven-day ledger.
+async function inOrder(dir, files) {
+  if (files.length < 2) return files;
   try {
-    files = readdirSync(dir).filter((f) => f.endsWith(".txt")).sort();
-  } catch {
-    return {};
-  }
+    const { DatabaseSync } = await import("node:sqlite");
+    const db = new DatabaseSync(join(root, "ledger.sqlite"), { readOnly: true, timeout: 500 });
+    try {
+      const ids = files.map((name) => name.slice(0, -4));
+      const rows = db.prepare("SELECT id FROM messages WHERE id IN (SELECT value FROM json_each(?)) ORDER BY rowid").all(JSON.stringify(ids));
+      if (rows.length === files.length) return rows.map(({ id }) => id + ".txt");
+    } finally {
+      db.close();
+    }
+  } catch {}
+  const times = new Map(files.map((name) => [name, statSync(join(dir, name), { throwIfNoEntry: false })?.mtimeMs ?? 0]));
+  return files.sort((a, b) => times.get(a) - times.get(b));
+}
+
+async function answer(event, id) {
+  if (!id || !/^[0-9a-f-]{36}$/.test(id)) return {};
+  const dir = join(root, "agy", "inbox", id);
+  const files = readdirSync(dir).filter((name) => name.endsWith(".txt"));
   if (!files.length) return {};
   if (event === "stop") return { decision: "continue", reason: "A message arrived through cross-agent." };
-  if (event !== "pre") return {};
+  // Plugin copies must not split a batch. Acknowledgements still claim one file.
+  const batch = join(dir, ".drain.claim");
+  if (event !== "pre" || !take(batch)) return {};
   const steps = [];
-  for (const f of files) {
-    const file = join(dir, f);
-    const claim = `${file}.claim`;
-    if (!take(claim)) continue;
-    try {
-      const text = readFileSync(file, "utf8");
-      rmSync(file);
-      steps.push({ userMessage: text });
-    } catch {}
-    rmSync(claim, { force: true });
+  try {
+    for (const name of await inOrder(dir, files)) {
+      const file = join(dir, name);
+      const claim = file + ".claim";
+      if (!take(claim)) break;
+      try {
+        const text = readFileSync(file, "utf8");
+        rmSync(file);
+        steps.push({ userMessage: text });
+      } catch (e) {
+        if (e.code !== "ENOENT") break;
+      } finally {
+        rmSync(claim, { force: true });
+      }
+    }
+  } finally {
+    rmSync(batch, { force: true });
   }
   return steps.length ? { injectSteps: steps } : {};
 }
@@ -56,6 +72,6 @@ function take(claim) {
 
 let reply = {};
 try {
-  reply = answer(process.argv[2], JSON.parse(readFileSync(0, "utf8") || "{}").conversationId);
+  reply = await answer(process.argv[2], JSON.parse(readFileSync(0, "utf8") || "{}").conversationId);
 } catch {}
 process.stdout.write(JSON.stringify(reply));

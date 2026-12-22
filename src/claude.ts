@@ -311,7 +311,7 @@ export async function sendClaude(o: Outgoing): Promise<SendResult> {
   const held = await watchInbox(transcript, start, line, o, Date.now() + 3000).catch((e) => {
     throw new UnconfirmedDelivery(`Claude took the write but its inbox status is unknown: ${(e as Error).message}`);
   });
-  if (held === "held") return { held: true, note: "the session holds the message until the user approves it there; a session started in bypass mode takes messages unasked" };
+  if (held === "held") return { state: "held", note: "the session holds the message until the user approves it there; a session started in bypass mode takes messages unasked" };
   if (held === "starting") return { note: "the session is still starting: it takes the message once it is up" };
   return {
     note: busy
