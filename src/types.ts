@@ -17,6 +17,8 @@ export type Sender = {
   host?: Host;
   name: string;
   claudeSocket?: string;
+  // The session is known to run without permission prompts. Unset when it prompts or cannot be checked.
+  bypass?: boolean;
 };
 
 export type Outgoing = {

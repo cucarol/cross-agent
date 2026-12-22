@@ -89,6 +89,15 @@ export function findThread(id: string): (Row & { session: Session }) | undefined
   return rows.length === 1 ? rows[0] : undefined;
 }
 
+// Codex asks nobody only when it has no sandbox and never requests approval.
+export function codexBypasses(r: Row): boolean {
+  let sandbox: unknown;
+  try {
+    sandbox = JSON.parse(r.sandbox_policy).type;
+  } catch {}
+  return r.approval_mode === "never" && (sandbox === "disabled" || sandbox === "danger-full-access");
+}
+
 export type CodexJob = {
   msgId: string;
   threadId: string;

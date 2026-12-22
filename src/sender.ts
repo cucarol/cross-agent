@@ -1,7 +1,7 @@
 import { execFileSync } from "node:child_process";
 import { basename } from "node:path";
-import { readRecords } from "./claude.ts";
-import { findThread } from "./codex.ts";
+import { claudeBypasses, readRecords } from "./claude.ts";
+import { codexBypasses, findThread } from "./codex.ts";
 import { agyTitle } from "./agy.ts";
 import { findDsh } from "./dsh.ts";
 import type { Sender } from "./types.ts";
@@ -58,14 +58,14 @@ function claudeSender(pid?: number): Sender | undefined {
     (pid !== undefined && records.find((x) => x.pid === pid)) ||
     records.find((x) => x.messagingSocketPath === process.env.CLAUDE_CODE_MESSAGING_SOCKET);
   if (!r) return undefined;
-  return { id: r.sessionId, host: "claude-code", name: r.name || "Claude Code session", claudeSocket: r.messagingSocketPath };
+  return { id: r.sessionId, host: "claude-code", name: r.name || "Claude Code session", claudeSocket: r.messagingSocketPath, bypass: claudeBypasses(r) };
 }
 
 function codexSender(): Sender | undefined {
   const id = process.env.CODEX_THREAD_ID;
   if (!id) return undefined;
   const t = findThread(id);
-  return { id, host: "codex", name: t?.session.name ?? "Codex thread" };
+  return { id, host: "codex", name: t?.session.name ?? "Codex thread", bypass: !!t && codexBypasses(t) };
 }
 
 function dshSender(): Sender | undefined {

@@ -10,7 +10,7 @@ If a host might have taken a message and the connection fails, cross-agent repor
 
 ## Claude Code delivers to a running session's inbox
 
-cross-agent sends the original name and message to the running session's inbox. Claude Code applies the receiver's own approval settings. The sender makes no claim about its permission mode.
+cross-agent sends the original name and message to the running session's inbox. Claude Code applies the receiver's own approval settings. A Claude Code session that bypasses permission prompts holds a message unless the sender says that it bypasses them too. cross-agent says so only when it can confirm it: a Codex thread with no sandbox and no approval requests, or a Claude Code session whose latest turn bypassed prompts. A program or a room takes the mode of the session that runs it. Any other sender makes no claim, so the user approves its message in the receiving session.
 
 A peer entry in the receiving conversation with the same message id confirms delivery. A hold notice with that id gives `held`. A queue entry or preview with the same words could belong to another send. If the session gives no matching evidence within three seconds, `send` reports `unknown`. Check the same id with `status` to pick up a later receipt or answer. Sending again risks a duplicate.
 

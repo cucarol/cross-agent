@@ -175,6 +175,40 @@ test("delivers into a Claude Code session's inbox", async () => {
   }
 });
 
+test("tells Claude Code that the sender bypasses prompts only when the sender does", async () => {
+  const sessionId = randomUUID();
+  const pipe = pipeName("claude-mode");
+  const sessions = join(home, ".claude", "sessions");
+  mkdirSync(sessions, { recursive: true });
+  const recordFile = join(sessions, `${process.pid}.json`);
+  const keyFile = join(sessions, `${process.pid}.${createHash("sha256").update(pipe.toLowerCase()).digest("hex")}.key`);
+  writeFileSync(recordFile, JSON.stringify({ pid: process.pid, sessionId, cwd: home, name: "Receiver", status: "idle", messagingSocketPath: pipe }));
+  writeFileSync(keyFile, JSON.stringify({ peerToken: "token" }));
+  const { server, got } = await pipeServer(pipe, 2, claudeAnswers(sessionId, "taken"));
+  const { threadId } = fakeCodex();
+  const db = new DatabaseSync(join(home, ".codex", "state_5.sqlite"));
+  const claims = async (sandbox, approval, args = []) => {
+    db.prepare("update threads set sandbox_policy = ?, approval_mode = ? where id = ?").run(sandbox, approval, threadId);
+    const r = await run(["send", sessionId, ...args, "hello"], { env: { CODEX_THREAD_ID: threadId } });
+    assert.equal(r.code, 0, r.stderr);
+    return /^<cross-session-message [^>]*from-mode="bypass"/.test(got.at(-1)[1].message.content);
+  };
+  try {
+    assert.equal(await claims('{"type":"disabled"}', "never"), true);
+    assert.equal(await claims('{"type":"danger-full-access"}', "never"), true);
+    assert.equal(await claims('{"type":"disabled"}', "never", ["--as", "tester"]), true);
+    assert.equal(await claims('{"type":"disabled"}', "on-request"), false);
+    assert.equal(await claims('{"type":"workspace-write"}', "never"), false);
+    assert.equal(await claims('{"type":"workspace-write"}', "never", ["--as", "tester"]), false);
+    assert.equal(await claims("", "never"), false);
+  } finally {
+    db.close();
+    server.close();
+    rmSync(recordFile, { force: true });
+    rmSync(keyFile, { force: true });
+  }
+});
+
 test("a session does not send to itself", async () => {
   const id = `session-${randomUUID()}`;
   writeDshLog(id, []);
