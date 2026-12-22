@@ -6,11 +6,9 @@ import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
 import { after, test } from "node:test";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
-import { zstdCompressSync } from "node:zlib";
 
 const bin = fileURLToPath(new URL("../bin/cross-agent.mjs", import.meta.url));
 // A Unix socket path is limited to about 104 bytes on macOS, whose temp folder is long, so the
@@ -21,7 +19,7 @@ after(() => rmSync(home, { recursive: true, force: true }));
 // Every host's files are looked up under the user's home, so a fresh home holds no sessions.
 function testEnv(env) {
   const base = { ...process.env, USERPROFILE: home, HOME: home };
-  for (const k of ["CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CONFIG_DIR", "CODEX_THREAD_ID", "CODEX_HOME", "DSH_SESSION_ID", "DSH_HOME", "ANTIGRAVITY_CONVERSATION_ID"]) delete base[k];
+  for (const k of ["CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CONFIG_DIR", "CODEX_THREAD_ID", "CODEX_HOME", "ANTIGRAVITY_CONVERSATION_ID"]) delete base[k];
   return { ...base, ...env };
 }
 
@@ -66,15 +64,6 @@ function pipeServer(path, lines, onLines) {
   return new Promise((resolve) => server.listen(path, () => resolve({ server, got })));
 }
 
-// A DSH session log: one zstd frame per append, as DSH writes it.
-function writeDshLog(id, events) {
-  const dir = join(home, ".dsh", "sessions", "ws", id);
-  mkdirSync(dir, { recursive: true });
-  const header = { type: "session", id, cwd: join(home, "project"), createdAt: Date.parse("2026-01-01T00:00:00Z") };
-  const frames = [header, ...events].map((e) => zstdCompressSync(JSON.stringify(e) + "\n"));
-  writeFileSync(join(dir, "session.v4.jsonl.zstd"), Buffer.concat(frames));
-}
-
 test("prints usage with no command", async () => {
   const r = await run([]);
   assert.equal(r.code, 0);
@@ -103,52 +92,6 @@ test("send names a missing session", async () => {
   const r = await run(["send", "no-such-session", "hi"]);
   assert.equal(r.code, 1);
   assert.match(r.stderr, /No session no-such-session/);
-});
-
-test("reads a DSH session log across frames", async () => {
-  const id = `session-${randomUUID()}`;
-  writeDshLog(id, [
-    { type: "turn/start", time: Date.parse("2026-01-01T00:00:01Z"), data: { turn: 1 } },
-    { type: "session/title", time: Date.parse("2026-01-01T00:00:02Z"), data: { title: "Test session" } },
-  ]);
-  let s = JSON.parse((await run(["list", "--json"])).stdout).find((x) => x.id === id);
-  assert.equal(s.host, "dsh");
-  assert.equal(s.name, "Test session");
-  assert.equal(s.state, "busy");
-  assert.equal(s.lastActive, "2026-01-01T00:00:02.000Z");
-
-  writeDshLog(id, [
-    { type: "turn/start", time: Date.parse("2026-01-01T00:00:01Z"), data: { turn: 1 } },
-    { type: "turn/end", time: Date.parse("2026-01-01T00:00:03Z"), data: { turn: 1, reason: { kind: "completed" } } },
-  ]);
-  s = JSON.parse((await run(["list", "--json"])).stdout).find((x) => x.id === id);
-  assert.equal(s.state, "idle");
-
-  const me = await run(["self", "--json"], { env: { DSH_SESSION_ID: id } });
-  assert.deepEqual(JSON.parse(me.stdout), { id, host: "dsh", name: "DeepSeek Harness session" });
-});
-
-test("delivers into a DSH host's inbox", async () => {
-  const id = `session-${randomUUID()}`;
-  writeDshLog(id, []);
-  const pipe = pipeName("dsh");
-  const token = randomBytes(16).toString("hex");
-  const { server, got } = await pipeServer(pipe, 1, (sock) => sock.end(JSON.stringify({ ok: true, how: "live" }) + "\n"));
-  const inbox = join(home, ".cross-agent", "dsh");
-  mkdirSync(inbox, { recursive: true });
-  writeFileSync(join(inbox, `${process.pid}.json`), JSON.stringify({ pid: process.pid, pipe, token, startedAt: Date.now() }));
-  try {
-    const r = await run(["send", id.slice(0, 16), "--as", "tester", "-"], { input: "hello from a test" });
-    assert.equal(r.code, 0, r.stderr);
-    assert.match(r.stdout, /the session was idle/);
-    const [[req]] = got;
-    assert.equal(req.token, token);
-    assert.equal(req.session, id);
-    assert.match(req.text, /^Message from tester, sent with cross-agent:\n\nhello from a test$/);
-  } finally {
-    server.close();
-    rmSync(join(inbox, `${process.pid}.json`), { force: true });
-  }
 });
 
 test("delivers into a Claude Code session's inbox", async () => {
@@ -262,9 +205,9 @@ test("an agy conversation bypasses prompts by its terminal's flag, or in the app
 });
 
 test("a session does not send to itself", async () => {
-  const id = `session-${randomUUID()}`;
-  writeDshLog(id, []);
-  const r = await run(["send", id, "hi"], { env: { DSH_SESSION_ID: id } });
+  const id = randomUUID();
+  writeAgyConversation("antigravity", id, { title: "Sender" });
+  const r = await run(["send", id, "hi"], { env: { ANTIGRAVITY_CONVERSATION_ID: id } });
   assert.equal(r.code, 1);
   assert.match(r.stderr, /That is this session/);
 });
@@ -380,174 +323,6 @@ test("refuses a Claude Code inbox with no key file on Windows", { skip: process.
     assert.match(r.stderr, /has no inbox key/);
   } finally {
     cleanup();
-  }
-});
-
-// A fake DSH host (fake-dsh-host.mjs) running as session `id`, with the given plugin files loaded.
-function dshHost(id, files = []) {
-  const host = spawn(process.execPath, [fileURLToPath(new URL("./fake-dsh-host.mjs", import.meta.url)), id, ...files], {
-    windowsHide: true,
-    env: { ...process.env, USERPROFILE: home, HOME: home },
-    stdio: ["pipe", "pipe", "inherit"],
-  });
-  const events = [];
-  const waiters = [];
-  createInterface({ input: host.stdout }).on("line", (l) => {
-    events.push(JSON.parse(l));
-    for (const w of waiters.splice(0)) w();
-  });
-  // The first event from `from` on that `want` accepts.
-  const next = async (want, from = 0) => {
-    for (;;) {
-      const e = events.slice(from).find(want);
-      if (e) return e;
-      await new Promise((res) => waiters.push(res));
-    }
-  };
-  const record = join(home, ".cross-agent", "dsh", `${host.pid}.json`);
-  const readRecord = async () => {
-    while (!existsSync(record)) await new Promise((res) => setTimeout(res, 50));
-    return JSON.parse(readFileSync(record, "utf8"));
-  };
-  const end = async () => {
-    host.stdin.end();
-    await new Promise((res) => host.on("exit", res));
-  };
-  return { host, events, next, record, readRecord, end };
-}
-
-test("delivers through the DSH plugin's own inbox", async () => {
-  const id = `session-${randomUUID()}`;
-  writeDshLog(id, []);
-  const { host, next, record } = dshHost(id);
-  try {
-    const list = await next((e) => e.event === "list");
-    assert.equal(list.ok, true, list.error);
-    while (!existsSync(record)) await new Promise((res) => setTimeout(res, 100));
-    const { pipe } = JSON.parse(readFileSync(record, "utf8"));
-    if (process.platform === "win32") assert.match(pipe, /^\\\\\.\\pipe\\cross-agent-dsh-/);
-    else assert.ok(pipe.startsWith(join(home, ".cross-agent", "dsh")) && pipe.endsWith(".sock"), pipe);
-
-    const r = await run(["send", id, "--as", "tester", "through the plugin"]);
-    assert.equal(r.code, 0, r.stderr);
-    const steer = await next((e) => e.event === "steer");
-    assert.equal(steer.session, id);
-    assert.equal(steer.message.role, "user");
-    assert.equal(steer.message.source.kind, "cross-agent");
-    assert.match(steer.message.content[0].text, /^Message from tester, sent with cross-agent:\n\nthrough the plugin$/);
-
-    host.stdin.end();
-    await new Promise((res) => host.on("exit", res));
-    assert.equal(existsSync(record), false);
-    if (process.platform !== "win32") assert.equal(existsSync(pipe), false);
-  } finally {
-    host.kill();
-    rmSync(record, { force: true });
-  }
-});
-
-// A second install of cross-agent, as another plugin carries one: its own copy of the files.
-function secondCopy() {
-  const root = fileURLToPath(new URL("..", import.meta.url));
-  const dest = join(home, `copy-${randomBytes(4).toString("hex")}`);
-  for (const part of ["package.json", "bin", "src", "dsh"]) cpSync(join(root, part), join(dest, part), { recursive: true });
-  return join(dest, "dsh", "index.js");
-}
-
-const ownIndex = fileURLToPath(new URL("../dsh/index.js", import.meta.url));
-const dshRecords = () => readdirSync(join(home, ".cross-agent", "dsh")).filter((f) => f.endsWith(".json"));
-
-async function sendThrough(next, events, id, text) {
-  const from = events.length;
-  const r = await run(["send", id, "--as", "tester", text]);
-  assert.equal(r.code, 0, r.stderr);
-  const steer = await next((e) => e.event === "steer", from);
-  assert.equal(steer.session, id);
-  assert.match(steer.message.content[0].text, new RegExp(`${text}$`));
-  return events.slice(from).filter((e) => e.event === "steer").length;
-}
-
-test("two copies in one DSH host: one owns the tools and the inbox, the other stands by", async () => {
-  const id = `session-${randomUUID()}`;
-  writeDshLog(id, []);
-  const { host, events, next, record, readRecord, end } = dshHost(id, [ownIndex, secondCopy()]);
-  try {
-    const list = await next((e) => e.event === "list");
-    assert.equal(list.ok, true, list.error);
-    assert.deepEqual(events.filter((e) => e.event === "threw" || e.event === "warn"), []);
-    assert.deepEqual(events.find((e) => e.event === "tools").tools, { cross_agent_list: 0, cross_agent_send: 0 });
-    const { pipe } = await readRecord();
-    assert.deepEqual(dshRecords(), [`${host.pid}.json`]);
-
-    assert.equal(await sendThrough(next, events, id, "one message, one delivery"), 1);
-
-    // The copy standing by unloads: the owner's record and inbox stay.
-    host.stdin.write("unload 1\n");
-    await next((e) => e.event === "unloaded");
-    assert.equal((await readRecord()).pipe, pipe);
-    assert.equal(await sendThrough(next, events, id, "after the standby left"), 1);
-
-    await end();
-    assert.equal(existsSync(record), false);
-  } finally {
-    host.kill();
-    rmSync(record, { force: true });
-  }
-});
-
-test("when the owning copy unloads, the copy standing by takes over the tools and the inbox", async () => {
-  const id = `session-${randomUUID()}`;
-  writeDshLog(id, []);
-  const { host, events, next, record, readRecord, end } = dshHost(id, [ownIndex, secondCopy()]);
-  try {
-    await next((e) => e.event === "list");
-    const { pipe } = await readRecord();
-    const from = events.length;
-    host.stdin.write("unload 0\n");
-    const tools = await next((e) => e.event === "tools", from);
-    assert.deepEqual(tools.tools, { cross_agent_list: 1, cross_agent_send: 1 });
-    let taken;
-    while ((taken = await readRecord()).pipe === pipe) await new Promise((res) => setTimeout(res, 50));
-    if (process.platform !== "win32") assert.equal(existsSync(pipe), false);
-    assert.deepEqual(dshRecords(), [`${host.pid}.json`]);
-
-    assert.equal(await sendThrough(next, events, id, "through the copy that took over"), 1);
-    host.stdin.write("list\n");
-    const list = await next((e) => e.event === "list", from);
-    assert.equal(list.ok, true, list.error);
-    assert.deepEqual(events.filter((e) => e.event === "threw" || e.event === "warn"), []);
-
-    await end();
-    assert.equal(existsSync(record), false);
-    if (process.platform !== "win32") assert.equal(existsSync(taken.pipe), false);
-  } finally {
-    host.kill();
-    rmSync(record, { force: true });
-  }
-});
-
-test("beside a copy built before the shared slot, which holds the tool names, the plugin stays off", async () => {
-  const id = `session-${randomUUID()}`;
-  writeDshLog(id, []);
-  const old = join(home, `old-copy-${randomBytes(4).toString("hex")}.mjs`);
-  writeFileSync(
-    old,
-    "export function apply(ctx) {\n" +
-      "  for (const name of ['cross_agent_list', 'cross_agent_send']) ctx.tools.register({ name, execute: async () => 'the old copy' });\n" +
-      "}\n",
-  );
-  const { host, events, next, record, end } = dshHost(id, [old, ownIndex]);
-  try {
-    const list = await next((e) => e.event === "list");
-    assert.deepEqual(list, { event: "list", ok: true, out: "the old copy" });
-    assert.deepEqual(events.filter((e) => e.event === "threw"), []);
-    assert.deepEqual(events.find((e) => e.event === "tools").tools, { cross_agent_list: 0, cross_agent_send: 0 });
-    assert.match(events.find((e) => e.event === "warn" && e.copy === 1).msg, /inbox stays off: tool "cross_agent_list" is already registered/);
-    await new Promise((res) => setTimeout(res, 300));
-    assert.equal(existsSync(record), false);
-    await end();
-  } finally {
-    host.kill();
   }
 });
 
@@ -1647,36 +1422,6 @@ test("event sent to Gemini with a lost delivery reply never also enters the hook
   }
 });
 
-test("event sent to DSH is never offered to a second host after a lost reply", async () => {
-  const id = "session-" + randomUUID();
-  writeDshLog(id, []);
-  const inbox = join(home, ".cross-agent", "dsh");
-  mkdirSync(inbox, { recursive: true });
-  const hosts = [];
-  try {
-    for (let i = 0; i < 2; i++) {
-      const pipe = pipeName("dsh-lost");
-      const file = join(inbox, (i ? process.ppid : process.pid) + ".json");
-      const { server, got } = await pipeServer(pipe, 1, (sock) => sock.end());
-      hosts.push({ file, server, got });
-      writeFileSync(file, JSON.stringify({ pid: process.pid, pipe, token: randomUUID(), startedAt: i }));
-    }
-    const request = ["send", id, "--as", "tester", "--event", randomUUID(), "--json", "wake"];
-    const r = await run(request);
-    assert.equal(JSON.parse(r.stdout).state, "unknown", r.stderr);
-    assert.equal(JSON.parse((await run(request)).stdout).reused, true);
-    assert.deepEqual(
-      hosts.map((h) => h.got.length),
-      [1, 0],
-    );
-  } finally {
-    for (const host of hosts) {
-      host.server.close();
-      rmSync(host.file, { force: true });
-    }
-  }
-});
-
 test("event handled after reaching the Gemini hook inbox is removed only there", async () => {
   const id = randomUUID();
   writeAgyConversation("antigravity", id, { title: "late receipt" });
@@ -2461,17 +2206,14 @@ test("a slow Claude login check does not hold up a live room member", async () =
   }
 });
 
-test("room refuses missing identities, unsupported targets and invalid questions before dispatch", async () => {
+test("room refuses missing identities, missing targets and invalid questions before dispatch", async () => {
   const env = { CODEX_THREAD_ID: randomUUID() };
-  const dsh = "session-" + randomUUID();
-  writeDshLog(dsh, []);
   const id = randomUUID();
   writeAgyConversation("antigravity", id, { title: "Do not wake" });
   const hub = await agyHub({ [id]: "RUN_STATE_IDLE" });
   try {
     assert.equal((await run(["room", "start", "--to", id, "--json", "missing identity"])).code, 1);
     for (const args of [
-      ["--to", id, "--to", dsh, "unsupported"],
       ["--to", id, "--to", randomUUID(), "missing target"],
       ["--to", id, "--wait", "-1", "invalid wait"],
       ["--to", id, "--file", join(home, "no-such-attachment"), "missing file"],

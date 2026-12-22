@@ -11,14 +11,13 @@ This page lists the commands and options of `cross-agent`. If cross-agent is on 
 1. Every running Claude Code session.
 2. The 15 most recently active Claude Code sessions whose process has stopped.
 3. The 15 most recently active Codex threads.
-4. The 15 most recently active DSH sessions.
-5. The 15 most recently active Antigravity conversations, from the agy terminal and the Antigravity app together.
+4. The 15 most recently active Antigravity conversations, from the agy terminal and the Antigravity app together.
 
 Claude Code sessions come from every Claude account on the computer: `~/.claude`, the folder in `CLAUDE_CONFIG_DIR`, and each `~/.claude-<name>` folder. A stopped session's `native.configDir` names its account's folder. `send` runs a message to a stopped session with the Claude CLI, logged in to that account. The Claude desktop app signs in on its own, so its account may have no CLI login. A stopped session of the app then takes a message only after you open the session in the app.
 
 An Antigravity conversation's `native.store` is `cli` for a conversation of the agy terminal and `app` for a conversation of the Antigravity app.
 
-`list` leaves out subagent sessions, forked DSH sessions, archived Codex threads, and archived Antigravity conversations.
+`list` leaves out subagent sessions, archived Codex threads, and archived Antigravity conversations.
 
 | Option | Effect |
 |---|---|
@@ -31,7 +30,7 @@ Each object in the `--json` output has these fields:
 | Field | Value |
 |---|---|
 | `id` | The session id. `send` takes it. |
-| `host` | `claude-code`, `codex`, `dsh`, or `agy`. |
+| `host` | `claude-code`, `codex`, or `agy`. |
 | `name` | The host's title for the session, or `null` when it has none. The plain listing prints `(untitled)` for it. |
 | `folder` | The session's working folder. |
 | `state` | `busy`, `idle`, `stopped`, `alive`, or `gone`. The next table describes each value. |
@@ -43,7 +42,7 @@ The `state` field has these values:
 | State | Meaning |
 |---|---|
 | `busy` | The session is in a turn. An Antigravity app conversation shows `busy` only while the app runs. |
-| `idle` | The session is between turns. A Codex thread, a DSH session, or an agy terminal conversation that no program has open is `idle` too. |
+| `idle` | The session is between turns. A Codex thread or an agy terminal conversation that no program has open is `idle` too. |
 | `stopped` | The Claude Code session's process is not running. `send` runs the message headless with the Claude CLI, which must be logged in to the session's account. |
 | `alive` | The session's process runs, but its state is unknown. An agy terminal conversation that a terminal has open is `alive`. |
 | `gone` | The Codex thread's files are missing. |
@@ -114,7 +113,6 @@ A receiver that finished the work before delivery can [acknowledge that key](#in
 | `claude-no-answer` | The Claude Code session is stopped and `claude auth status` did not answer in time. |
 | `claude-signed-out` | The Claude Code session is stopped and the Claude CLI is not logged in to its account. |
 | `desktop-app` | The Claude Code session is stopped, belongs to the Claude desktop app, and its account has no Claude CLI login. Open the session in the app, then send again. |
-| `no-dsh` | No DeepSeek Harness host with the cross-agent plugin runs. |
 
 ## Direct answers
 
@@ -250,19 +248,10 @@ The JSON result contains `messageId`, `handledAt`, `removed` and `detail`. The f
 
 `self` prints the id, host, and name of the session that runs the command. `--json` prints them as a JSON object with the fields `id`, `host`, and `name`. Outside any session, `self` prints nothing and exits with code 1.
 
-## DSH tools
-
-A DSH agent's shell can't run cross-agent. The DSH plugin gives each DSH session two tools that run the same commands from the DSH host.
-
-| Tool | Command | Parameters |
-|---|---|---|
-| `cross_agent_list` | `list` | `folder`, `all` |
-| `cross_agent_send` | `send` | `to`, `text`, `files`, `reply`, `noReply` |
-
 ## Run cross-agent from a program
 
 A program runs cross-agent as `node <cross-agent folder>/bin/cross-agent.mjs <command>`, with Node 24 or later. This starts without a shell, for example with Node's `execFile`. The `cross-agent` command that npm installs is a `.cmd` file on Windows, and only a shell can start it.
 
-A program carries its own copy of cross-agent: the folders `src`, `bin`, and `dsh`, and the files `package.json` and `LICENSE`. The copy runs as it is, with no install step. To update it, copy the folders again from a newer cross-agent.
+A program carries its own copy of cross-agent: the folders `src` and `bin`, and the files `package.json` and `LICENSE`. The copy runs as it is, with no install step. To update it, copy the folders again from a newer cross-agent.
 
 A program learns the result from the exit code and from `--json`. `self` exits with code 0 in a session and with code 1 outside one. `send` exits with code 0, 1, or 3, as the table under [send](#send) shows. After code 3, the program asks `cross-agent status <message id>` later for the outcome. A program that must not lose track of a message stores an id first and passes it with `--id`.

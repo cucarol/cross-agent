@@ -94,7 +94,7 @@ export async function roomCommand(args: string[], io: Delivery) {
   try {
     const p = parseRoom(args);
     const { id, host } = detectSender();
-    if (!id || !host || host === "dsh") throw new Error("Run room from a Claude Code, Codex or Antigravity session.");
+    if (!id || !host) throw new Error("Run room from a Claude Code, Codex or Antigravity session.");
     const me = { id, host };
     if (p.action === "list") {
       const list = listRooms(me);

@@ -1,6 +1,6 @@
 ---
 name: cross-agent
-description: Connect existing desktop and terminal sessions on this computer. Use for a handoff, question or reply to another Claude Code, Codex, DeepSeek Harness or Antigravity session, even when the user does not name cross-agent. For a discussion with several sessions together, use the together skill.
+description: Connect existing desktop and terminal sessions on this computer. Use for a handoff, question or reply to another Claude Code, Codex or Antigravity session, even when the user does not name cross-agent. For a discussion with several sessions together, use the together skill.
 ---
 
 In this skill, `cross-agent` is the command-line tool bundled with the skill. Run it as:

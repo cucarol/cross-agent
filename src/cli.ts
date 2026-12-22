@@ -7,7 +7,6 @@ import { type AgyJob, agyTranscript, deliverAgyHeadless, findAgy, listAgy, noteA
 import { instruction, receipt, type Receipt } from "./answers.ts";
 import { type ClaudeJob, claudeTranscript, claudeEntrypoint, claudeExe, claudeLogin, deliverClaudeHeadless, findClaude, listClaude, readRecord, sendClaude } from "./claude.ts";
 import { type CodexJob, deliverCodex, findThreads, listCodex } from "./codex.ts";
-import { dshTurnEnded, findDsh, listDsh, sendDsh } from "./dsh.ts";
 import { acknowledge, eventKey, inbox, messageIdPattern, outcome, withdraw } from "./receipts.ts";
 import { roomCommand, roomUsage } from "./room-command.ts";
 import type { Delivery } from "./rooms.ts";
@@ -18,8 +17,7 @@ import { type Outgoing, Refused, type SendResult, type Sender, type Session, Unc
 const usage = `cross-agent: send a message into another Agent session on this machine.
 
   cross-agent list [--folder <path>] [--all] [--json]
-      Running Claude Code sessions, then recent stopped ones, Codex threads, DeepSeek Harness sessions
-      and Antigravity conversations:
+      Running Claude Code sessions, then recent stopped ones, Codex threads and Antigravity conversations:
       id, host, state, last active, name, folder.
       --folder keeps the sessions working in that folder or below it.
 
@@ -59,7 +57,7 @@ ${roomUsage}
   cross-agent self [--json]
       The session this command runs in: id, host, name. Exits 1 outside any session.`;
 
-const hostLabel = { "claude-code": "Claude Code", codex: "Codex", dsh: "DeepSeek Harness", agy: "Antigravity" } as const;
+const hostLabel = { "claude-code": "Claude Code", codex: "Codex", agy: "Antigravity" } as const;
 const binPath = fileURLToPath(new URL("../bin/cross-agent.mjs", import.meta.url));
 
 function parse(args: string[]) {
@@ -77,7 +75,7 @@ function parse(args: string[]) {
 }
 
 function resolveTarget(id: string): Session {
-  const all = [...findClaude(id), ...findThreads(id).map((t) => t.session), ...findDsh(id), ...findAgy(id)];
+  const all = [...findClaude(id), ...findThreads(id).map((t) => t.session), ...findAgy(id)];
   if (all.length === 1) return all[0];
   if (all.length === 0) throw new Refused(`No session ${id}. Run: cross-agent list --all`, "no-session");
   throw new Error(`${id} matches ${all.length} sessions; give more of the id.`);
@@ -321,8 +319,6 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
   note(msgId, { state: "pending", detail: "send is checking the session", to: to.id, host: to.host, pid: process.pid, sender: true, origin, progress });
   // A stopped session is listed from its transcript; one whose process runs is reached through its inbox.
   const headless = to.host === "claude-code" && "transcript" in to.native;
-  if (flags["--wait"] && to.host === "dsh")
-    throw new Refused("--wait supports Claude Code, Codex and Antigravity. Nothing was sent.", "wait-unsupported");
   const configDir = headless ? (to.native as { configDir: string }).configDir : "";
   if (headless) {
     const exe = claudeExe();
@@ -350,11 +346,10 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
     source = receipt(to.host === "agy" ? agyTranscript(to) : claudeTranscript(to));
     recordOutcome(msgId, { state: "pending", receipt: source, pid: process.pid, sender: true });
   }
-  // A DSH session's shell cannot reach the inboxes, so it answers with the plugin's tool.
   const reply = question === "visible" ? null : flags["--wait"] ? instruction(source) : flags["--no-reply"]
     ? null
     : flags["--reply"]?.[0] ??
-      (!from.id ? null : to.host === "dsh" ? `To reply: call cross_agent_send with to "${from.id}".` : `To reply: node "${binPath.replaceAll("\\", "/")}" send ${from.id} "<text>"`);
+      (!from.id ? null : `To reply: node "${binPath.replaceAll("\\", "/")}" send ${from.id} "<text>"`);
   const stamp = origin ? ` at ${sentAt}` + (supersedes ? ` (supersedes ${supersedes})` : "") : undefined;
   const o: Outgoing = { to, from, body: composeBody(text, from, to.host !== "claude-code" || headless, files, reply, stamp), files, msgId };
   const log = join(dir, "log.txt");
@@ -381,10 +376,10 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
     return run("_claude-run", { sessionId: to.id, text: o.body, cwd: to.folder, configDir, permissionMode: n.permissionMode, returnAnswer: !!flags["--wait"] } satisfies ClaudeJob);
   }
 
-  if (to.host === "claude-code" || to.host === "dsh") {
+  if (to.host === "claude-code") {
     if (!permit()) return skipped();
     const sentAt = Date.now();
-    const r = await (to.host === "dsh" ? sendDsh(o) : sendClaude(o)).catch((e) => {
+    const r = await sendClaude(o).catch((e) => {
       if (dir && !(e instanceof UnconfirmedDelivery)) removeMessage(dir);
       throw e;
     });
@@ -392,7 +387,7 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
     if (files.length && result.state === "delivered") {
       try {
         writeJson(join(dir, "watch.json"), { sessionId: to.id, sentAt });
-        detach([to.host === "dsh" ? "_dsh-watch" : "_claude-watch", dir], log);
+        detach(["_claude-watch", dir], log);
       } catch { /* Normal expiry still collects the files. */ }
     }
     return result;
@@ -564,17 +559,6 @@ async function claudeWatch(dir: string): Promise<number> {
   return 0;
 }
 
-async function dshWatch(dir: string): Promise<number> {
-  const { sessionId, sentAt } = JSON.parse(readFileSync(join(dir, "watch.json"), "utf8"));
-  const deadline = sentAt + 24 * 3600 * 1000;
-  while (Date.now() < deadline) {
-    await new Promise((r) => setTimeout(r, 3000));
-    if (dshTurnEnded(sessionId, sentAt)) break;
-  }
-  removeMessage(dir);
-  return 0;
-}
-
 async function list(args: string[]): Promise<number> {
   const { flags } = parse(args);
   const root = flags["--folder"]?.[0];
@@ -606,7 +590,7 @@ async function list(args: string[]): Promise<number> {
     return sessionKey === rootKey || sessionKey.startsWith(rootKey + sep);
   };
   const limit = flags["--all"] ? 500 : 15;
-  const sessions = [...listClaude(limit, inFolder), ...listCodex(limit, inFolder), ...listDsh(limit, inFolder), ...(await listAgy(limit, inFolder))];
+  const sessions = [...listClaude(limit, inFolder), ...listCodex(limit, inFolder), ...(await listAgy(limit, inFolder))];
   if (flags["--json"]) {
     console.log(JSON.stringify(sessions, null, 2));
     return 0;
@@ -630,7 +614,6 @@ export async function main(argv: string[]): Promise<number> {
     if (cmd === "_codex-run") return await codexRun(args[0]);
     if (cmd === "_claude-run") return await claudeRun(args[0]);
     if (cmd === "_claude-watch") return await claudeWatch(args[0]);
-    if (cmd === "_dsh-watch") return await dshWatch(args[0]);
     if (cmd === "_agy-run") return await agyRun(args[0]);
     sweep();
     noteAgyShell();

@@ -3,12 +3,12 @@
   "owner": {
     "name": "cucarol"
   },
-  "description": "Connect existing desktop and terminal sessions. Send messages across Claude Code, Codex, DeepSeek Harness and Antigravity, or start a shared discussion in Claude Code, Codex and Antigravity.",
+  "description": "Send a message or start a discussion in existing Claude Code, Codex and Antigravity sessions on this computer.",
   "plugins": [
     {
       "name": "cross-agent",
       "source": "./",
-      "description": "Connect existing desktop and terminal sessions. Send messages across Claude Code, Codex, DeepSeek Harness and Antigravity, or start a shared discussion in Claude Code, Codex and Antigravity."
+      "description": "Send a message or start a discussion in existing Claude Code, Codex and Antigravity sessions on this computer."
     }
   ]
 }

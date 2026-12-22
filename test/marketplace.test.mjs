@@ -41,6 +41,6 @@ test("the manifests agree on the name and the version", () => {
     json(".antigravity-plugin", "plugin.json"),
   ];
   assert.deepEqual([...new Set(manifests.map((m) => m.name))], ["cross-agent"]);
-  const versions = [...manifests, json("dsh", "package.json")].map((m) => m.version);
+  const versions = manifests.map((m) => m.version);
   assert.equal(new Set(versions).size, 1, versions.join(", "));
 });

@@ -3,7 +3,6 @@ import { basename } from "node:path";
 import { claudeBypasses, readRecords } from "./claude.ts";
 import { codexBypasses, findThread } from "./codex.ts";
 import { agyBypasses, agyTitle } from "./agy.ts";
-import { findDsh } from "./dsh.ts";
 import type { Sender } from "./types.ts";
 
 type Proc = { pid: number; ppid: number; name: string; cmd: string };
@@ -70,12 +69,6 @@ function codexSender(): Sender | undefined {
   return { id, host: "codex", name: t?.session.name ?? "Codex thread", bypass: () => !!t && codexBypasses(t) };
 }
 
-function dshSender(): Sender | undefined {
-  const id = process.env.DSH_SESSION_ID;
-  if (!id) return undefined;
-  return { id, host: "dsh", name: findDsh(id)[0]?.name ?? "DeepSeek Harness session" };
-}
-
 function agySender(): Sender | undefined {
   const id = process.env.ANTIGRAVITY_CONVERSATION_ID;
   if (!id) return undefined;
@@ -89,19 +82,16 @@ function agyMode(): boolean {
 
 // Claude Code can also run as Node with its npm package's script.
 const isClaude = (p: Proc) => p.name === "claude" || /@anthropic-ai[\\/]claude-code[\\/]/i.test(p.cmd);
-// DSH runs on Node, so its host process is told apart by its command line.
 // agy's terminal runs its shells itself; in the Antigravity app its language server does.
 const isAgy = (p: Proc) => p.name === "agy" || p.name === "language_server";
-const isDsh = (p: Proc) => p.name === "deepseek harness" || /@deepseek-ai[\\/]|[\\/]dsh[\\/]lib[\\/]|DeepSeek Harness/i.test(p.cmd);
 
 // Env vars leak from parent to child across hosts, so when several are set the nearest ancestor decides.
 export function detectSender(nameOverride?: string): Sender {
   const inClaude = !!process.env.CLAUDE_CODE_MESSAGING_SOCKET;
   const inCodex = !!process.env.CODEX_THREAD_ID;
-  const inDsh = !!process.env.DSH_SESSION_ID;
   const inAgy = !!process.env.ANTIGRAVITY_CONVERSATION_ID;
   let s: Sender | undefined;
-  if (+inClaude + +inCodex + +inDsh + +inAgy > 1) {
+  if (+inClaude + +inCodex + +inAgy > 1) {
     for (const p of ancestry()) {
       if (inClaude && isClaude(p)) {
         s = claudeSender(p.pid);
@@ -111,19 +101,15 @@ export function detectSender(nameOverride?: string): Sender {
         s = codexSender();
         break;
       }
-      if (inDsh && isDsh(p)) {
-        s = dshSender();
-        break;
-      }
       if (inAgy && isAgy(p)) {
         s = agySender();
         break;
       }
     }
   }
-  // One variable set, or no ancestor told them apart: agy, DSH and Codex set theirs in the shells
+  // One variable set, or no ancestor told them apart: agy and Codex set theirs in the shells
   // they start, so the one set is most likely the nearest.
-  s ??= (inAgy ? agySender() : undefined) ?? (inDsh ? dshSender() : undefined) ?? (inCodex ? codexSender() : undefined) ?? (inClaude ? claudeSender() : undefined);
+  s ??= (inAgy ? agySender() : undefined) ?? (inCodex ? codexSender() : undefined) ?? (inClaude ? claudeSender() : undefined);
   s ??= { name: "cross-agent" };
   if (nameOverride) s.name = nameOverride;
   return s;

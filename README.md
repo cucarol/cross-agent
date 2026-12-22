@@ -1,6 +1,6 @@
 # cross-agent
 
-cross-agent connects existing agent conversations on the same computer. Send a message to a specific Claude Code, Codex, DeepSeek Harness (DSH) or Antigravity session. Or ask Claude Code, Codex and Antigravity a question together, then continue in any of those chats.
+cross-agent connects existing agent conversations on the same computer. Send a message to a specific Claude Code, Codex or Antigravity session. Or ask Claude Code, Codex and Antigravity a question together, then continue in any of those chats.
 
 - [Commands](docs/commands.md) lists every command, option, and output field.
 - [How a message reaches each host](docs/delivery.md) explains what each host does with a message.
@@ -30,28 +30,6 @@ codex plugin add cross-agent@cucai
 ```
 
 To hear about new messages during a long Codex turn, open **Settings > Hooks** in Codex or use `/hooks` in the CLI. Review the two cross-agent hooks. Once trusted, they can remind the agent to check its inbox after a tool finishes and flag an outdated queued note. They never type a message for you or stop a turn. Without them, ordinary messages still wait in the host queue.
-
-### Install in DeepSeek Harness
-
-A DSH session receives and sends messages through cross-agent's DSH plugin. DSH loads the plugin from a copy of this repository.
-
-1. Clone the repository:
-
-   ```shell
-   git clone https://github.com/cucarol/cross-agent
-   ```
-
-2. Add this row to `~/.dsh/profiles/desktop/cordis.patch.yml`. Replace `<clone>` with the path of your clone.
-
-   ```yaml
-   - insert:
-       - id: cross-agent
-         name: '<clone>/dsh/index.js'
-   ```
-
-3. Restart DeepSeek Harness.
-
-To load the plugin for one `dsh web` run instead, put the row in a file of its own and pass the file with `--patch <file>`.
 
 ### Install in Antigravity
 
@@ -124,7 +102,6 @@ CI runs the tests on Windows, macOS, and Linux, with Node 24 and Node 25. cross-
 
 - Claude Code 2.1.336, in Claude desktop 18.35363.2.0.
 - Codex CLI 0.172.0 and Codex desktop 26.1201.5006.0.
-- DeepSeek Harness CLI 0.2.1-rc.2 and DeepSeek Harness Desktop 0.2.1-rc.3.
 - Antigravity CLI 1.5.20 and the Antigravity app 2.36.0.
 - Node 24.21 and Node 25.2.
 

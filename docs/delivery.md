@@ -50,16 +50,6 @@ A headless run with `claude -p --resume`, `codex exec resume`, or `agy -p --conv
 
 A turn that cross-agent starts with `claude -p --resume` or `codex exec resume` loads the session's settings from files: the project's `.mcp.json` and Claude settings, or Codex's `config.toml`. The flags that started the session are not recorded, so the resumed turn runs without them. That covers MCP servers given with `--mcp-config` or `-c mcp_servers…`, and tools allowed with `--allowedTools`. A session that must keep a server or a permission when a message wakes it gets them from those files.
 
-## DeepSeek Harness hands the message to the host
-
-DSH runs each session inside a host process, either DeepSeek Harness Desktop or `dsh web`. Only the host that has a session open can write to it. So the DSH plugin gives every running host an inbox, and cross-agent hands the message to the host.
-
-The host adds the message to the session as a user message that starts with "Message from". An idle session starts a turn on it. A busy session reads it at the next step of its current turn, as a busy Claude Code session reads a message between tool calls. If no host has the session open, a host resumes the session, and the session starts a turn. If several hosts run, the host that has the session open takes the message.
-
-In DSH's default permission mode, a DSH agent's shell runs in a sandbox that blocks the connections that cross-agent uses. A host started with `DSH_PERMISSION_MODE=danger-full-access` runs shells without it. The plugin therefore gives each session the tools `cross_agent_list` and `cross_agent_send`, which run cross-agent from the host, outside the sandbox.
-
-If no DSH host runs, `send` says so. Start DeepSeek Harness and send again.
-
 ## Antigravity takes the message where the conversation runs
 
 Antigravity keeps the conversations of the agy terminal apart from the conversations of the Antigravity app, and cross-agent takes a different route into each kind.

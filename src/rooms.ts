@@ -116,7 +116,7 @@ export function markRead(me: Member, roomId: string, lines: string[]): void {
   } catch {}
 }
 
-const host = { "claude-code": "Claude Code", codex: "Codex", agy: "Antigravity", dsh: "DeepSeek Harness" };
+const host = { "claude-code": "Claude Code", codex: "Codex", agy: "Antigravity" };
 
 function speaker(members: Member[], id: string): string {
   const member = members.find((m) => m.id === id)!;
@@ -209,7 +209,6 @@ function targets(me: Member, selectors: string[], members: Member[] | undefined,
     const matches = members ? members.filter((m) => m.id.startsWith(prefix)) : [find(prefix)];
     if (matches.length !== 1) throw new Error(`${prefix} must identify one member of this room.`);
     const { id, host } = matches[0];
-    if (host === "dsh") throw new Error("Rooms support Claude Code, Codex and Antigravity.");
     if (id !== me.id) selected.set(id, { id, host });
   }
   if (!selectors.length && members) return members.filter((m) => m.id !== me.id);

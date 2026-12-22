@@ -1,6 +1,6 @@
 import type { TranscriptCursor } from "./answers.ts";
 
-export type Host = "claude-code" | "codex" | "dsh" | "agy";
+export type Host = "claude-code" | "codex" | "agy";
 
 export type Session = {
   id: string;
