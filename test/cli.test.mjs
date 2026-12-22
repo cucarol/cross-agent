@@ -2232,6 +2232,8 @@ test("a session keeps talking in the room its user chose until they pause it, an
     for (const args of [["start", "--to", gemini, "--following", "x"], ["start", "--to", gemini, "--supersedes", "1", "x"], ["ask", roomId, "--follow", "x"],
       ["ask", roomId, "--supersedes", "0", "x"], ["note", roomId], ["note", roomId, "--to", gemini, "x"], ["follow"], ["current", roomId]])
       await room(args, 2);
+    await room(["ask", roomId, "--to", me, "Just for me"], 1);
+    assert.equal((await room(["read", roomId])).rounds.at(-1).number, 3);
     assert.equal(sent().length, 3);
   } finally {
     await hub.close();

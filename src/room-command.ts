@@ -113,8 +113,8 @@ export async function roomCommand(args: string[], io: Delivery) {
     if (p.action === "read") {
       selected = readRoom(me, p.roomId!, p.all ? "all" : p.round ? Number(p.round) : undefined);
     } else {
-      const result = await ask(me, { id: p.id, roomId: p.roomId, question: p.question, files: p.file ?? [], to: p.action === "note" ? [id] : p.to ?? [], own: p.own,
-        supersedes: p.supersedes, follow: p.follow, following: p.following }, io);
+      const result = await ask(me, { id: p.id, roomId: p.roomId, question: p.question, files: p.file ?? [], to: p.to ?? [], own: p.own,
+        record: p.action === "note", supersedes: p.supersedes, follow: p.follow, following: p.following }, io);
       selected = [result.round];
       reused = result.reused;
     }

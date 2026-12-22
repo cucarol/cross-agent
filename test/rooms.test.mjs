@@ -128,8 +128,8 @@ test("a late answer to a corrected round stays readable and is not quoted as a c
 test("a member away for many rounds learns which words were replaced, once", async () => {
   const { sent, say } = fixture();
   const { round: { roomId } } = await say(me, { to: [friend.id, other.id], question: "WRONG" });
-  await say(me, { roomId, to: [me.id], question: "NEARLY", supersedes: 1 });
-  await say(me, { roomId, to: [me.id], question: "RIGHT", supersedes: 2 });
+  await say(me, { roomId, record: true, question: "NEARLY", supersedes: 1 });
+  await say(me, { roomId, record: true, question: "RIGHT", supersedes: 2 });
   for (let i = 4; i <= 40; i++) await say(me, { roomId, to: [other.id], question: i + " words".repeat(80) });
   await say(me, { roomId, to: [friend.id], question: "Back to you." });
   const { text } = last(sent, friend);
@@ -151,8 +151,11 @@ test("a correction names one current round, and a refused one sends and records 
   await assert.rejects(say(other, { roomId, question: "rival", supersedes: 1 }), (e) => e.reason === "round-replaced" && /#2/.test(e.message));
   for (const supersedes of [0, 3, 1.5]) await assert.rejects(say(me, { roomId, question: "x", supersedes }), (e) => e.reason === "round-not-found");
   await assert.rejects(say(me, { to: [friend.id], question: "x", supersedes: 1 }));
-  await assert.rejects(say(friend, { ...fix, supersedes: undefined }), /already in use/);
-  await say(other, { roomId, to: [other.id], question: "again", supersedes: 2 });
+  for (const other of [{ supersedes: undefined }, { record: true }]) await assert.rejects(say(friend, { ...fix, ...other }), /already in use/);
+  // Asking only yourself is a mistake, not a way to publish.
+  await assert.rejects(say(me, { roomId, to: [me.id], question: "aside" }), /room note/);
+  await assert.rejects(say(me, { roomId, to: [me.id], question: "aside", supersedes: 2 }), /room note/);
+  await say(other, { roomId, record: true, question: "again", supersedes: 2 });
   const retry = await say(friend, fix);
   assert.deepEqual([retry.reused, retry.round.supersededBy], [true, 3]);
   assert.equal(sent.length, before);
@@ -167,7 +170,7 @@ test("a correction that lands while the quotes are collected is in them", async 
   const inspect = (id) => {
     if (!raced) {
       raced = true;
-      void say(friend, { roomId, to: [friend.id], question: "RIGHT", supersedes: 1 });
+      void say(friend, { roomId, record: true, question: "RIGHT", supersedes: 1 });
     }
     return readOutcome(id);
   };

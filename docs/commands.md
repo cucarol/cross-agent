@@ -152,7 +152,7 @@ Start sends a question to the other selected sessions in their original conversa
 | Start and ask options | Effect |
 | --- | --- |
 | `-` in place of the question | Read the user's words from stdin. |
-| `--own <text>` | Include the initiating speaker's public view in the record. Other members receive the question independently and can read this view or see it in a follow-up. |
+| `--own <text>` | Include the initiating speaker's public view in the record. Other members receive the question independently and can read this view or see it in a follow-up. To contribute your view without waking anyone, ask with just your own id as `--to`. |
 | `--supersedes <round>` | Ask only. Replace the words of this round. See [Corrections](#corrections). |
 | `--follow` | Start only. Make the new room this session's current one. |
 | `--following` | Ask only. Refuse unless this session still follows that room. |

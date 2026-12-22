@@ -31,9 +31,11 @@ cross-agent room ask <room-id> --following [--to <member-id>] --own "<your own v
 
 Answer everything else only here: an aside, a new topic, something private, or a message you are unsure about. When unsure, say that it stayed in this chat. A message in a room cannot be taken back.
 
-If you no longer know which room this chat follows, run `room current --json`. When the user wants to stop or talk privately, run `room pause`, and resume with `room follow <room-id>` only when they ask. If a command is refused with `room-not-followed`, nothing was sent. Do not send it without `--following`. Ask the user.
+If a message mixes an aside with something for the group, send only the sentences meant for the group, word for word, and answer the rest here.
 
-- Pass the user's words unchanged. Use `-` and stdin for several lines. Attach only files the user chose, with `--file`.
+If you no longer know which room this chat follows, run `room current --json`. When the user wants to stop or talk privately, run `room pause`, and resume with `room follow <room-id>` only when they ask. If a command is refused with `room-not-followed`, nothing was sent. Ask the user. Leave out `--following` only when the user names a room for a single message.
+
+- Pass the words you send unchanged. Use `-` and stdin for several lines. Attach only files the user chose, with `--file`.
 - Put your own short view in `--own`. The others answer without seeing it first. Keep private chat history out of both.
 - `--to` picks who answers. Everyone can still read the exchange.
 - Only the user starts a round. A discussion alone does not authorize edits.
@@ -43,11 +45,11 @@ If you no longer know which room this chat follows, run `room current --json`. W
 When the user changes something they told the group, name the round that held the old words and give the complete new wording. An addition or a new question is not a correction.
 
 ```text
-cross-agent room ask <room-id> --supersedes <round> --json "<new words>"
-cross-agent room note <room-id> --supersedes <round> --json "<new words>"
+cross-agent room ask <room-id> --following --supersedes <round> --json "<new words>"
+cross-agent room note <room-id> --following --supersedes <round> --json "<new words>"
 ```
 
-`ask` gets new answers. `note` records the words without waking anyone, and the others see them with the next question. If the round was already replaced, read the round that replaced it and check with the user before correcting that one.
+`ask` gets new answers. `note` records the words without waking anyone, and the others see them with the next question. Without `--supersedes`, `note` also records a decision that needs no answer. If the round was already replaced, read the round that replaced it and check with the user before correcting that one.
 
 ## Read
 

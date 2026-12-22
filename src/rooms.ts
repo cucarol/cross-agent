@@ -31,6 +31,8 @@ export type Ask = {
   own?: string;
   files: string[];
   supersedes?: number;
+  // Add the words to the room without asking anyone.
+  record?: boolean;
   // Make a new room this session's current one, or require that it still is.
   follow?: boolean;
   following?: boolean;
@@ -207,7 +209,8 @@ export async function ask(me: Member, input: Ask, io: Delivery) {
   const id = input.id ?? randomUUID();
   const files = input.files.map((f) => resolve(f));
   const identity: unknown[] = [me.host, me.id, input.roomId, [...new Set(input.to)].sort(), question, own, files];
-  if (supersedes !== undefined) identity.push(supersedes);
+  if (supersedes !== undefined) identity.push({ supersedes });
+  if (input.record) identity.push("record");
   const fingerprint = createHash("sha256").update(JSON.stringify(identity)).digest("hex");
   const existing = () => {
     const row = database().prepare("SELECT * FROM room_rounds WHERE id=?").get(id);
@@ -227,8 +230,9 @@ export async function ask(me: Member, input: Ask, io: Delivery) {
     // The words being replaced, including any that the target itself had replaced.
     const replaced = target ? rounds.filter((r) => r === target || r.supersededBy === target.number) : [];
     const group = rounds[0]?.members;
-    const peers = targets(me, input.to, group, io.resolve);
-    if (!peers.length && !group) throw new Error("Choose another session with --to.");
+    const peers = input.record ? [] : targets(me, input.to, group, io.resolve);
+    if (!peers.length && !(group && (own || input.record)))
+      throw new Error("Choose another session with --to. To add the user's words without asking anyone, use room note.");
     const members = group ?? [me, ...peers];
     const roomId = input.roomId ?? randomUUID();
     const forMember = context(rounds.map((r) => (replaced.includes(r) ? { ...r, supersededBy: number } : r)), peers, io.inspect);
