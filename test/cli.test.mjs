@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { appendFileSync, copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -711,6 +711,7 @@ test("offline Antigravity messages wait in send order and one hook takes the ent
       assert.equal(r.code, 0, r.stderr);
       states.push(JSON.parse(r.stdout).state);
     }
+    for (const mid of ids) utimesSync(join(agyInbox(id), mid + ".txt"), 1000, 1000);
     const before = await run(["status", ids[0], "--json"]);
     const answers = await Promise.all([hook("pre", id), hook("pre", id), hook("pre", id)]);
     const batches = answers.flatMap((r) => r.injectSteps ? [r.injectSteps.map((s) => s.userMessage.split("\n").at(-1))] : []);
@@ -718,6 +719,8 @@ test("offline Antigravity messages wait in send order and one hook takes the ent
     assert.deepEqual(await hook("pre", id), {});
     assert.deepEqual(states, words.map(() => "queued"));
     assert.equal(JSON.parse(before.stdout).state, "queued");
+    const after = await run(["status", ids[0], "--json"]);
+    assert.equal(JSON.parse(after.stdout).state, "unknown");
   } finally {
     uninstall();
   }
@@ -728,13 +731,18 @@ test("the agy hooks hand a waiting message over once and keep a finishing turn g
   assert.deepEqual(await hook("pre", id), {});
   assert.deepEqual(await hook("stop", id), {});
   mkdirSync(agyInbox(id), { recursive: true });
-  writeFileSync(join(agyInbox(id), "1-a.txt"), "first");
+  const first = join(agyInbox(id), "9-a.txt");
+  writeFileSync(first, "first");
+  utimesSync(first, 1000, 1000);
   writeFileSync(join(agyInbox(id), "2-b.txt"), "second");
   writeFileSync(join(agyInbox(id), "3-c.tmp"), "half written");
   assert.deepEqual(await hook("stop", id), { decision: "continue", reason: "A message arrived through cross-agent." });
+  writeFileSync(first + ".claim", "");
+  assert.deepEqual(await hook("pre", id), {});
+  utimesSync(first + ".claim", 1000, 1000);
   const answers = await Promise.all([hook("pre", id), hook("pre", id), hook("pre", id)]);
   const steps = answers.flatMap((a) => a.injectSteps ?? []).map((s) => s.userMessage);
-  assert.deepEqual(steps.sort(), ["first", "second"]);
+  assert.deepEqual(steps, ["first", "second"]);
   assert.deepEqual(readdirSync(agyInbox(id)), ["3-c.tmp"]);
   assert.deepEqual(await hook("stop", id), {});
   assert.deepEqual(await hook("pre", "../../etc"), {});
