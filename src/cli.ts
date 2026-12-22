@@ -364,7 +364,7 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
     return { state: "done", detail: "the recipient handled the event before delivery" };
   };
   const sent = (r: SendResult): Step => {
-    const step: Step = { state: r.state ?? "delivered", detail: r.note };
+    const step: Step = { state: r.state ?? "delivered", detail: r.note, claudeInbox: r.claudeInbox };
     note(msgId, { ...step, to: to.id, host: to.host });
     return step;
   };
@@ -389,7 +389,7 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
       throw e;
     });
     const result = sent(r);
-    if (files.length) {
+    if (files.length && result.state === "delivered") {
       try {
         writeJson(join(dir, "watch.json"), { sessionId: to.id, sentAt });
         detach([to.host === "dsh" ? "_dsh-watch" : "_claude-watch", dir], log);
@@ -532,7 +532,7 @@ function status(args: string[]): number {
     console.error(`No message ${rest[0]} in the last 7 days. send prints the id of each message it takes.`);
     return 1;
   }
-  const { pid, sender, queue, receipt, direct, dispatching, origin, noticeTurn, progress, ...out } = o;
+  const { pid, sender, queue, receipt, claudeInbox, direct, dispatching, origin, noticeTurn, progress, ...out } = o;
   const facts = [
     progress?.sentAt && `sent ${progress.sentAt}`,
     progress?.queuedAt && `queued ${progress.queuedAt}`,

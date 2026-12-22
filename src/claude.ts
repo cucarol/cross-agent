@@ -6,6 +6,7 @@ import { homedir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { agentEnv } from "./agent-env.ts";
+import { readTranscript, type TranscriptCursor } from "./answers.ts";
 import { takeTurn } from "./turns.ts";
 import { type Outgoing, Refused, type SendResult, type Session, UnconfirmedDelivery } from "./types.ts";
 import { replaceFile, type Step } from "./store.ts";
@@ -254,8 +255,6 @@ function envelope(o: Outgoing): string {
   if (o.from.id && /^[A-Za-z0-9_-]{1,80}$/.test(o.from.id)) attrs.push(`from-session="${o.from.id}"`);
   const name = senderName(o);
   if (name) attrs.push(`from-name="${name}"`);
-  // Sending at all takes the receiver's .key file, i.e. the user's own rights, so a hold would guard nothing.
-  attrs.push(`from-mode="bypass"`);
   const body = o.body.replace(/<(\/?)(cross-session-message)/gi, "<\\$1$2");
   return `<cross-session-message ${attrs.join(" ")}>\n${body}\n</cross-session-message>`;
 }
@@ -286,7 +285,7 @@ export async function sendClaude(o: Outgoing): Promise<SendResult> {
   if (!token && process.platform === "win32") throw new Error(`Claude Code session ${o.to.id} has no inbox key, so the message was not delivered.`);
   const payload = (token ? JSON.stringify({ type: "auth", token }) + "\n" : "") + line + "\n";
   const transcript = transcriptFile(r);
-  const start = fileSize(transcript);
+  const inbox = { file: transcript, offset: fileSize(transcript) };
   await new Promise<void>((resolve, reject) => {
     const sock = connect({ path: r.messagingSocketPath! });
     let submitted = false;
@@ -307,16 +306,24 @@ export async function sendClaude(o: Outgoing): Promise<SendResult> {
       });
     });
   });
-  const busy = r.status === "busy";
-  const held = await watchInbox(transcript, start, line, o, Date.now() + 3000).catch((e) => {
-    throw new UnconfirmedDelivery(`Claude took the write but its inbox status is unknown: ${(e as Error).message}`);
-  });
-  if (held === "held") return { state: "held", note: "the session holds the message until the user approves it there; a session started in bypass mode takes messages unasked" };
-  if (held === "starting") return { note: "the session is still starting: it takes the message once it is up" };
+  const first = o.body.split("\n").map((l) => l.replace(/\s+/g, " ").trim()).find(Boolean) ?? "";
+  const until = Date.now() + 3000;
+  let possibleHold = false;
+  for (;;) {
+    const seen = claudeReceipt(inbox, o.msgId, (text) => {
+      if (heldOurs(text, senderName(o), first)) possibleHold = true;
+    });
+    if (seen === "delivered") return { note: `the ${r.status === "busy" ? "busy" : "idle"} session recorded this message` };
+    if (seen === "held") return { state: "held", note: "the session holds the message until the user approves it there", claudeInbox: inbox };
+    if (Date.now() >= until) break;
+    await new Promise((resolve) => setTimeout(resolve, 100));
+  }
   return {
-    note: busy
-      ? "the session is busy: it reads the message between tool calls or after its turn"
-      : "the session was idle: it starts a turn on the message",
+    state: "unknown",
+    note: possibleHold
+      ? "Claude reported a similar message awaiting approval. Check the receiving session before taking action"
+      : "Claude has not confirmed this message. Check status later without resending",
+    claudeInbox: inbox,
   };
 }
 
@@ -338,40 +345,29 @@ function transcriptFile(r: Record): string {
 
 const fileSize = (f: string) => (existsSync(f) ? statSync(f).size : 0);
 
-// A session writes a message it accepts into its transcript's queue within milliseconds, and one it holds for
-// the user's approval as a warning line within about a second. Seeing neither by the deadline leaves the
-// message delivered, since the session took it on its inbox.
-async function watchInbox(file: string, start: number, line: string, o: Outgoing, deadline: number): Promise<"taken" | "held" | "starting" | undefined> {
-  const content = JSON.parse(line).message.content as string;
-  const name = senderName(o);
-  const first = o.body.split("\n").map((l) => l.replace(/\s+/g, " ").trim()).find((l) => l) ?? "";
-  let pos = start;
-  let rest = "";
-  for (;;) {
-    const size = fileSize(file);
-    if (size > pos) {
-      const fd = openSync(file, "r");
-      const buf = Buffer.alloc(size - pos);
-      readSync(fd, buf, 0, buf.length, pos);
-      closeSync(fd);
-      pos = size;
-      const lines = (rest + buf.toString("utf8")).split("\n");
-      rest = lines.pop()!;
-      for (const l of lines) {
-        let e: any;
-        try {
-          e = JSON.parse(l);
-        } catch {
-          continue;
-        }
-        if (e.type === "queue-operation" && e.operation === "enqueue" && e.content === content) return "taken";
-        if (e.type === "user" && typeof e.message?.content === "string" && e.message.content.includes(content)) return "taken";
-        if (e.type === "system" && typeof e.content === "string" && e.content.startsWith("Held peer message") && heldOurs(e.content, name, first))
-          return /finishes starting up/.test(e.content) ? "starting" : "held";
+// Enqueue records can have identical content and no id. The peer origin on the
+// user record identifies this particular message even if Claude was busy.
+export function claudeReceipt(cursor: TranscriptCursor, id: string, onPreview?: (text: string) => void): "delivered" | "held" | undefined {
+  try {
+    return readTranscript(cursor, (line) => {
+      if (!line.includes(id) && !(onPreview && line.includes("Held peer message"))) return;
+      let entry;
+      try {
+        entry = JSON.parse(line);
+      } catch {
+        return;
       }
-    }
-    if (Date.now() >= deadline) return undefined;
-    await new Promise((r) => setTimeout(r, 100));
+      if (entry?.isSidechain) return;
+      const matches = entry?.origin?.kind === "peer" && entry.origin.msg_id === id;
+      if (entry?.type === "user" && matches) return "delivered";
+      if (entry?.type === "system" && typeof entry.content === "string" && entry.content.startsWith("Held peer message")) {
+        if (matches && !entry.content.includes("finishes starting up")) return "held";
+        if (!entry.origin?.msg_id) onPreview?.(entry.content);
+      }
+    });
+  } catch {
+    // A busy transcript can be checked again with status.
+    return;
   }
 }
 
@@ -380,7 +376,7 @@ function heldOurs(text: string, name: string, first: string): boolean {
   const claim = /\(peer claims name: (.*?)\)[;\s]/.exec(text)?.[1] ?? "";
   if (claim !== name) return false;
   const preview = /preview: \u00ab(.*?)\u00bb/.exec(text)?.[1].replace(/\u2026$/, "").slice(0, 24) ?? "";
-  return first.startsWith(preview);
+  return preview.length > 0 && first.startsWith(preview);
 }
 
 // On Windows the npm package's `claude` is a .cmd shim around a bundled claude.exe, and running

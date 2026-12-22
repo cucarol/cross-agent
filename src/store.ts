@@ -4,7 +4,7 @@ import { DatabaseSync } from "node:sqlite";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import type { Receipt } from "./answers.ts";
+import type { Receipt, TranscriptCursor } from "./answers.ts";
 import type { Host } from "./types.ts";
 import type { TurnTimes } from "./turn-result.ts";
 
@@ -62,6 +62,7 @@ export type Step = {
   sender?: boolean;
   queue?: Queued;
   receipt?: Receipt;
+  claudeInbox?: TranscriptCursor;
   answer?: string;
 };
 export type Outcome = Step & {

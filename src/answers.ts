@@ -3,7 +3,8 @@ import { closeSync, openSync, readSync, statSync } from "node:fs";
 
 // A running session can merge several incoming messages into one turn. Only take the
 // text it explicitly addressed to this request. The cursor begins before delivery.
-export type Receipt = { file: string; offset: number; key: string };
+export type TranscriptCursor = { file: string; offset: number };
+export type Receipt = TranscriptCursor & { key: string };
 
 export function receipt(file: string): Receipt {
   return { file, offset: statSync(file, { throwIfNoEntry: false })?.size ?? 0, key: randomUUID() };
@@ -47,8 +48,12 @@ function answerIn(line: string, key: string): string | undefined {
   return markedText(text, key);
 }
 
-// Advance only past complete JSONL records. A new status process starts at the original offset.
 export function readAnswer(r: Receipt): string | undefined {
+  return readTranscript(r, (line) => answerIn(line, r.key));
+}
+
+// Advance only past complete JSONL records. A new status process starts at the original offset.
+export function readTranscript<T>(r: TranscriptCursor, match: (line: string) => T | undefined): T | undefined {
   const size = statSync(r.file, { throwIfNoEntry: false })?.size ?? 0;
   if (size <= r.offset) return;
   const fd = openSync(r.file, "r");
@@ -63,8 +68,11 @@ export function readAnswer(r: Receipt): string | undefined {
       const data = Buffer.concat([tail, buf.subarray(0, n)]);
       let first = 0;
       for (let i = data.indexOf(10); i >= 0; i = data.indexOf(10, first)) {
-        const answer = answerIn(data.toString("utf8", first, i), r.key);
-        if (answer) return answer;
+        const value = match(data.toString("utf8", first, i));
+        if (value !== undefined) {
+          r.offset = pos - (data.length - i - 1);
+          return value;
+        }
         first = i + 1;
       }
       r.offset = pos - (data.length - first);

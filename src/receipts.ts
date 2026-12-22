@@ -1,6 +1,7 @@
 import { join } from "node:path";
 import { waitingForAgy, withdrawAgy } from "./agy.ts";
 import { readAnswer, type Receipt } from "./answers.ts";
+import { claudeReceipt } from "./claude.ts";
 import { CodexQueue } from "./codex-queue.ts";
 import { removeQueued } from "./codex.ts";
 import { currentNote, noteInfo, pendingNotes, progressFor, unchanged } from "./codex-inbox.ts";
@@ -65,6 +66,12 @@ function reconcile(o: Outcome, queue: CodexQueue, cursor?: Receipt): Outcome {
     const saved = recordOutcome(id, { state: turn === "aborted" ? "aborted" : "done", detail, answer: o.answer, progress });
     if (turn === "done" || turn === "aborted") removeMessage(join(storeRoot, id));
     return saved;
+  }
+  if (o.claudeInbox && (o.state === "unknown" || o.state === "held")) {
+    const state = claudeReceipt(o.claudeInbox, id);
+    if (state === "delivered") return recordOutcome(id, { state, detail: "the receiving Claude session recorded this message" });
+    if (state === "held" && o.state !== "held")
+      return recordOutcome(id, { state, detail: "the session holds the message until the user approves it there", claudeInbox: o.claudeInbox });
   }
   if (o.host === "agy" && o.state === "queued" && !waitingForAgy(o.to, id))
     return { ...o, state: "unknown", detail: "the message left the hook inbox, but Antigravity has not confirmed receipt" };
