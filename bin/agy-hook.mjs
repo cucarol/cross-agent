@@ -5,23 +5,27 @@ import { join } from "node:path";
 
 const root = join(homedir(), ".cross-agent");
 
-// Reservations are inserted once. Later receipts update the same row, even when
-// several messages share a timestamp. Files can outlive the seven-day ledger.
+async function reservationOrder(files) {
+  const { DatabaseSync } = await import("node:sqlite");
+  const db = new DatabaseSync(join(root, "ledger.sqlite"), { readOnly: true, timeout: 500 });
+  try {
+    const ids = files.map((name) => name.slice(0, -4));
+    const rows = db.prepare("SELECT id FROM messages WHERE id IN (SELECT value FROM json_each(?)) ORDER BY rowid").all(JSON.stringify(ids));
+    return rows.map(({ id }) => id + ".txt");
+  } finally {
+    db.close();
+  }
+}
+
 async function inOrder(dir, files) {
   if (files.length < 2) return files;
-  try {
-    const { DatabaseSync } = await import("node:sqlite");
-    const db = new DatabaseSync(join(root, "ledger.sqlite"), { readOnly: true, timeout: 500 });
-    try {
-      const ids = files.map((name) => name.slice(0, -4));
-      const rows = db.prepare("SELECT id FROM messages WHERE id IN (SELECT value FROM json_each(?)) ORDER BY rowid").all(JSON.stringify(ids));
-      if (rows.length === files.length) return rows.map(({ id }) => id + ".txt");
-    } finally {
-      db.close();
-    }
-  } catch {}
+  const ordered = await reservationOrder(files).catch(() => []);
+  if (ordered.length === files.length) return ordered;
   const times = new Map(files.map((name) => [name, statSync(join(dir, name), { throwIfNoEntry: false })?.mtimeMs ?? 0]));
-  return files.sort((a, b) => times.get(a) - times.get(b));
+  files.sort((a, b) => times.get(a) - times.get(b));
+  const reserved = new Set(ordered);
+  let next = 0;
+  return files.map((name) => reserved.has(name) ? ordered[next++] : name);
 }
 
 async function answer(event, id) {
@@ -30,7 +34,6 @@ async function answer(event, id) {
   const files = readdirSync(dir).filter((name) => name.endsWith(".txt"));
   if (!files.length) return {};
   if (event === "stop") return { decision: "continue", reason: "A message arrived through cross-agent." };
-  // Plugin copies must not split a batch. Acknowledgements still claim one file.
   const batch = join(dir, ".drain.claim");
   if (event !== "pre" || !take(batch)) return {};
   const steps = [];
