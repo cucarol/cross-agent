@@ -69,6 +69,50 @@ test("late answers are new even for a member caught up on later rounds", async (
   assert.equal(topic.question, "Any concerns?");
 });
 
+test("one speaker can compare an earlier round without piping other replies into new questions", async () => {
+  const { sent, say } = fixture();
+  const { round: { roomId } } = await say(me, { to: [friend.id, other.id], question: "Opening?", own: "Wide shot." });
+  const askAgain = (options) => say(me, { roomId, ...options });
+  recordOutcome(sent[0].id, { state: "done", answer: "Blue light." });
+  await askAgain({ question: "Music?", opinions: "none", own: "Quiet strings." });
+  assert.doesNotMatch(sent[2].text + sent[3].text, /Wide shot|Blue light/);
+  recordOutcome(sent[1].id, { state: "done", answer: "Late close-up." });
+  recordOutcome(sent[3].id, { state: "done", answer: "Use drums." });
+  const review = { id: randomUUID(), to: [friend.id], opinions: 1, question: "Any change?" };
+  await askAgain(review);
+  assert.equal(sent.length, 5);
+  assert.deepEqual(sent[4].peer, friend);
+  assert.match(sent[4].text, /Wide shot\./);
+  assert.match(sent[4].text, /Late close-up\./);
+  assert.doesNotMatch(sent[4].text, /Blue light|Quiet strings|Use drums/);
+  assert.ok((await askAgain(review)).reused);
+  await assert.rejects(askAgain({ ...review, opinions: "none" }), /already in use/);
+  assert.equal(sent.length, 5);
+  await askAgain({ to: [friend.id], question: "Continue." });
+  assert.match(sent[5].text, /Quiet strings\./);
+  assert.match(sent[5].text, /Use drums\./);
+  assert.doesNotMatch(sent[5].text, /Wide shot|Late close-up/);
+  assert.equal(readRoom(other, roomId, 1)[0].own, "Wide shot.");
+});
+
+test("opinion selection keeps user corrections and refuses a replaced or missing source before dispatch", async () => {
+  const { sent, say } = fixture();
+  const { round: { roomId } } = await say(me, { to: [friend.id, other.id], question: "wood" });
+  const next = (options) => say(me, { roomId, question: "paper", ...options });
+  await assert.rejects(next({ opinions: 1, supersedes: 1 }), e => e.reason === "round-replaced");
+  await next({ record: true, supersedes: 1 });
+  recordOutcome(sent[0].id, { state: "done", answer: "Late wood suggestion." });
+  await assert.rejects(next({ opinions: 1 }), e => e.reason === "round-replaced");
+  await assert.rejects(next({ opinions: 5 }), e => e.reason === "round-not-found");
+  assert.equal(sent.length, 2);
+  await next({ opinions: "none", question: "Dimensions?" });
+  for (const { text } of sent.slice(2)) {
+    assert.match(text, /#2 User \(replaces #1\)\n> paper/);
+    assert.doesNotMatch(text, /wood/);
+  }
+  assert.equal(readRoom(me, roomId, "all").length, 3);
+});
+
 test("a long history has a bounded preview and exact originals, including the current user message", async () => {
   const { sent, say } = fixture();
   const own = "🪟".repeat(5000) + "original ending";

@@ -2169,7 +2169,7 @@ test("a session keeps talking in the room its user chose until they pause it, an
     return JSON.parse(r.stdout);
   };
   try {
-    const plain = await room(["start", "--to", gemini, "One-off"], 3);
+    const plain = await room(["start", "--to", gemini, "--own", "Quiet sketch.", "One-off"], 3);
     assert.equal(await room(["current"]), null);
     assert.equal(await room(["pause"]), null);
     const { roomId } = await room(["start", "--to", gemini, "--follow", "Blue door?"], 3);
@@ -2200,6 +2200,19 @@ test("a session keeps talking in the room its user chose until they pause it, an
     await room(["ask", roomId, "--to", me, "Just for me"], 1);
     assert.equal((await room(["read", roomId])).rounds.at(-1).number, 3);
     assert.equal(sent().length, 3);
+
+    for (const args of [
+      ["start", "--to", gemini, "--opinions", "none", "x"],
+      ["note", roomId, "--opinions", "none", "x"],
+      ["ask", roomId, "--opinions", "0", "x"],
+      ["ask", roomId, "--opinions", "none", "--opinions", "1", "x"],
+    ]) await room(args, 2);
+    assert.equal((await room(["ask", roomId, "--opinions", "1", "x"], 1)).reason, "round-replaced");
+    assert.equal(sent().length, 3);
+    await room(["ask", plain.roomId, "--opinions", "none", "New subject"], 3);
+    assert.doesNotMatch(sent().at(-1), /Quiet sketch/);
+    await room(["ask", plain.roomId, "--opinions", "1", "Compare?"], 3);
+    assert.match(sent().at(-1), /Quiet sketch/);
   } finally {
     await hub.close();
   }

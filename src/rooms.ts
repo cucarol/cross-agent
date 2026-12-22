@@ -35,6 +35,7 @@ export type Ask = {
   record?: boolean;
   follow?: boolean;
   following?: boolean;
+  opinions?: "none" | number;
 };
 
 export type Delivery = {
@@ -129,7 +130,7 @@ type History = { selected: string[]; quoted: string[]; corrected: string[]; omit
 // A reply may appear after several later questions. Remember which individual
 // messages travelled to each member, never a high-water mark for the room.
 // A corrected round stays readable but is never quoted: a late answer to it is not a current opinion.
-function context(rounds: Round[], recipients: Member[], inspect: Delivery["inspect"]) {
+function context(rounds: Round[], recipients: Member[], inspect: Delivery["inspect"], opinions: Ask["opinions"]) {
   const known = new Map(recipients.map((m) => [m.id, new Set<string>()]));
   // Everything addressed to a member, even if it still waits in a queue and may be read later.
   const sent = new Map(recipients.map((m) => [m.id, new Set<string>()]));
@@ -164,7 +165,10 @@ function context(rounds: Round[], recipients: Member[], inspect: Delivery["inspe
       return now && !seen.has(now.id) && lines.some((l) => l.round === r && (l.author === to || old.has(l.id)));
     });
     const urgent = new Set(corrected.map((r) => byNumber.get(r.supersededBy!)!.id));
-    const unread = lines.filter((l) => l.round.supersededBy === undefined && l.author !== to && !seen.has(l.id)).reverse();
+    const unread = lines.filter((l) =>
+      l.round.supersededBy === undefined && l.author !== to && !seen.has(l.id) &&
+      (!l.author || opinions === undefined || opinions === l.round.number)
+    ).reverse();
     const quoted = new Map<string, string>();
     let remaining = 3600;
     let omitted: number | undefined;
@@ -223,6 +227,7 @@ export async function ask(me: Member, input: Ask, io: Delivery) {
   const identity: unknown[] = [me.host, me.id, input.roomId, [...new Set(input.to)].sort(), question, own, files];
   if (supersedes !== undefined) identity.push({ supersedes });
   if (input.record) identity.push("record");
+  if (input.opinions !== undefined) identity.push({ opinions: input.opinions });
   const fingerprint = createHash("sha256").update(JSON.stringify(identity)).digest("hex");
   const existing = () => {
     const row = database().prepare("SELECT * FROM room_rounds WHERE id=?").get(id);
@@ -238,6 +243,12 @@ export async function ask(me: Member, input: Ask, io: Delivery) {
     const rounds = input.roomId ? readRoom(me, input.roomId, "all") : [];
     const last = rounds.at(-1)?.number;
     const number = (last ?? 0) + 1;
+    if (typeof input.opinions === "number") {
+      const source = rounds.find((r) => r.number === input.opinions);
+      if (!source) throw new Refused(`Round #${input.opinions} is not in this room.`, "round-not-found");
+      if (source.supersededBy || source.number === supersedes)
+        throw new Refused(`Cannot quote opinions on replaced round #${source.number}.`, "round-replaced");
+    }
     const target = rounds.find((r) => r.number === supersedes);
     const replaces = target && [...(target.replaces ?? []), target.number];
     const group = rounds[0]?.members;
@@ -246,7 +257,7 @@ export async function ask(me: Member, input: Ask, io: Delivery) {
       throw new Error("Choose another session with --to. To add the user's words without asking anyone, use room note.");
     const members = group ?? [me, ...peers];
     const roomId = input.roomId ?? randomUUID();
-    const forMember = context(rounds.map((r) => (replaces?.includes(r.number) ? { ...r, supersededBy: number } : r)), peers, io.inspect);
+    const forMember = context(rounds.map((r) => (replaces?.includes(r.number) ? { ...r, supersededBy: number } : r)), peers, io.inspect, input.opinions);
     const tasks = peers.map((peer) => ({ peer, messageId: randomUUID(), history: forMember(peer.id) }));
     const result = change((db) => {
       const concurrent = existing();

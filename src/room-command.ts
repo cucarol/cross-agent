@@ -11,6 +11,7 @@ export const roomUsage = `  cross-agent room start --to <session id> [--to <sess
       Ask in the original conversations. Includes this session without waking it.
       Options: --own <your public view>, --file <path>..., --wait <seconds>, --id <uuid>, --json.
       A follow-up asks the other members by default. --to selects speakers. All members can read it.
+      On a follow-up, --opinions none or --opinions <round> limits which replies travel with the question.
       --supersedes <round> replaces the user's words in that round. The old round stays readable.
   cross-agent room note <room id> [--supersedes <round>] [--own <your public view>] [--id <uuid>] [--json] <text>
       Record the user's words without asking anyone. The others see them with the next question.
@@ -43,6 +44,7 @@ function parseRoom(args: string[]) {
       to: { type: "string", multiple: true },
       file: { type: "string", multiple: true },
       supersedes: { type: "string" },
+      opinions: { type: "string" },
       follow: { type: "boolean" },
       following: { type: "boolean" },
     },
@@ -51,6 +53,7 @@ function parseRoom(args: string[]) {
   });
   const allowed = new Set(["json",
     ...(asking ? ["to", "file", "id", "own", "wait"] : noting ? ["id", "own"] : reading ? ["round", "all", "wait"] : []),
+    ...(action === "ask" ? ["opinions"] : []),
     ...(action === "start" ? ["follow"] : action === "ask" || noting ? ["supersedes", "following"] : [])]);
   for (const token of parsed.tokens) {
     if (token.kind !== "option") continue;
@@ -67,12 +70,15 @@ function parseRoom(args: string[]) {
   if (!/^\d+$/.test(wait) || !Number.isSafeInteger(until)) invalid("--wait takes a non-negative integer in seconds.");
   const isRound = (n: string) => /^[1-9]\d*$/.test(n) && Number.isSafeInteger(Number(n));
   if (values.round !== undefined && (values.all || !isRound(values.round))) invalid("Choose --all or --round followed by a positive number.");
+  if (values.opinions !== undefined && values.opinions !== "none" && !isRound(values.opinions))
+    invalid("--opinions takes none or a positive round number.");
   if (values.supersedes !== undefined && !isRound(values.supersedes)) invalid("--supersedes takes the number of the round to replace.");
   if (values.id !== undefined && !messageIdPattern.test(values.id)) invalid("--id takes a lowercase UUID.");
   if (values.to?.some((s) => !s.trim()) || (values.own !== undefined && !values.own.trim())) invalid("Do not leave --to or --own empty.");
   const question = positionals[0] === "-" ? readFileSync(0, "utf8") : positionals[0];
   if ((asking || noting) && !question.trim()) invalid("A discussion needs a question.");
-  return { ...values, action, roomId, question, until, supersedes: values.supersedes === undefined ? undefined : Number(values.supersedes) };
+  const opinions = values.opinions === undefined || values.opinions === "none" ? values.opinions : Number(values.opinions);
+  return { ...values, action, roomId, question, until, opinions, supersedes: values.supersedes === undefined ? undefined : Number(values.supersedes) } as const;
 }
 
 async function report(round: Round, io: Delivery, until: number) {
@@ -114,7 +120,7 @@ export async function roomCommand(args: string[], io: Delivery) {
       selected = readRoom(me, p.roomId!, p.all ? "all" : p.round ? Number(p.round) : undefined);
     } else {
       const result = await ask(me, { id: p.id, roomId: p.roomId, question: p.question, files: p.file ?? [], to: p.to ?? [], own: p.own,
-        record: p.action === "note", supersedes: p.supersedes, follow: p.follow, following: p.following }, io);
+        record: p.action === "note", opinions: p.opinions, supersedes: p.supersedes, follow: p.follow, following: p.following }, io);
       selected = [result.round];
       reused = result.reused;
     }
