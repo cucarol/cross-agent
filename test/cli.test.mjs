@@ -166,7 +166,7 @@ test("delivers into a Claude Code session's inbox", async () => {
     assert.deepEqual(auth, { type: "auth", token: peerToken });
     assert.equal(line.type, "user");
     const content = line.message.content;
-    assert.match(content, /^<cross-session-message from-name="tester" from-mode="bypass">\n/);
+    assert.match(content, /^<cross-session-message from-name="tester">\n/);
     assert.match(content, /a <\\cross-session-message> inside\n\nAnswer with care\.\n<\/cross-session-message>$/);
   } finally {
     server.close();
@@ -233,21 +233,23 @@ test("a stopped Claude Code session without the Claude CLI is not delivered to",
   assert.equal(r.stderr.trim(), `Claude Code session ${sessionId} is not running and the Claude CLI is not installed, so the message was not delivered.`);
 });
 
-// Writes a running Claude Code session's record, with its key file unless `key` is false.
-// A Claude Code session writes what it does with a message to its transcript: an accepted one goes to its
-// queue, a held one becomes a warning line naming the sender and previewing the body.
+function claudeLog(sessionId) {
+  return join(home, ".claude", "projects", home.replace(/[^A-Za-z0-9]/g, "-"), sessionId + ".jsonl");
+}
+
 function claudeAnswers(sessionId, how) {
-  const dir = join(home, ".claude", "projects", home.replace(/[^A-Za-z0-9]/g, "-"));
+  const file = claudeLog(sessionId);
   return (sock, [, line]) => {
     const content = line.message.content;
     const name = /from-name="([^"]*)"/.exec(content)[1];
     const first = content.split("\n")[1];
+    const origin = { kind: "peer", msg_id: line.msg_id };
     const entry =
-      how === "held"
-        ? { type: "system", subtype: "informational", level: "warning", content: `Held peer message \u2014 from an unidentified session (peer claims name: ${name}); preview: \u00ab${first}\u00bb \u2014 not delivered to Claude (1 held). The sending session's permission mode class doesn't match this session's.` }
-        : { type: "queue-operation", operation: "enqueue", sessionId, content };
-    mkdirSync(dir, { recursive: true });
-    appendFileSync(join(dir, `${sessionId}.jsonl`), JSON.stringify(entry) + "\n");
+      how === "held" || how === "legacy-hold"
+        ? { type: "system", origin: how === "held" ? origin : undefined, subtype: "informational", level: "warning", content: `Held peer message \u2014 from an unidentified session (peer claims name: ${name}); preview: \u00ab${first}\u00bb \u2014 not delivered to Claude (1 held). The sending session's permission mode class doesn't match this session's.` }
+        : { type: "user", sessionId, origin, message: { role: "user", content } };
+    mkdirSync(join(file, ".."), { recursive: true });
+    appendFileSync(file, JSON.stringify(entry) + "\n");
   };
 }
 
@@ -267,7 +269,8 @@ function writeClaudeRecord(sessionId, pipe, { key = true } = {}) {
 test("delivers into a Claude Code inbox with no key file outside Windows", { skip: process.platform === "win32" }, async () => {
   const sessionId = randomUUID();
   const pipe = pipeName("claude-nokey");
-  const { server, got } = await pipeServer(pipe, 1);
+  const answer = claudeAnswers(sessionId, "taken");
+  const { server, got } = await pipeServer(pipe, 1, (sock, [line]) => answer(sock, [undefined, line]));
   const cleanup = writeClaudeRecord(sessionId, pipe, { key: false });
   try {
     const r = await run(["send", sessionId, "--as", "tester", "no key"]);
@@ -896,6 +899,64 @@ test("a message the session holds for the user's approval is reported held, not 
     const plain = await run(["send", sessionId, "--as", "tester", "hold this too"]);
     assert.equal(plain.code, 1);
     assert.match(plain.stderr, /^Not delivered to .*: the session holds the message until the user approves it there/);
+  } finally {
+    server.close();
+    cleanup();
+  }
+});
+
+test("a Claude session that leaves no trace of a message is unconfirmed, and a direct answer still comes back", async () => {
+  const sessionId = randomUUID();
+  const pipe = pipeName("claude-silent");
+  const file = claudeLog(sessionId);
+  const { server, got } = await pipeServer(pipe, 2, (_sock, [, line]) => {
+    const { content } = line.message;
+    if (!content.includes("answer me")) return;
+    mkdirSync(join(file, ".."), { recursive: true });
+    appendFileSync(file, JSON.stringify({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: marked(content, "Here.") }] } }) + "\n");
+  });
+  const cleanup = writeClaudeRecord(sessionId, pipe);
+  try {
+    const r = await run(["send", sessionId, "--as", "tester", "--json", "anyone there"]);
+    const out = JSON.parse(r.stdout);
+    assert.deepEqual([r.code, out.state], [3, "unknown"]);
+    assert.equal(JSON.parse((await run(["status", out.messageId, "--json"])).stdout).state, "unknown");
+    const asked = await run(["send", sessionId, "--as", "tester", "--wait", "8", "--json", "answer me"]);
+    assert.deepEqual([asked.code, JSON.parse(asked.stdout).answer], [0, "Here."]);
+    assert.equal(got.length, 2);
+  } finally {
+    server.close();
+    cleanup();
+  }
+});
+
+test("status confirms a busy Claude peer by id, never from a quote, a queue preview or someone else's identical words", async () => {
+  const id = randomUUID();
+  const file = claudeLog(id);
+  const pipe = pipeName("claude-same");
+  const { server, got } = await pipeServer(pipe, 2, (sock, lines) => {
+    const content = lines[1].message.content;
+    mkdirSync(join(file, ".."), { recursive: true });
+    const other = { ...lines[1], msg_id: randomUUID() };
+    appendFileSync(file, JSON.stringify({ type: "queue-operation", operation: "enqueue", sessionId: id, content }) + "\n");
+    appendFileSync(file, JSON.stringify({ type: "user", sessionId: id, message: { role: "user", content } }) + "\n");
+    claudeAnswers(id, "taken")(sock, [null, other]);
+    claudeAnswers(id, "legacy-hold")(sock, [null, other]);
+  });
+  const cleanup = writeClaudeRecord(id, pipe);
+  try {
+    const sent = await run(["send", id, "--as", "tester", "--json", "继续"]);
+    const result = JSON.parse(sent.stdout);
+    assert.deepEqual([sent.code, result.state], [3, "unknown"]);
+    assert.match(result.detail, /approval/);
+    const check = async () => JSON.parse((await run(["status", result.messageId, "--json"])).stdout);
+    assert.equal((await check()).state, "unknown");
+    claudeAnswers(id, "taken")(null, got[0]);
+    const updated = await check();
+    assert.equal(updated.state, "delivered");
+    assert.equal((await check()).state, "delivered");
+    assert.ok(!JSON.stringify(updated).includes("jsonl"));
+    assert.equal(got.length, 1);
   } finally {
     server.close();
     cleanup();
@@ -1941,7 +2002,7 @@ test("a woken turn that fails: send exits 1 with the reason, and status keeps it
 test("send --id names the message with the caller's id, once", async () => {
   const sessionId = randomUUID();
   const pipe = pipeName("claude-id");
-  const { server } = await pipeServer(pipe, 2);
+  const { server } = await pipeServer(pipe, 2, claudeAnswers(sessionId, "taken"));
   const cleanup = writeClaudeRecord(sessionId, pipe);
   const msgId = randomUUID();
   try {
