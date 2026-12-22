@@ -306,7 +306,7 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
   target(to);
   if (flags["--with-history"] && to.host !== "codex")
     throw new Refused("--with-history requires a Codex thread. Nothing was sent.", "wait-unsupported");
-  const from: Sender = flags["--as"] ? { name: flags["--as"][0] || "cross-agent", bypass: to.host === "claude-code" && detectSender().bypass } : detectSender(flags["--from-name"]?.[0]);
+  const from: Sender = flags["--as"] ? { name: flags["--as"][0] || "cross-agent", bypass: () => !!detectSender().bypass?.() } : detectSender(flags["--from-name"]?.[0]);
   if (from.id === to.id) throw new Error("That is this session; pick another one.");
   const origin = to.host === "codex" && !flags["--wait"] && from.id && from.host ? from.host + ":" + from.id : undefined;
   const supersedes = flags["--supersedes"]?.[0];

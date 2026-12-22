@@ -2,7 +2,7 @@ import { execFileSync } from "node:child_process";
 import { basename } from "node:path";
 import { claudeBypasses, readRecords } from "./claude.ts";
 import { codexBypasses, findThread } from "./codex.ts";
-import { agyTitle } from "./agy.ts";
+import { agyBypasses, agyTitle } from "./agy.ts";
 import { findDsh } from "./dsh.ts";
 import type { Sender } from "./types.ts";
 
@@ -40,10 +40,12 @@ function processes(): Proc[] {
 // "claude.exe", "/usr/local/bin/claude" and "claude" all name the same program.
 const procName = (exe: string) => basename(exe.replaceAll("\\", "/")).toLowerCase().replace(/\.exe$/, "");
 
+let chain: Proc[] | undefined;
 function ancestry(): Proc[] {
+  if (chain) return chain;
   const byPid = new Map<number, Proc>();
   for (const p of processes()) byPid.set(p.pid, p);
-  const chain: Proc[] = [];
+  chain = [];
   let p = byPid.get(process.ppid);
   while (p && chain.length < 64 && !chain.includes(p)) {
     chain.push(p);
@@ -58,14 +60,14 @@ function claudeSender(pid?: number): Sender | undefined {
     (pid !== undefined && records.find((x) => x.pid === pid)) ||
     records.find((x) => x.messagingSocketPath === process.env.CLAUDE_CODE_MESSAGING_SOCKET);
   if (!r) return undefined;
-  return { id: r.sessionId, host: "claude-code", name: r.name || "Claude Code session", claudeSocket: r.messagingSocketPath, bypass: claudeBypasses(r) };
+  return { id: r.sessionId, host: "claude-code", name: r.name || "Claude Code session", claudeSocket: r.messagingSocketPath, bypass: () => claudeBypasses(r) };
 }
 
 function codexSender(): Sender | undefined {
   const id = process.env.CODEX_THREAD_ID;
   if (!id) return undefined;
   const t = findThread(id);
-  return { id, host: "codex", name: t?.session.name ?? "Codex thread", bypass: !!t && codexBypasses(t) };
+  return { id, host: "codex", name: t?.session.name ?? "Codex thread", bypass: () => !!t && codexBypasses(t) };
 }
 
 function dshSender(): Sender | undefined {
@@ -77,7 +79,12 @@ function dshSender(): Sender | undefined {
 function agySender(): Sender | undefined {
   const id = process.env.ANTIGRAVITY_CONVERSATION_ID;
   if (!id) return undefined;
-  return { id, host: "agy", name: agyTitle(id) ?? "Antigravity conversation" };
+  return { id, host: "agy", name: agyTitle(id) ?? "Antigravity conversation", bypass: agyMode };
+}
+
+function agyMode(): boolean {
+  const host = ancestry().find(isAgy);
+  return !!host && agyBypasses(host.name === "agy" ? host.cmd : undefined);
 }
 
 // Claude Code can also run as Node with its npm package's script.

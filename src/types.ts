@@ -17,8 +17,8 @@ export type Sender = {
   host?: Host;
   name: string;
   claudeSocket?: string;
-  // The session is known to run without permission prompts. Unset when it prompts or cannot be checked.
-  bypass?: boolean;
+  // Whether the session is known to run without permission prompts. Only a message to Claude Code asks.
+  bypass?: () => boolean;
 };
 
 export type Outgoing = {

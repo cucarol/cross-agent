@@ -263,6 +263,31 @@ function delivered(conversation: any): SendResult {
     : { note: "the conversation was idle: it starts a turn on the message" };
 }
 
+// Whether this shell's Antigravity conversation runs without asking. `terminal` is the command line
+// of the agy terminal that started the shell, which asks unless it was started with the flag. The
+// app asks unless its preset is Turbo and no rule makes an exception.
+export function agyBypasses(terminal: string | undefined): boolean {
+  if (terminal !== undefined) return /\s--?dangerously-skip-permissions(?!\S)(?!=false)/.test(terminal);
+  const project = process.env.ANTIGRAVITY_PROJECT_ID;
+  try {
+    const settings = JSON.parse(readFileSync(join(gemini, "config", "config.json"), "utf8")).userSettings;
+    const file = join(gemini, "config", "projects", `${project}.json`);
+    const own = project && existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
+    return settings.permissionPreset === "AGENT_PERMISSION_PRESET_TURBO" && !asks(settings) && !asks(own);
+  } catch {
+    return false;
+  }
+}
+
+// Any preset other than Turbo, and any ask or deny rule, at any depth.
+function asks(o: unknown): boolean {
+  if (!o || typeof o !== "object") return false;
+  return Object.entries(o).some(([k, v]) =>
+    k === "permissionPreset" ? v !== "AGENT_PERMISSION_PRESET_TURBO"
+    : k === "ask" || k === "deny" ? Array.isArray(v) && v.length > 0
+    : asks(v));
+}
+
 // An agy terminal tells only the shells it starts where its language server listens. When
 // cross-agent runs in one of them, it keeps that address and token under the conversation's id,
 // so a message to the conversation can later reach it the way a message to the app does.

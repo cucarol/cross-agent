@@ -34,6 +34,14 @@ function run(args, { env = {}, input, cwd } = {}) {
   });
 }
 
+function linkOrCopy(from, to) {
+  try {
+    linkSync(from, to);
+  } catch {
+    copyFileSync(from, to);
+  }
+}
+
 // An inbox is a named pipe on Windows and a Unix socket elsewhere.
 const pipeName = (tag) =>
   process.platform === "win32"
@@ -206,6 +214,50 @@ test("tells Claude Code that the sender bypasses prompts only when the sender do
     server.close();
     rmSync(recordFile, { force: true });
     rmSync(keyFile, { force: true });
+  }
+});
+
+test("an agy conversation bypasses prompts by its terminal's flag, or in the app by the Turbo preset", async () => {
+  const sessionId = randomUUID();
+  const id = randomUUID();
+  const pipe = pipeName("agy-mode");
+  const sessions = join(home, ".claude", "sessions");
+  const config = join(home, ".gemini", "config");
+  mkdirSync(sessions, { recursive: true });
+  mkdirSync(join(config, "projects"), { recursive: true });
+  const recordFile = join(sessions, `${process.pid}.json`);
+  const keyFile = join(sessions, `${process.pid}.${createHash("sha256").update(pipe.toLowerCase()).digest("hex")}.key`);
+  writeFileSync(recordFile, JSON.stringify({ pid: process.pid, sessionId, cwd: home, name: "Receiver", status: "idle", messagingSocketPath: pipe }));
+  writeFileSync(keyFile, JSON.stringify({ peerToken: "token" }));
+  const { server, got } = await pipeServer(pipe, 2, claudeAnswers(sessionId, "taken"));
+  // The host is told by the name of the program that started the shell.
+  const start = "require('node:child_process').spawn(process.env.TEST_NODE, JSON.parse(process.env.TEST_ARGS), { stdio: 'inherit' }).on('close', (code) => process.exit(code))";
+  const claims = async (host, args = [], settings = {}, project = {}) => {
+    writeFileSync(join(config, "config.json"), JSON.stringify({ userSettings: settings }));
+    writeFileSync(join(config, "projects", "p1.json"), JSON.stringify(project));
+    const program = join(home, process.platform === "win32" ? `${host}.exe` : host);
+    if (!existsSync(program)) linkOrCopy(process.execPath, program);
+    const before = got.length;
+    const code = await new Promise((resolve) => execFile(program, ["-e", start, "--", ...args], { windowsHide: true, env: testEnv({
+      ANTIGRAVITY_CONVERSATION_ID: id, ANTIGRAVITY_PROJECT_ID: "p1", TEST_NODE: process.execPath, TEST_ARGS: JSON.stringify([bin, "send", sessionId, "hello"]),
+    }) }, (err) => resolve(err ? err.code : 0)));
+    assert.equal(code, 0);
+    assert.equal(got.length, before + 1);
+    return /^<cross-session-message [^>]*from-mode="bypass"/.test(got.at(-1)[1].message.content);
+  };
+  const turbo = { permissionPreset: "AGENT_PERMISSION_PRESET_TURBO" };
+  try {
+    assert.equal(await claims("agy", ["--dangerously-skip-permissions"]), true);
+    assert.equal(await claims("agy", [], turbo), false);
+    assert.equal(await claims("language_server", [], turbo), true);
+    assert.equal(await claims("language_server", [], { permissionPreset: "AGENT_PERMISSION_PRESET_AUTO" }), false);
+    assert.equal(await claims("language_server", [], { ...turbo, globalPermissionGrants: { ask: ["command(git)"] } }), false);
+    assert.equal(await claims("language_server", [], turbo, { permissionGrants: { permissionGrants: { deny: ["command(rm)"] } } }), false);
+  } finally {
+    server.close();
+    rmSync(recordFile, { force: true });
+    rmSync(keyFile, { force: true });
+    rmSync(config, { recursive: true, force: true });
   }
 });
 

@@ -255,7 +255,7 @@ function envelope(o: Outgoing): string {
   if (o.from.id && /^[A-Za-z0-9_-]{1,80}$/.test(o.from.id)) attrs.push(`from-session="${o.from.id}"`);
   const name = senderName(o);
   if (name) attrs.push(`from-name="${name}"`);
-  if (o.from.bypass) attrs.push(`from-mode="bypass"`);
+  if (o.from.bypass?.()) attrs.push(`from-mode="bypass"`);
   const body = o.body.replace(/<(\/?)(cross-session-message)/gi, "<\\$1$2");
   return `<cross-session-message ${attrs.join(" ")}>\n${body}\n</cross-session-message>`;
 }
