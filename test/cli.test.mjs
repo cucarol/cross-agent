@@ -698,6 +698,31 @@ test("with the app closed, a message waits for the conversation's hooks, or is r
   }
 });
 
+test("offline Antigravity messages wait in send order and one hook takes the entire batch", async () => {
+  const id = randomUUID();
+  writeAgyConversation("antigravity", id, { title: "Offline" });
+  const uninstall = installAgyPlugin();
+  try {
+    const words = ["first", "correction", "last"];
+    const ids = words.map(() => randomUUID()).sort().reverse();
+    const states = [];
+    for (const [i, word] of words.entries()) {
+      const r = await run(["send", id, "--as", "tester", "--id", ids[i], "--json", word]);
+      assert.equal(r.code, 0, r.stderr);
+      states.push(JSON.parse(r.stdout).state);
+    }
+    const before = await run(["status", ids[0], "--json"]);
+    const answers = await Promise.all([hook("pre", id), hook("pre", id), hook("pre", id)]);
+    const batches = answers.flatMap((r) => r.injectSteps ? [r.injectSteps.map((s) => s.userMessage.split("\n").at(-1))] : []);
+    assert.deepEqual(batches, [words]);
+    assert.deepEqual(await hook("pre", id), {});
+    assert.deepEqual(states, words.map(() => "queued"));
+    assert.equal(JSON.parse(before.stdout).state, "queued");
+  } finally {
+    uninstall();
+  }
+});
+
 test("the agy hooks hand a waiting message over once and keep a finishing turn going for it", async () => {
   const id = randomUUID();
   assert.deepEqual(await hook("pre", id), {});
@@ -770,7 +795,7 @@ test("a conversation open in an agy terminal gets the message through its hooks"
     try {
       r = await run(["send", id, "--as", "tester", "hi there"]);
       assert.equal(r.code, 0, r.stderr);
-      assert.match(r.stdout, /open in an agy terminal: it reads the message at its next step, or when it next starts a turn/);
+      assert.match(r.stdout, /^Queued for .*open in an agy terminal: it reads the message at its next step, or when it next starts a turn/);
       const { injectSteps } = await hook("pre", id);
       assert.deepEqual(injectSteps.map((s) => s.userMessage), ["Message from tester, sent with cross-agent:\n\nhi there"]);
     } finally {
