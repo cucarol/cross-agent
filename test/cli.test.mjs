@@ -715,10 +715,13 @@ test("offline Antigravity messages wait in send order and one hook takes the ent
       states.push(JSON.parse(r.stdout).state);
     }
     for (const mid of ids) utimesSync(join(agyInbox(id), mid + ".txt"), 1000, 1000);
+    const old = join(agyInbox(id), randomUUID() + ".txt");
+    writeFileSync(old, "from before upgrade");
+    utimesSync(old, 100, 100);
     const before = await run(["status", ids[0], "--json"]);
     const answers = await Promise.all([hook("pre", id), hook("pre", id), hook("pre", id)]);
     const batches = answers.flatMap((r) => r.injectSteps ? [r.injectSteps.map((s) => s.userMessage.split("\n").at(-1))] : []);
-    assert.deepEqual(batches, [words]);
+    assert.deepEqual(batches, [["from before upgrade", ...words]]);
     assert.deepEqual(await hook("pre", id), {});
     assert.deepEqual(states, words.map(() => "queued"));
     assert.equal(JSON.parse(before.stdout).state, "queued");
