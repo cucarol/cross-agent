@@ -1,6 +1,6 @@
 {
   "name": "cross-agent",
-  "version": "0.8.0",
+  "version": "0.8.1",
   "description": "Connect existing desktop and terminal sessions. Send messages across Claude Code, Codex, DeepSeek Harness and Antigravity, or start a shared discussion in Claude Code, Codex and Antigravity.",
   "author": {
     "name": "cucarol"
