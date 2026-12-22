@@ -883,10 +883,10 @@ test("send --json names the message, and status reads how it went", async () => 
   assert.match(unknown.stderr, /^No message /);
 });
 
-test("a message the session holds for the user's approval is reported held, not delivered", async () => {
+test("a Claude hold with the exact message id is reported held until approval", async () => {
   const sessionId = randomUUID();
   const pipe = pipeName("claude-held");
-  const { server } = await pipeServer(pipe, 2, claudeAnswers(sessionId, "held"));
+  const { server, got } = await pipeServer(pipe, 2, claudeAnswers(sessionId, "held"));
   const cleanup = writeClaudeRecord(sessionId, pipe);
   try {
     const r = await run(["send", sessionId, "--as", "tester", "--json", "please hold"]);
@@ -895,6 +895,9 @@ test("a message the session holds for the user's approval is reported held, not 
     assert.equal(out.state, "held");
     assert.match(out.detail, /until the user approves it there/);
     assert.equal((await run(["status", out.messageId])).stdout.trim(), `held: ${out.detail}`);
+    claudeAnswers(sessionId, "taken")(null, got[0]);
+    assert.equal(JSON.parse((await run(["status", out.messageId, "--json"])).stdout).state, "delivered");
+    assert.equal(got.length, 1);
 
     const held = await run(["send", sessionId, "--as", "tester", "--wait", "120", "--json", "still held"]);
     assert.equal(held.code, 1);

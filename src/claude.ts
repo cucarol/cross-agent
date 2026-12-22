@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { agentEnv } from "./agent-env.ts";
-import { readTranscript, type TranscriptCursor } from "./answers.ts";
+import { advanceThroughCompleteLines, type TranscriptCursor } from "./answers.ts";
 import { takeTurn } from "./turns.ts";
 import { type Outgoing, Refused, type SendResult, type Session, UnconfirmedDelivery } from "./types.ts";
 import { replaceFile, type Step } from "./store.ts";
@@ -306,13 +306,15 @@ export async function sendClaude(o: Outgoing): Promise<SendResult> {
       });
     });
   });
-  const first = o.body.split("\n").map((l) => l.replace(/\s+/g, " ").trim()).find(Boolean) ?? "";
+  const preview = {
+    name: senderName(o),
+    first: o.body.split("\n").map((l) => l.replace(/\s+/g, " ").trim()).find(Boolean) ?? "",
+  };
   const until = Date.now() + 3000;
   let possibleHold = false;
   for (;;) {
-    const seen = claudeReceipt(inbox, o.msgId, (text) => {
-      if (heldOurs(text, senderName(o), first)) possibleHold = true;
-    });
+    const seen = claudeReceipt(inbox, o.msgId, preview);
+    if (seen === "similar") possibleHold = true;
     if (seen === "delivered") return { note: `the ${r.status === "busy" ? "busy" : "idle"} session recorded this message` };
     if (seen === "held") return { state: "held", note: "the session holds the message until the user approves it there", claudeInbox: inbox };
     if (Date.now() >= until) break;
@@ -321,8 +323,8 @@ export async function sendClaude(o: Outgoing): Promise<SendResult> {
   return {
     state: "unknown",
     note: possibleHold
-      ? "Claude reported a similar message awaiting approval. Check the receiving session before taking action"
-      : "Claude has not confirmed this message. Check status later without resending",
+      ? "Claude reports a similar message awaiting approval in the receiving session"
+      : "Claude has not yet confirmed this message",
     claudeInbox: inbox,
   };
 }
@@ -347,10 +349,10 @@ const fileSize = (f: string) => (existsSync(f) ? statSync(f).size : 0);
 
 // Enqueue records can have identical content and no id. The peer origin on the
 // user record identifies this particular message even if Claude was busy.
-export function claudeReceipt(cursor: TranscriptCursor, id: string, onPreview?: (text: string) => void): "delivered" | "held" | undefined {
+export function claudeReceipt(cursor: TranscriptCursor, id: string, preview?: { name: string; first: string }): "delivered" | "held" | "similar" | undefined {
   try {
-    return readTranscript(cursor, (line) => {
-      if (!line.includes(id) && !(onPreview && line.includes("Held peer message"))) return;
+    return advanceThroughCompleteLines(cursor, (line) => {
+      if (!line.includes(id) && !(preview && line.includes("Held peer message"))) return;
       let entry;
       try {
         entry = JSON.parse(line);
@@ -362,17 +364,17 @@ export function claudeReceipt(cursor: TranscriptCursor, id: string, onPreview?: 
       if (entry?.type === "user" && matches) return "delivered";
       if (entry?.type === "system" && typeof entry.content === "string" && entry.content.startsWith("Held peer message")) {
         if (matches && !entry.content.includes("finishes starting up")) return "held";
-        if (!entry.origin?.msg_id) onPreview?.(entry.content);
+        if (preview && !entry.origin?.msg_id && similarPreview(entry.content, preview.name, preview.first)) return "similar";
       }
     });
-  } catch {
-    // A busy transcript can be checked again with status.
+  } catch (e) {
+    if (!(e as NodeJS.ErrnoException).syscall) throw new UnconfirmedDelivery((e as Error).message);
     return;
   }
 }
 
 // The warning names the sender as it claimed itself and previews the body's first line, shortened.
-function heldOurs(text: string, name: string, first: string): boolean {
+function similarPreview(text: string, name: string, first: string): boolean {
   const claim = /\(peer claims name: (.*?)\)[;\s]/.exec(text)?.[1] ?? "";
   if (claim !== name) return false;
   const preview = /preview: \u00ab(.*?)\u00bb/.exec(text)?.[1].replace(/\u2026$/, "").slice(0, 24) ?? "";

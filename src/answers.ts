@@ -49,11 +49,10 @@ function answerIn(line: string, key: string): string | undefined {
 }
 
 export function readAnswer(r: Receipt): string | undefined {
-  return readTranscript(r, (line) => answerIn(line, r.key));
+  return advanceThroughCompleteLines(r, (line) => answerIn(line, r.key));
 }
 
-// Advance only past complete JSONL records. A new status process starts at the original offset.
-export function readTranscript<T>(r: TranscriptCursor, match: (line: string) => T | undefined): T | undefined {
+export function advanceThroughCompleteLines<T>(r: TranscriptCursor, match: (line: string) => T | undefined): T | undefined {
   const size = statSync(r.file, { throwIfNoEntry: false })?.size ?? 0;
   if (size <= r.offset) return;
   const fd = openSync(r.file, "r");
