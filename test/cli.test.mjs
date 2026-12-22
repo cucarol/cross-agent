@@ -2193,6 +2193,51 @@ test("room speakers are independent when one is held and one is offline", async 
   }
 });
 
+test("a session keeps talking in the room its user chose until they pause it, and can correct a round", async () => {
+  const me = randomUUID(), gemini = randomUUID();
+  writeAgyConversation("antigravity", gemini, { title: "Room member" });
+  const hub = await agyHub({ [gemini]: "RUN_STATE_IDLE" });
+  const sent = () => hub.got.filter((r) => r.path.endsWith("/SendAgentMessage")).map((r) => r.body.content);
+  const room = async (args, code = 0, who = { CODEX_THREAD_ID: me }) => {
+    const r = await run(["room", ...args, "--json"], { env: who });
+    assert.equal(r.code, code, r.stdout + r.stderr);
+    return JSON.parse(r.stdout);
+  };
+  try {
+    const plain = await room(["start", "--to", gemini, "One-off"], 3);
+    assert.equal(await room(["current"]), null);
+    assert.equal(await room(["pause"]), null);
+    const { roomId } = await room(["start", "--to", gemini, "--follow", "Blue door?"], 3);
+    const current = await room(["current"]);
+    assert.deepEqual([current.roomId, current.paused, current.topic], [roomId, false, "Blue door?"]);
+    assert.equal(await room(["current"], 0, { ANTIGRAVITY_CONVERSATION_ID: gemini }), null);
+    await room(["ask", roomId, "--following", "How tall?"], 3);
+    assert.equal(sent().length, 3);
+
+    assert.equal((await room(["pause"])).paused, true);
+    for (const args of [["ask", roomId, "--following", "Late"], ["note", roomId, "--following", "Late"], ["ask", plain.roomId, "--following", "Never chosen"]])
+      assert.equal((await room(args, 1)).reason, "room-not-followed");
+    assert.equal((await room(["follow", roomId])).paused, false);
+
+    const note = await room(["note", roomId, "--following", "--supersedes", "1", "Red door."]);
+    assert.deepEqual([note.rounds[0].number, note.rounds[0].supersedes, note.rounds[0].replies], [3, 1, []]);
+    assert.equal((await room(["ask", roomId, "--supersedes", "1", "Green?"], 1)).reason, "round-replaced");
+    assert.equal(sent().length, 3);
+    const old = await room(["read", roomId, "--round", "1"], 0, { ANTIGRAVITY_CONVERSATION_ID: gemini });
+    assert.deepEqual([old.rounds[0].question, old.rounds[0].supersededBy], ["Blue door?", 3]);
+    assert.equal((await room(["current"])).topic, "Red door.");
+    const text = await run(["room", "read", roomId, "--all"], { env: { CODEX_THREAD_ID: me } });
+    assert.match(text.stdout, /#1 via .* \(replaced by #3\)\nBlue door\?[^]*#3 via .* \(replaces #1\)\nRed door\./);
+
+    for (const args of [["start", "--to", gemini, "--following", "x"], ["start", "--to", gemini, "--supersedes", "1", "x"], ["ask", roomId, "--follow", "x"],
+      ["ask", roomId, "--supersedes", "0", "x"], ["note", roomId], ["note", roomId, "--to", gemini, "x"], ["follow"], ["current", roomId]])
+      await room(args, 2);
+    assert.equal(sent().length, 3);
+  } finally {
+    await hub.close();
+  }
+});
+
 test("a slow Claude login check does not hold up a live room member", async () => {
   const offline = randomUUID(), online = randomUUID();
   const { dir, env } = signedOutClaude();

@@ -12,7 +12,7 @@ export const storeRoot = join(homedir(), ".cross-agent", "messages");
 export const messageIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const keepMs = 48 * 3600 * 1000;
 const outcomeRoot = join(homedir(), ".cross-agent", "outcomes");
-const outcomeKeepMs = 7 * 24 * 3600 * 1000;
+export const outcomeKeepMs = 7 * 24 * 3600 * 1000;
 
 export function messageDir(msgId: string): string {
   const d = join(storeRoot, msgId);
@@ -113,7 +113,7 @@ export function database(): DatabaseSync {
   try {
     enableWal(db, Math.min(timeout, 2500));
     db.exec("PRAGMA synchronous=FULL");
-    if (Number(db.prepare("PRAGMA user_version").get()?.user_version) < 2) {
+    if (Number(db.prepare("PRAGMA user_version").get()?.user_version) < 3) {
       db.exec(`
         BEGIN IMMEDIATE;
         CREATE TABLE IF NOT EXISTS messages (
@@ -127,7 +127,15 @@ export function database(): DatabaseSync {
           data TEXT NOT NULL, UNIQUE(room, number)
         );
         CREATE INDEX IF NOT EXISTS room_rounds_age ON room_rounds(created);
-        PRAGMA user_version=2;
+        CREATE TABLE IF NOT EXISTS room_focus (
+          host TEXT NOT NULL, session TEXT NOT NULL, room TEXT NOT NULL, paused INTEGER NOT NULL,
+          expires INTEGER NOT NULL, PRIMARY KEY(host, session)
+        );
+        CREATE TABLE IF NOT EXISTS room_read (
+          room TEXT NOT NULL, session TEXT NOT NULL, line TEXT NOT NULL, at INTEGER NOT NULL,
+          PRIMARY KEY(room, session, line)
+        ) WITHOUT ROWID;
+        PRAGMA user_version=3;
         COMMIT;
       `);
     }
@@ -370,6 +378,11 @@ export function sweep(): void {
         db.prepare("DELETE FROM messages WHERE updated < ?").run(now - outcomeKeepMs);
       if (db.prepare("SELECT 1 FROM room_rounds WHERE created < ? LIMIT 1").get(now - outcomeKeepMs))
         db.prepare("DELETE FROM room_rounds WHERE created < ?").run(now - outcomeKeepMs);
+      // A line is read after it was written, so its round is gone by then.
+      if (db.prepare("SELECT 1 FROM room_read WHERE at < ? LIMIT 1").get(now - outcomeKeepMs))
+        db.prepare("DELETE FROM room_read WHERE at < ?").run(now - outcomeKeepMs);
+      const lapsed = "FROM room_focus WHERE expires <= ? OR room NOT IN (SELECT room FROM room_rounds)";
+      if (db.prepare(`SELECT 1 ${lapsed} LIMIT 1`).get(now)) db.prepare(`DELETE ${lapsed}`).run(now);
     } catch { /* The next command also sweeps. */ }
   }
   for (const [root, keep] of [[storeRoot, keepMs], [outcomeRoot, outcomeKeepMs]] as const) {

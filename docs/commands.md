@@ -139,28 +139,53 @@ cross-agent room start --to <session-id> [--to <session-id>]... [options] "<ques
 cross-agent room list [--json]
 cross-agent room read <room-id> [--round <number> | --all] [--wait <seconds>] [--json]
 cross-agent room ask <room-id> [--to <member-id>]... [options] "<follow-up>"
+cross-agent room note <room-id> [--supersedes <round>] [--own <text>] [--following] [--id <uuid>] [--json] "<words>"
+cross-agent room follow <room-id> [--json]
+cross-agent room current [--json]
+cross-agent room pause [--json]
 ```
 
-Use `list` to find sessions and `room list` to find discussions that include this session. It shows the first available topic and latest question as short previews in JSON. Use the full room id. A unique session id prefix works with `--to`.
+Use `list` to find sessions and `room list` to find discussions that include this session. It shows the first available question, in its current wording, and the latest question as short previews in JSON. Use the full room id. A unique session id prefix works with `--to`.
 
 Start sends a question to the other selected sessions in their original conversations. Ask addresses all the other members by default. Repeating `--to` selects who should answer. Each session receives at most one copy per round. The current session never gets a new turn. All members can read all rounds, even if a question was directed to one member. A different group needs a new room.
 
 | Start and ask options | Effect |
 | --- | --- |
 | `-` in place of the question | Read the user's words from stdin. |
-| `--own <text>` | Include the initiating speaker's public view in the record. Other members receive the question independently and can read this view or see it in a follow-up. To contribute locally without waking anyone, ask with just your own id as `--to` and supply `--own`. |
+| `--own <text>` | Include the initiating speaker's public view in the record. Other members receive the question independently and can read this view or see it in a follow-up. |
+| `--supersedes <round>` | Ask only. Replace the words of this round. See [Corrections](#corrections). |
+| `--follow` | Start only. Make the new room this session's current one. |
+| `--following` | Ask only. Refuse unless this session still follows that room. |
 | `--file <path>` | Attach this file to each outgoing question this round only. Repeat for more files. |
 | `--wait <seconds>` | Use one shared deadline for the replies. The default is zero. Delivery itself can take longer. |
 | `--id <uuid>` | Use a lowercase UUID for this round. Repeating the same request with the same id returns the existing round. Different content or a different initiating session with that id is refused. |
 | `--json` | Return the room id, members, rounds and whether a previous request was reused. |
 
+Note records the user's words as a round without asking anyone. The other members see them with their next question.
+
+### The current room
+
+Each session can follow one room, so an agent can look up which group its user is talking with. Only `start --follow`, `follow` and `pause` in that session change it. Receiving a question, answering or reading does not.
+
+`current` prints the room with `paused`, or `null` in JSON when there is none. `ask` and `note` always name their room. With `--following` they check the choice in the same transaction that records the round. After a pause, a switch or an expiry they exit 1 with the reason `room-not-followed`, and nothing is sent. Without `--following` they work in any room of this session. The choice lasts seven days from the latest round at the time, or from the last question or note sent with `--following`.
+
+### Corrections
+
+`--supersedes <round>` states that the user's new words replace those of an earlier round in the same room. Any member can correct any round. cross-agent never infers a correction from the wording.
+
+The old round and its answers stay readable, including answers that arrive later. Read marks it with `supersededBy`, the round whose words count now. The new round has `supersedes`. Later questions no longer quote anything from the old round. A member who was given the old words is told once which round replaced them.
+
+A round can be replaced once. A second correction to it exits 1 with the reason `round-replaced` and names the current round, so that two sessions cannot overwrite each other unnoticed. Correct the current round instead.
+
+### Results
+
 Read returns the last three rounds in chronological order, a numbered round with `--round`, or all retained rounds with `--all`. A wait on read follows the newest selected round. Neither reading nor receiving an answer starts another turn.
 
-The JSON for each round has `id`, `number`, `at`, `from`, `question`, optional `own` and `replies`. Each reply identifies the member (`to`), its `messageId`, delivery `state`, and any `answer`, `detail` or refusal `reason`. Use the session ids in `members` to identify speakers. A delivery state alone does not imply an answer.
+The JSON for each round has `id`, `number`, `at`, `from`, `question`, optional `own`, `supersedes` and `supersededBy`, and `replies`. Each reply identifies the member (`to`), its `messageId`, delivery `state`, and any `answer`, `detail` or refusal `reason`. Use the session ids in `members` to identify speakers. A delivery state alone does not imply an answer.
 
 Start and ask exit 0 when every requested answer is available, 1 if any delivery failed, was held or was interrupted, and 3 for other outstanding answers. Check each result even on exit 1. Use `room read` for the same round to pick up late replies. A successful list or read exits 0 regardless of delivery states.
 
-The local record keeps seven days of questions and answers. Subsequent questions include a bounded selection of earlier public contributions for that recipient. Longer contributions may appear as excerpts. Open the numbered round to see the original. Shared questions use [visible delivery](delivery.md), including for Codex. Use [direct answers](#direct-answers) for an individual consultation.
+The local record keeps seven days of questions and answers. Subsequent questions include a bounded selection of earlier public contributions that the recipient has not received in a turn or printed with these commands. A question still waiting in a queue does not count as received. Longer contributions may appear as excerpts. Open the numbered round to see the original. Shared questions use [visible delivery](delivery.md), including for Codex. Use [direct answers](#direct-answers) for an individual consultation.
 
 ## status
 

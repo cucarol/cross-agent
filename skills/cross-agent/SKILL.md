@@ -1,6 +1,6 @@
 ---
 name: cross-agent
-description: Connect existing desktop and terminal sessions on this computer. Use for a handoff, question or reply to another Claude Code, Codex, DeepSeek Harness or Antigravity session, even when the user does not name cross-agent. Use rooms when the user wants to talk with several sessions together, ask once in their original chats, or continue a group discussion from a different window (一起聊、群聊、接着上次大家说的). Private Codex consultations stay separate.
+description: Connect existing desktop and terminal sessions on this computer. Use for a handoff, question or reply to another Claude Code, Codex, DeepSeek Harness or Antigravity session, even when the user does not name cross-agent. For a discussion with several sessions together, use the together skill.
 ---
 
 In this skill, `cross-agent` is the command-line tool bundled with the skill. Run it as:
@@ -13,22 +13,7 @@ To continue work in an existing session, start with `list --folder <project> --j
 
 If a message asks for one public answer in a shared discussion or says cross-agent returns the answer directly, follow its reply instructions in your final text. Do not forward it or send another message.
 
-## Shared discussion
-
-Use a room when the user wants to talk with the selected sessions together in their original conversations. For private research or parallel work use individual sends below. Check which sessions the user means before inviting anyone. A room includes this session automatically.
-
-```text
-cross-agent room start --to <id> --to <id> --own "<my public view>" --wait 30 --json "<user's words>"
-cross-agent room list --json
-cross-agent room read <room-id> [--round <number>] [--wait 30] --json
-cross-agent room ask <room-id> [--to <member-id>] --wait 30 --json "<follow-up>"
-```
-
-For a continuation, find the room by its topic and members with `room list` and read it before replying. If the user just wants to know what was said, reading is enough. On a new question, `room ask` invites all the other members unless you name speakers with `--to`. Everyone in the room can read the exchange. Use a separate send for a private aside.
-
-Keep the user's words intact. Use `-` and stdin for multiline text. Only include files the user chose with `--file`. On start or ask, use `--own` for your own brief public contribution when taking part. The others get the question independently. Keep private chat history out of both fields.
-
-Keep the room id and round number. Attribute each reply and surface disagreements. Read pending replies with `room read` for that round, including after exit 1 or 3. Do not resend. Stop collecting when the user moves on. Only the user starts a new round. Discussion alone does not authorize edits.
+To talk with several sessions as a group, use the `together` skill.
 
 ## Individual messages
 

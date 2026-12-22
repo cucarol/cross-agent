@@ -7,7 +7,7 @@ cross-agent connects existing agent conversations on the same computer. Send a m
 
 ## Install cross-agent
 
-cross-agent installs as a plugin. The plugin gives the agent the `cross-agent` skill, which includes the command-line tool.
+cross-agent installs as a plugin. The plugin gives the agent two skills: `cross-agent` for messages to one session, and `together` for a discussion with several. Both use the command-line tool that comes with the plugin.
 
 A Claude Code session, a Codex thread, and a conversation in the Antigravity app can receive messages with nothing installed. Install the plugin in the hosts whose agents send, and in Antigravity if you work in the agy terminal.
 
@@ -55,7 +55,7 @@ To load the plugin for one `dsh web` run instead, put the row in a file of its o
 
 ### Install in Antigravity
 
-The plugin gives Antigravity agents the `cross-agent` skill. It also gives a conversation that an agy terminal has open the hooks that read its messages.
+The plugin gives Antigravity agents both skills. It also gives a conversation that an agy terminal has open the hooks that read its messages.
 
 1. Quit the Antigravity app. Closing its window leaves it running in the notification area, so quit it there too.
 2. Install the plugin:
@@ -75,6 +75,12 @@ To run `cross-agent` from a terminal, clone the repository and run `npm link` in
 Ask in the desktop app or terminal where you already work. For example, in Claude Code:
 
 > Ask the Codex and Gemini sessions on this project together. How should the opening shot reveal the tower?
+
+Then keep typing as usual. The agent passes on what you say to the group and keeps asides in this chat. Say when you want to pause or come back.
+
+> Actually the tower is red, not blue. No need to answer again.
+
+The new words replace the old ones for everyone. A late answer to the old question stays readable but no longer counts as a current view.
 
 Later, in the Codex conversation you invited:
 
@@ -102,7 +108,7 @@ For a direct answer from Claude Code, Codex or Antigravity, run `cross-agent sen
 
 Codex answers an agent's direct question in a temporary read-only session in the selected project. Add `--with-history` if it needs the original chat, for example `cross-agent send <id> --wait 120 --with-history "Why was the second design rejected?"`. Both leave the conversation unchanged. Program messages such as a user's question from cue (`--as cue`) stay visible.
 
-Ordinary `send` prints one line describing delivery. Agents can run these commands through the `cross-agent` skill.
+Ordinary `send` prints one line describing delivery. Agents can run these commands through the skills.
 
 ## Requirements
 
