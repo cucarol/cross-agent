@@ -2,8 +2,7 @@ import type { Member } from "./rooms.ts";
 import { database, outcomeKeepMs } from "./store.ts";
 import { Refused } from "./types.ts";
 
-// The room a person explicitly chose for one session. Only the functions here write it, so reading
-// a room or answering a question in it never does. `expires` comes from a round that exists when the
+// The room a person explicitly chose for one session. `expires` comes from a round that exists when the
 // row is written: the choice ends no later than the room, and rounds by others cannot revive it.
 export type Focus = { roomId: string; paused: boolean };
 

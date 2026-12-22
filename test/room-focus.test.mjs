@@ -38,13 +38,7 @@ const start = async (from, peer, question = "Hello?") =>
 
 const count = (roomId) => database().prepare("SELECT count(*) AS n FROM room_rounds WHERE room=?").get(roomId).n;
 
-// What an opted-in follow-up does: check the choice and add the round in one transaction.
-function followUp(me, roomId) {
-  change((db) => {
-    requireFollowing(me, roomId);
-    insertRound(db, roomId, [me]);
-  });
-}
+const followUp = (me, roomId) => say(me, { roomId, question: "Next", following: true });
 function insertRound(db, roomId, members) {
   const number = Number(db.prepare("SELECT max(number) AS n FROM room_rounds WHERE room=?").get(roomId).n ?? 0) + 1;
   db.prepare("INSERT INTO room_rounds VALUES (?,?,?,?,?)").run(randomUUID(), roomId, number, Date.now(),
@@ -99,25 +93,25 @@ test("a delayed follow-up is refused whole after a pause or a switch, and works 
   const [me, friend] = [member("agy"), member("codex")];
   const a = await start(me, friend);
   const b = await start(me, friend);
-  assert.throws(() => followUp(me, a), notFollowed);
+  await assert.rejects(followUp(me, a), notFollowed);
   followRoom(me, a);
-  followUp(me, a);
+  await followUp(me, a);
   assert.equal(count(a), 2);
 
   assert.deepEqual(pauseRoom(me), { roomId: a, paused: true });
   assert.deepEqual(pauseRoom(me), { roomId: a, paused: true });
   assert.deepEqual(currentRoom(me), { roomId: a, paused: true });
-  assert.throws(() => followUp(me, a), notFollowed);
+  await assert.rejects(followUp(me, a), notFollowed);
 
   followRoom(me, b);
-  assert.throws(() => followUp(me, a), notFollowed);
-  followUp(me, b);
+  await assert.rejects(followUp(me, a), notFollowed);
+  await followUp(me, b);
   assert.deepEqual([count(a), count(b)], [2, 2]);
   await say(me, { roomId: a, question: "An ask by room id needs no opt-in" });
   assert.deepEqual(currentRoom(me), { roomId: b, paused: false });
 
   assert.deepEqual(followRoom(me, a), { roomId: a, paused: false });
-  followUp(me, a);
+  await followUp(me, a);
   assert.equal(count(a), 4);
   assert.throws(() => requireFollowing(me, a), /transaction/);
 });
@@ -148,7 +142,7 @@ test("speaking keeps the choice for seven more days; an expired one never comes 
   pauseRoom(quiet);
 
   at(6);
-  followUp(me, roomId);
+  await followUp(me, roomId);
   at(6.9);
   assert.deepEqual(currentRoom(quiet), { roomId: other, paused: true });
   await say(friend, { roomId: other, question: "The room lives on without the quiet member" });
@@ -160,7 +154,7 @@ test("speaking keeps the choice for seven more days; an expired one never comes 
     await say(friend, { roomId: other, question: "Still here" });
     assert.equal(currentRoom(quiet), undefined);
     assert.equal(pauseRoom(quiet), undefined);
-    assert.throws(() => followUp(quiet, other), notFollowed);
+    await assert.rejects(followUp(quiet, other), notFollowed);
   }
   assert.deepEqual(followRoom(quiet, other), { roomId: other, paused: false });
 

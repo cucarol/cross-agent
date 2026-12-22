@@ -120,7 +120,6 @@ export async function roomCommand(args: string[], io: Delivery) {
     }
     const { roomId, members } = selected[0];
     const rounds = await Promise.all(selected.map((r, i) => report(r, io, i === selected.length - 1 ? p.until : 0)));
-    // A correction may have arrived during the wait.
     const { supersededBy } = corrections(roomId);
     for (const r of rounds) r.supersededBy = supersededBy.get(r.number);
     if (p.json) console.log(JSON.stringify({ roomId, members, rounds, reused }));

@@ -152,14 +152,19 @@ test("a correction names one current round, and a refused one sends and records 
   for (const supersedes of [0, 3, 1.5]) await assert.rejects(say(me, { roomId, question: "x", supersedes }), (e) => e.reason === "round-not-found");
   await assert.rejects(say(me, { to: [friend.id], question: "x", supersedes: 1 }));
   for (const other of [{ supersedes: undefined }, { record: true }]) await assert.rejects(say(friend, { ...fix, ...other }), /already in use/);
-  // Asking only yourself is a mistake, not a way to publish.
-  await assert.rejects(say(me, { roomId, to: [me.id], question: "aside" }), /room note/);
-  await assert.rejects(say(me, { roomId, to: [me.id], question: "aside", supersedes: 2 }), /room note/);
   await say(other, { roomId, record: true, question: "again", supersedes: 2 });
   const retry = await say(friend, fix);
   assert.deepEqual([retry.reused, retry.round.supersededBy], [true, 3]);
   assert.equal(sent.length, before);
   assert.equal(readRoom(me, roomId, "all").length, 3);
+});
+
+test("asking only yourself is refused instead of publishing the words", async () => {
+  const { sent, say } = fixture();
+  const { round: { roomId } } = await say(me, { to: [friend.id], question: "one" });
+  await assert.rejects(say(me, { roomId, to: [me.id], question: "aside" }), /room note/);
+  await assert.rejects(say(me, { roomId, to: [me.id], question: "aside", supersedes: 1 }), /room note/);
+  assert.deepEqual([sent.length, readRoom(me, roomId, "all").length], [1, 1]);
 });
 
 test("a correction that lands while the quotes are collected is in them", async () => {

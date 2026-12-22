@@ -32,9 +32,7 @@ export type Ask = {
   own?: string;
   files: string[];
   supersedes?: number;
-  // Add the words to the room without asking anyone.
   record?: boolean;
-  // Make a new room this session's current one, or require that it still is.
   follow?: boolean;
   following?: boolean;
 };
@@ -107,7 +105,7 @@ export function markRead(me: Member, roomId: string, lines: string[]): void {
   try {
     const add = database().prepare("INSERT OR IGNORE INTO room_read (room, session, line, at) SELECT ?, ?, value, ? FROM json_each(?)");
     add.run(roomId, me.id, Date.now(), JSON.stringify(lines));
-  } catch { /* The next question quotes them again. */ }
+  } catch {}
 }
 
 const host = { "claude-code": "Claude Code", codex: "Codex", agy: "Antigravity", dsh: "DeepSeek Harness" };
@@ -141,7 +139,7 @@ function context(rounds: Round[], recipients: Member[], inspect: Delivery["inspe
       if (o?.answer) lines.push({ id: messageId, round: r, author: to, text: o.answer });
       for (const key of [id, ...included]) sent.get(to)?.add(key);
       const seen = known.get(to);
-      // The user can still edit or delete a queued question, so only a turn that took it counts.
+      // The user can still edit or delete a queued question, so it is not received yet.
       if (seen && o && (o.answer || ["delivered", "started", "done"].includes(o.state))) {
         seen.add(id);
         for (const key of included) seen.add(key);
@@ -249,8 +247,7 @@ export async function ask(me: Member, input: Ask, io: Delivery) {
       const now = db.prepare("SELECT max(number) AS last FROM room_rounds WHERE room=?").get(roomId)?.last;
       if (input.roomId && !now) throw new Error("This discussion expired.");
       if (input.following) requireFollowing(me, roomId);
-      // Someone else spoke or corrected a round while the quotes were being collected.
-      if (Number(now ?? 0) !== (last ?? 0)) return undefined;
+      if (Number(now ?? 0) !== (last ?? 0)) return "quotes are out of date";
       if (supersedes !== undefined && !target) throw new Refused(`Round #${supersedes} is not in this room.`, "round-not-found");
       if (target?.supersededBy !== undefined)
         throw new Refused(`Round #${supersedes} was already replaced by #${target.supersededBy}. Read that round before correcting it. Nothing was sent.`, "round-replaced");
@@ -265,7 +262,7 @@ export async function ask(me: Member, input: Ask, io: Delivery) {
       if (input.follow) followRoom(me, roomId);
       return { round: { id, roomId, number, created, ...data, replaces } as Round, reused: false };
     });
-    if (!result) continue;
+    if (typeof result === "string") continue;
     if (!result.reused)
       await Promise.all(tasks.map(({ peer, messageId, history }) => io.send(peer, messageId, prompt(result.round, history), files)));
     return result;
