@@ -830,6 +830,40 @@ test("status confirms a busy Claude peer by id, never from a quote, a queue prev
   }
 });
 
+test("a busy Claude session confirms its own peer attachment, including when it arrives after send", async () => {
+  const id = randomUUID();
+  const file = claudeLog(id);
+  const pipe = pipeName("claude-attachment");
+  const append = (line) => appendFileSync(file, JSON.stringify(line) + "\n");
+  const peer = (msg_id) => ({ type: "queued_command", origin: { kind: "peer", msg_id } });
+  const { server, got } = await pipeServer(pipe, 2, (_, [, line]) => {
+    mkdirSync(join(file, ".."), { recursive: true });
+    const attachment = peer(line.msg_id);
+    append({ type: "attachment", attachment: peer(randomUUID()) });
+    append({ type: "attachment", attachment, isSidechain: true });
+    append({ type: "attachment", attachment: { ...attachment, type: "other" } });
+    append({ type: "attachment", attachment: { ...attachment, origin: { ...attachment.origin, kind: "composer" } } });
+    append({ type: "queue-operation", operation: "enqueue", attachment });
+    if (line.message.content.includes("immediate evidence")) append({ type: "attachment", attachment });
+  });
+  const cleanup = writeClaudeRecord(id, pipe);
+  try {
+    const later = await run(["send", id, "--as", "tester", "--json", "delayed evidence"]);
+    const sent = JSON.parse(later.stdout);
+    assert.deepEqual([later.code, sent.state], [3, "unknown"]);
+    append({ type: "attachment", attachment: peer(sent.messageId) });
+    const status = JSON.parse((await run(["status", sent.messageId, "--json"])).stdout);
+    assert.equal(status.state, "delivered");
+    assert.equal(status.answer, undefined);
+    const now = await run(["send", id, "--as", "tester", "--json", "immediate evidence"]);
+    assert.deepEqual([now.code, JSON.parse(now.stdout).state], [0, "delivered"]);
+    assert.equal(got.length, 2);
+  } finally {
+    server.close();
+    cleanup();
+  }
+});
+
 // A Codex thread in a fake state database, run by a fake Codex CLI: `exec resume` starts a turn
 // and ends it after a moment, or fails when the message asks it to.
 function fakeCodex() {

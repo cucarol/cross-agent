@@ -354,8 +354,8 @@ function transcriptFile(r: Record): string {
 
 const fileSize = (f: string) => (existsSync(f) ? statSync(f).size : 0);
 
-// Enqueue records can have identical content and no id. The peer origin on the
-// user record identifies this particular message even if Claude was busy.
+// Busy sessions record a peer input as a queued_command attachment when Claude takes it.
+// The earlier enqueue preview has no peer id and cannot confirm delivery.
 export function claudeReceipt(cursor: TranscriptCursor, id: string, preview?: { name: string; first: string }): "delivered" | "held" | "similar" | undefined {
   try {
     return advanceThroughCompleteLines(cursor, (line) => {
@@ -367,8 +367,10 @@ export function claudeReceipt(cursor: TranscriptCursor, id: string, preview?: { 
         return;
       }
       if (entry?.isSidechain) return;
-      const matches = entry?.origin?.kind === "peer" && entry.origin.msg_id === id;
-      if (entry?.type === "user" && matches) return "delivered";
+      const queued = entry?.type === "attachment" && entry.attachment?.type === "queued_command";
+      const origin = queued ? entry.attachment.origin : entry?.origin;
+      const matches = origin?.kind === "peer" && origin.msg_id === id;
+      if ((entry?.type === "user" || queued) && matches) return "delivered";
       if (entry?.type === "system" && typeof entry.content === "string" && entry.content.startsWith("Held peer message")) {
         if (matches && !entry.content.includes("finishes starting up")) return "held";
         if (preview && !entry.origin?.msg_id && similarPreview(entry.content, preview.name, preview.first)) return "similar";
