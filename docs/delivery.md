@@ -10,11 +10,9 @@ If a host might have taken a message and the connection fails, cross-agent repor
 
 ## Claude Code delivers to a running session's inbox
 
-A running Claude Code session has an inbox. cross-agent writes the message there, the way Claude Code delivers its own messages between sessions. The session shows the message as coming from the sender's name. An idle session starts a turn on it. A busy session reads it between tool calls.
+cross-agent sends the original name and message to the running session's inbox. Claude Code applies the receiver's own approval settings. The sender makes no claim about its permission mode.
 
-cross-agent sends every message as from a session in bypass mode, so a receiver in bypass mode delivers it instead of holding it for approval. The hold would guard nothing here. Only a process that can read the receiver's key file, which is one of the user's own files, can send at all.
-
-A session in another permission mode holds the message and shows it to the user, who delivers it or denies it. The session writes the hold to its transcript, and `send` reports the message as `held` with exit code 1. A message the session takes appears in the transcript's queue within milliseconds. When `send` sees neither within three seconds, it reports the message as delivered, since the session took it on its inbox.
+A peer entry in the receiving conversation with the same message id confirms delivery. A hold notice with that id gives `held`. A queue entry or preview with the same words could belong to another send. If the session gives no matching evidence within three seconds, `send` reports `unknown`. Check the same id with `status` to pick up a later receipt or answer. Sending again risks a duplicate.
 
 The Claude desktop app stops an idle session's process after a while. A stopped session has no inbox, so cross-agent runs the message as the session's next turn with `claude -p --resume`. The turn runs in the session's folder, with its last permission mode, and under the account whose folder holds the session. This route needs the Claude CLI, logged in to that account. If the CLI is missing or isn't logged in, `send` says so in one line and delivers nothing. The turn runs without a window. The Claude desktop app doesn't show the turn while it runs. The app signs in on its own, so its account may have no CLI login. For a stopped session of the app, `send` then says to open the session in the app and send again.
 
@@ -82,6 +80,8 @@ A second agy process that opens a conversation that a terminal holds makes its o
 
 A terminal gives its language server's address and token only to the shells that it starts. When cross-agent runs in one of those shells, it keeps the address and token for that conversation. A conversation that has run cross-agent once, for example to send a message, then gets each later message through its terminal's language server, the way an app conversation does. An idle conversation starts a turn on it. Once the terminal exits, cross-agent drops the address and takes one of the other routes.
 
-A conversation that has not run cross-agent gets the message through the plugin's hooks. cross-agent leaves the message in `~/.cross-agent/agy/inbox/<id>`. Before each model call, the `PreInvocation` hook gives every waiting message to the model as a user message. When a turn is about to end, the `Stop` hook keeps the turn going if a message waits. A busy conversation reads the message at its next step. An idle conversation reads it when you next write to it. Each message arrives once, even when several copies of the plugin run: a hook first creates a claim file beside the message, which only one hook can do.
+A terminal conversation without a known server address gets messages through the plugin's hooks. cross-agent leaves each message in `~/.cross-agent/agy/inbox/<id>` and reports `queued`. The `Stop` hook keeps a turn going if a message waits. Before a model call, one copy of the `PreInvocation` hook takes the batch in reservation order. File times place older messages whose records have expired. The hook claims each file separately so an acknowledgement can still withdraw a waiting message.
+
+A busy conversation can take the batch at its next step. An idle conversation needs a new turn. Pickup alone cannot confirm that the model saw the message. See [status](commands.md#status) before sending anything again.
 
 Without the plugin, `send` says that the terminal takes messages only through the plugin.

@@ -80,7 +80,7 @@ Without `--wait`, `send` finishes within 90 seconds, its checks included. For a 
 |---|---|---|
 | 0 | `delivered` | The running session has the message. It reads it at its next step, or starts a turn on it. |
 | 0 | `started` | The session was not running. A turn on the message has started. |
-| 0 | `queued` | Codex accepted the message into its queue. Earlier work may still be running. |
+| 0 | `queued` | The message is in the Codex queue or waiting for an Antigravity hook. |
 | 0 | `done` | The turn finished or the recipient already handled this event. |
 | 3 | `pending` | A runner is starting the session to run the message. |
 | 3 | `waiting` | A runner runs the message after an earlier message to the same session. |
@@ -91,7 +91,7 @@ Without `--wait`, `send` finishes within 90 seconds, its checks included. For a 
 
 With code 3, check `cross-agent status` later. Avoid resending messages with an uncertain outcome.
 
-A Claude Code session that doesn't run in bypass mode holds a message from cross-agent and asks the user whether to deliver it. `send` reads this from the session's transcript within a few seconds of writing the message. Sending the message again adds a second held copy. A session started in bypass mode takes messages without asking.
+Claude Code applies the receiving session's settings. A busy session may initially give `unknown`. Check the same message id with `cross-agent status`. A matching receipt can arrive later. A notice that only previews similar words cannot identify the message.
 
 A program that chooses a UUID with `--id` can follow it with `status` even before `send` ends. A program with its own notification identifiers can use `--event` instead.
 
@@ -99,7 +99,7 @@ A program that chooses a UUID with `--id` can follow it with `status` even befor
 cross-agent send <session-id> --as build --event run-42 --json "Review this build."
 ```
 
-Within the seven-day retention period, the first request or receipt for this program, key and receiving session owns the message id. A repeat returns the same id, the current result and `reused: true`, even if the wording changes. A second recipient gets a separate message. Use a new key for each new event. Matching text alone never combines two messages.
+Within the seven-day retention period, the first request or receipt for this program, key and receiving session owns the message id. A repeat returns the same id, the current result and `reused: true`, even if the wording changes. A second recipient gets a separate message. Use a new key for each new event. cross-agent gives different event keys separate ids even when the words match. The receiving host can still suppress repeated text.
 
 A receiver that finished the work before delivery can [acknowledge that key](#inbox-and-ack). The pending send skips the handoff. Both the program and the recipient must use the same local cross-agent store.
 
@@ -198,7 +198,7 @@ For a direct answer, `status` prints the answer as text or includes it in the JS
 | `pending` | `send` is checking the session, or a runner is starting it. |
 | `waiting` | The runner waits for an earlier message to the same session. |
 | `started` | The turn on the message is running. |
-| `queued` | Codex accepted the message into its queue. Earlier work may still be running. |
+| `queued` | The message is in the Codex queue or waiting for an Antigravity hook. |
 | `delivered` | The running session has the message. |
 | `done` | The turn finished, an answer arrived, or the recipient handled the message early. |
 | `aborted` | The host stopped the exact turn that took this message. |
@@ -208,7 +208,9 @@ For a direct answer, `status` prints the answer as text or includes it in the JS
 
 A `held` message already waits for approval. A direct answer may later appear. Sending again would create another held copy.
 
-For a queued Codex message, `status` checks the host queue and the particular turn associated with the message id. If the item disappears with no matching turn, the result is `unknown`. A later check can resolve it. An answer can arrive before the turn ends. An Antigravity `queued` message waits for a hook. These checks run on demand.
+For a queued Codex message, `status` checks the host queue and the particular turn associated with the message id. If the item disappears with no matching turn, the result is `unknown`. A later check can resolve it. An answer can arrive before the turn ends.
+
+For a running Claude Code session, `status` can confirm a late receipt by its message id. For an Antigravity hook, the message is `queued` while it waits in the inbox. After pickup, the hook has no read receipt, so `status` returns `unknown` unless it can confirm an answer or handling. These checks run on demand.
 
 An interrupted sender or runner gives `failed` before handoff and `unknown` during an unconfirmed handoff. A confirmed queue entry remains trackable after the runner exits. A storage error can leave `status` behind. Sending with `--event`, `--id` or `--wait` requires a writable local record.
 
