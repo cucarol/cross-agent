@@ -7,7 +7,7 @@ cross-agent connects existing agent conversations on the same computer. Send a m
 
 ## Install cross-agent
 
-cross-agent installs as a plugin. The plugin gives the agent two skills: `cross-agent` for messages to one session, and `together` for a discussion with several. Both use the command-line tool that comes with the plugin.
+The plugin provides one skill, `cross-agent`, for messages and discussions. It bundles the command-line tool and the hosts’ inbox hooks. You can ask in ordinary language.
 
 A Claude Code session, a Codex thread, and a conversation in the Antigravity app can receive messages with nothing installed. Install the plugin in the hosts whose agents send, and in Antigravity if you work in the agy terminal.
 
@@ -33,7 +33,7 @@ To hear about new messages during a long Codex turn, open **Settings > Hooks** i
 
 ### Install in Antigravity
 
-The plugin gives Antigravity agents both skills. It also gives a conversation that an agy terminal has open the hooks that read its messages.
+The plugin gives Antigravity the same skill and lets an open agy terminal conversation receive messages through hooks.
 
 1. Quit the Antigravity app. Closing its window leaves it running in the notification area, so quit it there too.
 2. Install the plugin:
@@ -54,7 +54,7 @@ Ask in the desktop app or terminal where you already work. For example, in Claud
 
 > Ask the Codex and Gemini sessions on this project together. How should the opening shot reveal the tower?
 
-Then keep typing as usual. The agent passes on what you say to the group and keeps asides in this chat. Say when you want to pause or come back.
+Keep typing in the original chat. The agent passes your group questions to the selected sessions and keeps asides here. You can ask for independent views, ask a single member to compare replies from a particular round, or continue the whole discussion. Say when you want to pause or come back.
 
 > Actually the tower is red, not blue. No need to answer again.
 

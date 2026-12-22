@@ -1,6 +1,6 @@
 // Checks the repository's marketplace files and manifests, without the Claude, Codex or agy CLI.
 import assert from "node:assert/strict";
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
@@ -18,6 +18,19 @@ test("both marketplaces list cross-agent from the repository root", () => {
   assert.equal(codex.plugins[0].policy?.installation, "AVAILABLE");
   assert.ok(codex.plugins[0].category);
   assert.ok(existsSync(join(root, json(".codex-plugin", "plugin.json").skills)));
+});
+
+test("the plugin exposes one skill and bundles both of its guides", () => {
+  const dir = join(root, json(".codex-plugin", "plugin.json").skills);
+  const skills = readdirSync(dir, { recursive: true }).filter((file) => file.endsWith("SKILL.md"));
+  assert.deepEqual(skills, [join("cross-agent", "SKILL.md")]);
+  const skill = readFileSync(join(dir, skills[0]), "utf8");
+  assert.match(skill, /^name: cross-agent\r?$/m);
+  for (const guide of ["messages", "rooms"]) {
+    const path = `references/${guide}.md`;
+    assert.ok(skill.includes(`](${path})`));
+    assert.ok(existsSync(join(dir, "cross-agent", path)));
+  }
 });
 
 test("the Codex plugin declares its two passive, bounded inbox hooks", () => {
