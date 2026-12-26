@@ -15,6 +15,7 @@ const listedSources = ["vscode", "cli", "exec", "appServer"];
 
 type Row = {
   id: string;
+  archived: number;
   name: string | null;
   title: string;
   cwd: string;
@@ -57,29 +58,31 @@ function toSession(r: Row): Session {
     name: displayName(r),
     folder: plainPath(r.cwd),
     state: rolloutState(r.rollout_path),
+    archived: !!r.archived,
     lastActive: new Date(r.updated_at_ms ?? r.updated_at * 1000).toISOString(),
     native: Object.fromEntries(Object.entries(r).filter(([k]) => !notNative.has(k))),
   };
 }
 
-export function listCodex(limit: number, inFolder: (folder: string) => boolean): Session[] {
+export function listCodex(limit: number, inFolder: (folder: string) => boolean, includeArchived = false): Session[] {
   if (!existsSync(stateDb)) return [];
   const d = db();
   const rows = d
     .prepare(
       `select ${columns} from threads
-       where archived = 0 and source in (${listedSources.map(() => "?").join(",")})
+       where (? or archived = 0) and source in (${listedSources.map(() => "?").join(",")})
        order by updated_at desc`,
     )
-    .all(...listedSources) as Row[];
+    .all(Number(includeArchived), ...listedSources) as Row[];
   d.close();
   return rows.filter((r) => inFolder(plainPath(r.cwd))).slice(0, limit).map(toSession);
 }
 
-export function findThreads(idPrefix: string): (Row & { session: Session })[] {
+export function findThreads(idPrefix: string, includeArchived = false): (Row & { session: Session })[] {
   if (!existsSync(stateDb)) return [];
   const d = db();
-  const rows = d.prepare(`select ${columns} from threads where id like ? and archived = 0 limit 5`).all(`${idPrefix}%`) as Row[];
+  const rows = d.prepare(`select ${columns} from threads where id like ? and (? or archived = 0) limit 5`)
+    .all(`${idPrefix}%`, Number(includeArchived)) as Row[];
   d.close();
   return rows.map((r) => ({ ...r, session: toSession(r) }));
 }

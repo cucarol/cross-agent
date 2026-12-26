@@ -11,7 +11,7 @@ import { fileURLToPath } from "node:url";
 
 const home = mkdtempSync(join(process.platform === "win32" ? tmpdir() : "/tmp", "ca-receipts-"));
 for (const k of ["CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CONFIG_DIR", "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID"]) delete process.env[k];
-Object.assign(process.env, { USERPROFILE: home, HOME: home, CODEX_HOME: join(home, ".codex"), APPDATA: home });
+Object.assign(process.env, { USERPROFILE: home, HOME: home, CODEX_HOME: join(home, ".codex"), APPDATA: home, LOCALAPPDATA: home, XDG_CONFIG_HOME: join(home, ".config") });
 const { claudeTurn } = await import("../src/claude.ts");
 const { receiptFacts } = await import("../src/receipt-facts.ts");
 const { outcome, withdraw } = await import("../src/receipts.ts");
@@ -173,6 +173,48 @@ test("a Claude message whose turn ended stays unacknowledged until the recipient
     assert.equal(after.handledAt, first.handledAt);
     assert.equal(after.work.note, undefined);
     assert.deepEqual(after.receipt, { delivery: "confirmed", turn: "ended", handling: "acknowledged", work: "completed" });
+  } finally {
+    close();
+  }
+});
+
+test("an explicit handoff survives the sending process, without converting FYIs or handling into results", async () => {
+  const s = session("busy");
+  const { got, pipe, close } = await listen(s);
+  const owner = { CODEX_THREAD_ID: randomUUID() };
+  const recipient = { CLAUDE_CODE_MESSAGING_SOCKET: pipe };
+  const board = async (env = owner) => JSON.parse((await run(["work", "--json"], env)).stdout);
+  try {
+    for (const flags of [["--as", "program"], ["--wait", "0"], ["--no-reply"], ["--reply", "x"], ["--work"]]) {
+      const r = await run(["send", s.id, "--work", ...flags, "no"], owner);
+      assert.equal(r.code, 2, String(flags));
+    }
+    assert.equal((await run(["send", s.id, "--work", "no"])).code, 1);
+    assert.equal(got.length, 0);
+    await run(["send", s.id, "--json", "no reply needed"], owner);
+    const sent = await run(["send", s.id, "--work", "--json", "Private instructions"], owner);
+    assert.equal(sent.code, 0, sent.stderr || sent.stdout);
+    const { messageId: id } = JSON.parse(sent.stdout);
+    assert.equal(got.length, 2);
+    assert.match(got[1], new RegExp("ack " + id + " --result"));
+    assert(!got[1].includes("--work"));
+    const [pending] = await board();
+    assert.equal(pending.receipt.turn, "running");
+    assert.equal(pending.messageId, id);
+    assert.deepEqual(await board({ CODEX_THREAD_ID: randomUUID() }), []);
+    assert.deepEqual(await board({ ANTIGRAVITY_CONVERSATION_ID: owner.CODEX_THREAD_ID }), []);
+    await run(["ack", id], recipient);
+    s.write(says(7, "end_turn"), summary(8));
+    const ended = await board();
+    assert.equal(ended.length, 1);
+    assert.deepEqual(ended[0].receipt, { delivery: "confirmed", turn: "ended", handling: "acknowledged", work: "unreported" });
+    assert.match((await run(["work"], owner)).stdout, /ended.*unreported/);
+    assert(!JSON.stringify(ended).includes("Private instructions"));
+    await run(["ack", id, "--result", "completed", "--note", "test passed"], recipient);
+    const [done] = await board();
+    assert.equal(done.work.note, "test passed");
+    assert.equal(done.receipt.work, "completed");
+    assert.equal(got.length, 2, "no extra turns");
   } finally {
     close();
   }

@@ -7,7 +7,7 @@ Run `node "<this skill's directory>/../../bin/cross-agent.mjs" <command> <argume
 
 If an incoming message requests one public answer or says cross-agent returns your answer, follow its reply instructions in your final text. Do not forward it or start a round.
 
-Use `list --folder <project> --json` to find existing sessions in that folder and its subfolders. Add `--all` for older sessions. Check the host, title and folder. For untitled Antigravity sessions, check `native.Preview`. Check a parent folder separately if needed. If more than one match is plausible, ask before sending.
+Use `list --folder <project> --json` to find existing sessions in that folder and its subfolders. Add `--all` for older sessions. Use `--include-archived` only to inspect history. A stopped session can be open, archived or unknown. Check the host, title and folder. For untitled Antigravity sessions, check `native.Preview`. Check a parent folder separately if needed. If more than one match is plausible, ask before sending.
 
 Read only the guide for the task at hand.
 

@@ -220,3 +220,23 @@ test("two Codex recipients with the same session prefix can be told apart", asyn
   expect((await ui.find({ key: "mesh-peer-" + channels[1].id }))?.text).toBe("Codex · bbbb2222 · On");
   await ui.unmount();
 });
+
+test("Mesh never collects private work updates or forwards them with the user's words", async ($, on) => {
+  const session = "11111111-1111-4111-8111-111111111111";
+  const sent: string[] = [];
+  const calls: string[] = [];
+  const group = { name: "Review", room: "a", revision: 0, channels: [{ id: "co", host: "codex", enabled: true }] };
+  mock.clock(on);
+  on("session.id", () => ({ value: session }));
+  on("process.run", (_, e) => {
+    const action = String(e.argv.at(-1));
+    calls.push(action);
+    if (action === "say") sent.push(JSON.parse(String(e.init?.stdin)).text);
+    return { value: { exitCode: 0, stdout: JSON.stringify(group), stderr: "", isStdoutTruncated: false, isStderrTruncated: false } };
+  });
+  on("prompt.submit", (_, e) => ({ text: e.text, context: e.context }));
+  await $.command.run({ command: "mesh", args: "Review", origin: { kind: "composer" }, presentation: { columns: 80, isFullscreen: false } });
+  await $.prompt.submit({ text: "hello", origin: { kind: "composer" }, wait: false });
+  expect(sent).toEqual(["hello"]);
+  expect(calls).toEqual(["enter", "say"]);
+});

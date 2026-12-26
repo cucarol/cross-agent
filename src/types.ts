@@ -9,6 +9,8 @@ export type Session = {
   name: string | null;
   folder: string;
   state: "busy" | "idle" | "stopped" | "alive" | "gone";
+  archived?: boolean;
+  deleted?: true;
   lastActive: string | null;
   native: { [field: string]: unknown };
 };

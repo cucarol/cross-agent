@@ -4,7 +4,7 @@ This page lists the commands and options of `cross-agent`. If cross-agent is on 
 
 ## list
 
-`cross-agent list [--folder <path>] [--all] [--json]`
+`cross-agent list [--folder <path>] [--all] [--include-archived] [--json]`
 
 `list` prints the recent sessions of each host, one line each, with the id, host, state, last activity, name, and working folder. It prints them in this order:
 
@@ -17,12 +17,15 @@ Claude Code sessions come from every Claude account on the computer: `~/.claude`
 
 An Antigravity conversation's `native.store` is `cli` for a conversation of the agy terminal and `app` for a conversation of the Antigravity app.
 
-`list` leaves out subagent sessions, archived Codex threads, and archived Antigravity conversations.
+`list` leaves out subagents and known archives. Use `--include-archived` to inspect archived conversations. A short id must still be unique among all matching conversations, including hidden ones.
+
+Claude Desktop and the Claude Code CLI or Agent SDK keep separate archive marks. Cross-agent checks the local records without writing to them. A CLI archive can cover a running session. Desktop archives apply to stopped sessions matched by CLI session id. Cross-agent ignores conflicting Desktop records. These file formats are undocumented. A stopped process alone says nothing about archiving. A Desktop deletion marker matching an older, stopped transcript keeps it out of both lists.
 
 | Option | Effect |
 |---|---|
 | `--folder <path>` | Matches the folder or a descendant. For an Antigravity session with multiple local roots, returns the session once with its first matching root. Sessions without a known folder appear only in unfiltered lists. |
 | `--all` | Raises each limit of 15 to 500. |
+| `--include-archived` | Includes known archives within those limits. The plain list marks them `[archived]`. |
 | `--json` | Prints a JSON array with one object for each session. |
 
 Each object in the `--json` output has these fields:
@@ -34,6 +37,7 @@ Each object in the `--json` output has these fields:
 | `name` | The host's title for the session, or `null` when it has none. The plain listing prints `(untitled)` for it. |
 | `folder` | The session's working folder. |
 | `state` | `busy`, `idle`, `stopped`, `alive`, or `gone`. The next table describes each value. |
+| `archived` | `true` or `false` when known. An absent field means unknown. |
 | `lastActive` | The time of the session's last activity, in ISO 8601. |
 | `native` | The host's own fields for the session, unchanged. |
 
@@ -49,7 +53,7 @@ The `state` field has these values:
 
 ## send
 
-`cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply | --wait <seconds> [--with-history]] [--id <uuid> | --event <key>] [--supersedes <message id>] [--json] <text>`
+`cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply | --work | --wait <seconds> [--with-history]] [--id <uuid> | --event <key>] [--supersedes <message id>] [--json] <text>`
 
 `send` addresses one session. Ordinary messages appear in the conversation.
 
@@ -62,6 +66,7 @@ The `state` field has these values:
 | `--as <name>` | Sends as a program called `<name>`, with no session. |
 | `--reply <line>` | Ends the message with `<line>` in place of the default reply line. |
 | `--no-reply` | Ends the message with no reply line. |
+| `--work` | Ask for a [work report](#work) in a visible conversation. Requires a sending session. Incompatible with `--as`, `--event`, `--reply`, `--no-reply` and `--wait`. |
 | `--wait <seconds>` | Ask Claude Code, Codex or Antigravity for a direct answer. Use a non-negative whole number, with 0 for later collection. |
 | `--with-history` | Include the original Codex chat when an agent asks a question with `--wait`. Incompatible with `--as`. |
 | `--supersedes <message id>` | Send a complete replacement for one earlier ordinary message from this session to the same Codex thread. Incompatible with `--as`, `--event` and `--wait`. Both originals stay intact. |
@@ -107,16 +112,29 @@ A receiver that finished the work before delivery can [acknowledge that key](#in
 | Reason | Meaning |
 |---|---|
 | `wait-unsupported` | The recipient cannot take direct questions. Nothing was sent. |
-| `no-session` | No session has that id. |
+| `no-session` | No available session has that id. |
+| `archived` | The host reports the session as archived. Restore it in the host first. |
 | `no-inbox` | The Claude Code session runs but has no inbox right now. |
 | `claude-missing` | The Claude Code session is stopped and the Claude CLI is not installed. |
 | `claude-no-answer` | The Claude Code session is stopped and `claude auth status` did not answer in time. |
 | `claude-signed-out` | The Claude Code session is stopped and the Claude CLI is not logged in to its account. |
 | `desktop-app` | The Claude Code session is stopped, belongs to the Claude desktop app, and its account has no Claude CLI login. Open the session in the app, then send again. |
 
+## work
+
+`cross-agent work [--wait <seconds>] [--json]`
+
+Run this in the session that sent `send --work`. It lists that session's current assignments from the seven-day ledger, newest first. Each row gives the recipient, message id, [receipt](#status) and any [work report](#inbox-and-ack). The report comes from the recipient. Acknowledging a message or finishing a turn can still leave work unreported.
+
+Use `work --wait 120` for a bounded wait, including in a host's background shell. It returns the list on a new report, a turn ending without a result, a hold, a failure, an uncertain correction, or when nothing remains to wait for. Exit 3 returns the current list on timeout. No command resends the assignment. A later report can still arrive.
+
+Only the sender receives update hints. With hooks enabled, Codex can check after a tool or at the next prompt, Claude Code at the next typed prompt outside Mesh, and the Antigravity CLI before the next model call. Hints contain no names, task text or report text. Reading an update with `work` or `status` in the requesting session suppresses its hint. No hook wakes an idle session for a work update.
+
+An accepted correction hides its predecessor from `work`. Use `status <message-id>` to inspect the original. Include `--work` on the replacement if it also requires a result.
+
 ## Direct answers
 
-`cross-agent send <id> --wait 120 --json "What test command does this project use?"` asks for one answer in this call. Use either `--wait`, `--reply` or `--no-reply`. The timer starts at invocation. Session lookup and delivery checks still run to completion even with a zero or short wait.
+`cross-agent send <id> --wait 120 --json "What test command does this project use?"` asks for one answer in this call. Choose at most one of `--wait`, `--work`, `--reply` and `--no-reply`. The timer starts at invocation. Session lookup and delivery checks still run to completion even with a zero or short wait.
 
 - Exit 0 prints the answer. JSON includes `answer` and the message id.
 - Exit 3 means no direct answer has been confirmed yet. Save the id and run `cross-agent status <message-id> --json` later. Never resend on timeout. No process stays alive just to collect a delayed answer.

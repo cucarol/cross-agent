@@ -26,16 +26,18 @@ function alive(pid: number): boolean {
 }
 
 // annotations/<id>.pbtxt is protobuf text: `title:"..."  archived:true ...`.
-function annotations(store: Store, id: string): { title: string | null; archived: boolean } {
+function annotations(store: Store, id: string): { title: string | null; archived?: boolean } {
   let text: string;
   try {
     text = readFileSync(join(stores[store], "annotations", `${id}.pbtxt`), "utf8");
   } catch {
-    return { title: null, archived: false };
+    return { title: null };
   }
   const m = /(?:^|\s)title:"((?:[^"\\]|\\.)*)"/.exec(text);
   const title = m ? m[1].replace(/\\(["\\'])/g, "$1").replace(/\\n/g, " ").trim() || null : null;
-  return { title, archived: /(?:^|\s)archived:true/.test(text) };
+  // Quoted fields can contain the literal text "archived:true".
+  const fields = text.replace(/"(?:[^"\\]|\\.)*"/g, '""');
+  return { title, archived: /(?:^|\s)archived\s*:\s*true\b/.test(fields) };
 }
 
 type Meta = { Title?: string; WorkspaceURIs?: string[] | null };
@@ -147,11 +149,11 @@ function toSession(store: Store, id: string, mtime: number, meta: Record<string,
   const folder = foldersOf(id, meta[id], last).find(inFolder);
   if (folder === undefined) return undefined;
   const a = annotations(store, id);
-  if (a.archived) return undefined;
   return {
     id,
     host: "agy",
     name: a.title || meta[id]?.Title || null,
+    archived: a.archived,
     folder,
     state: store === "cli" && held(id) ? "alive" : "idle",
     lastActive: new Date(mtime).toISOString(),
@@ -161,7 +163,7 @@ function toSession(store: Store, id: string, mtime: number, meta: Record<string,
 
 // Conversations of both stores, by last activity, archived ones left out. The app's runState, when
 // it runs, says which of its conversations are busy.
-export async function listAgy(limit: number, inFolder: (f: string) => boolean): Promise<Session[]> {
+export async function listAgy(limit: number, inFolder: (f: string) => boolean, includeArchived = false): Promise<Session[]> {
   const meta = metadata();
   const last = lastFolders();
   const all = (["cli", "app"] as const).flatMap((store) => conversations(store).map((c) => ({ store, ...c }))).sort((a, b) => b.mtime - a.mtime);
@@ -169,13 +171,13 @@ export async function listAgy(limit: number, inFolder: (f: string) => boolean): 
   for (const c of all) {
     if (out.length >= limit) break;
     const s = toSession(c.store, c.id, c.mtime, meta, last, inFolder);
-    if (s) out.push(s);
+    if (s && (includeArchived || !s.archived)) out.push(s);
   }
   const h = out.some((s) => s.native.store === "app") ? hub() : undefined;
   if (h)
     await Promise.all(
       out
-        .filter((s) => s.native.store === "app")
+        .filter((s) => s.native.store === "app" && !s.archived)
         .map(async (s) => {
           const r = await getConversation(h, s.id).catch(() => undefined);
           if (r?.json?.state?.runState === "RUN_STATE_RUNNING") s.state = "busy";
@@ -184,7 +186,7 @@ export async function listAgy(limit: number, inFolder: (f: string) => boolean): 
   return out;
 }
 
-export function findAgy(prefix: string): Session[] {
+export function findAgy(prefix: string, includeArchived = false): Session[] {
   const meta = metadata();
   const last = lastFolders();
   const out: Session[] = [];
@@ -192,7 +194,7 @@ export function findAgy(prefix: string): Session[] {
     for (const c of conversations(store)) {
       if (!c.id.startsWith(prefix)) continue;
       const s = toSession(store, c.id, c.mtime, meta, last);
-      if (s) out.push(s);
+      if (s && (includeArchived || !s.archived)) out.push(s);
     }
   return out;
 }

@@ -18,7 +18,7 @@ after(() => rmSync(home, { recursive: true, force: true }));
 
 // Every host's files are looked up under the user's home, so a fresh home holds no sessions.
 function testEnv(env) {
-  const base = { ...process.env, USERPROFILE: home, HOME: home };
+  const base = { ...process.env, USERPROFILE: home, HOME: home, LOCALAPPDATA: join(home, "AppData", "Local"), APPDATA: join(home, "AppData", "Roaming"), XDG_CONFIG_HOME: join(home, ".config") };
   for (const k of ["CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CONFIG_DIR", "CODEX_THREAD_ID", "CODEX_HOME", "ANTIGRAVITY_CONVERSATION_ID"]) delete base[k];
   return { ...base, ...env };
 }
@@ -232,6 +232,7 @@ test("lists a stopped Claude Code session from its transcript, once", async () =
   assert.equal(found.length, 1);
   assert.equal(found[0].host, "claude-code");
   assert.equal(found[0].state, "stopped");
+  assert.equal(found[0].archived, undefined);
   assert.equal(found[0].name, "Stopped session");
   assert.equal(found[0].folder, join(home, "project"));
   assert.equal(found[0].native.permissionMode, "default");
@@ -369,17 +370,67 @@ function hook(event, conversationId) {
 
 const agyInbox = (id) => join(home, ".cross-agent", "agy", "inbox", id);
 
+test("archive visibility is independent of process state, lookup limits and delivery", async () => {
+  const { threadId } = fakeCodex();
+  const db = new DatabaseSync(join(home, ".codex", "state_5.sqlite"));
+  db.prepare("UPDATE threads SET archived=1 WHERE id=?").run(threadId);
+  db.close();
+  const agy = randomUUID();
+  const sibling = threadId.slice(0, 8) + randomUUID().slice(8);
+  writeAgyConversation("antigravity-cli", agy, { title: "Old", archived: true });
+  writeTranscript("sibling", sibling, [{ type: "user", sessionId: sibling, cwd: home }]);
+  const list = async (...args) => JSON.parse((await run(["list", "--all", "--json", ...args])).stdout);
+  const normal = await list(), history = await list("--include-archived");
+  const plain = await run(["list", "--all", "--include-archived"]);
+  for (const id of [threadId, agy]) {
+    assert(!normal.some(s => s.id === id));
+    assert.equal(history.find(s => s.id === id)?.archived, true);
+    assert.match(plain.stdout.split("\n").find(line => line.startsWith(id)), /archived/);
+    const r = await run(["send", id, "--json", "never deliver"]);
+    assert.equal(r.code, 1);
+    assert.equal(JSON.parse(r.stdout).reason, "archived");
+  }
+  const ambiguous = await run(["send", threadId.slice(0, 8), "--json", "never redirect"]);
+  assert.match(JSON.parse(ambiguous.stdout).detail, /matches 2 sessions/);
+});
+
+test("Desktop archives and removed sessions cannot start a headless Claude turn", async () => {
+  const dir = process.platform === "win32" ? join(home, "AppData", "Roaming", "Claude")
+    : process.platform === "darwin" ? join(home, "Library", "Application Support", "Claude") : join(home, ".config", "Claude");
+  const account = join(dir, "claude-code-sessions", "account", "org");
+  mkdirSync(account, { recursive: true });
+  const archived = randomUUID(), deleted = randomUUID(), keep = randomUUID();
+  const env = { XDG_CONFIG_HOME: join(home, ".config"), PATH: home };
+  for (const id of [archived, deleted, keep]) writeTranscript("old", id, [{ type: "user", cwd: home }]);
+  writeFileSync(join(account, "local_" + randomUUID() + ".json"), JSON.stringify({ cliSessionId: archived, isArchived: true }));
+  utimesSync(join(home, ".claude", "projects", "old", deleted + ".jsonl"), 1, 1);
+  writeFileSync(join(account, "deleted_" + deleted), String(Date.now()));
+  const normal = JSON.parse((await run(["list", "--all", "--json"], { env })).stdout);
+  const history = JSON.parse((await run(["list", "--all", "--json", "--include-archived"], { env })).stdout);
+  assert(normal.some(s => s.id === keep && s.state === "stopped"));
+  assert(!normal.some(s => s.id === archived || s.id === deleted));
+  assert(history.some(s => s.id === archived && s.archived));
+  assert(!history.some(s => s.id === deleted));
+  for (const [id, reason] of [[archived, "archived"], [deleted, "no-session"]]) {
+    const r = await run(["send", id, "--json", "never resume"], { env });
+    assert.equal(r.code, 1);
+    assert.equal(JSON.parse(r.stdout).reason, reason);
+  }
+});
+
 test("lists agy conversations of the terminal and the app, without archived ones", async () => {
   const cli = randomUUID();
   const app = randomUUID();
   const gone = randomUUID();
   const project = join(home, "agy-project");
-  writeAgyConversation("antigravity-cli", cli, { title: 'Fix the "parser"', workspace: project });
+  writeAgyConversation("antigravity-cli", cli, { title: 'Fix the "parser" for archived:true', workspace: project });
   writeAgyConversation("antigravity", app, { title: "画一张图" });
   writeAgyConversation("antigravity", gone, { title: "Old", archived: true });
+  const pb = join(home, ".gemini", "antigravity", "annotations", gone + ".pbtxt");
+  writeFileSync(pb, readFileSync(pb, "utf8").replace("archived:true", "archived: true"));
   const all = JSON.parse((await run(["list", "--all", "--json"])).stdout).filter((s) => s.host === "agy");
   const byId = Object.fromEntries(all.map((s) => [s.id, s]));
-  assert.equal(byId[cli].name, 'Fix the "parser"');
+  assert.equal(byId[cli].name, 'Fix the "parser" for archived:true');
   assert.equal(byId[cli].folder, project);
   assert.equal(byId[cli].state, "idle");
   assert.equal(byId[cli].native.store, "cli");
@@ -1890,6 +1941,28 @@ test("a message behind an earlier one: send exits 3 and the runner still deliver
   assert.equal(JSON.parse((await run(["status", id, "--json"], { env })).stdout).state, "waiting");
   rmSync(ticket);
   assert.equal((await statusOnce(id, "done", env)).state, "done");
+});
+
+test("a thread archived while its runner waited is never resumed", async () => {
+  const { threadId, env } = fakeCodex();
+  const turns = join(home, ".cross-agent", "turns", threadId);
+  mkdirSync(turns, { recursive: true });
+  const ticket = join(turns, `000000000000001-${process.pid}`);
+  writeFileSync(ticket, "");
+  let messageId;
+  try {
+    const r = await run(["send", threadId, "--as", "tester", "--json", "wait"], { env });
+    assert.equal(r.code, 3, r.stderr);
+    messageId = JSON.parse(r.stdout).messageId;
+    const db = new DatabaseSync(join(home, ".codex", "state_5.sqlite"));
+    db.prepare("UPDATE threads SET archived=1 WHERE id=?").run(threadId);
+    db.close();
+  } finally {
+    rmSync(ticket);
+  }
+  const failed = await statusOnce(messageId, "failed", env);
+  assert.equal(failed.reason, "archived");
+  assert.equal(failed.turn, undefined);
 });
 
 test("a woken turn that fails: send exits 1 with the reason, and status keeps it", async () => {

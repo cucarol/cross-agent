@@ -106,7 +106,16 @@ For a direct answer from Claude Code, Codex or Antigravity, run `cross-agent sen
 
 Codex answers an agent's direct question in a temporary read-only session in the selected project. Add `--with-history` if it needs the original chat, for example `cross-agent send <id> --wait 120 --with-history "Why was the second design rejected?"`. Both leave the conversation unchanged. Program messages such as a user's question from cue (`--as cue`) stay visible.
 
-Ordinary `send` prints one line describing delivery. Agents can run these commands through the skills.
+For an assignment, ask your agent to send the work and track its result. For example, “Ask the Claude session on this project to run the tests and tell me what passed.” The agent can use these commands in its current session.
+
+```shell
+cross-agent send 3fa9c1 --work "Run the tests and report any failures."
+cross-agent work --wait 120
+```
+
+[Work requests](docs/commands.md#work) keep the recipient's report separate from delivery and the end of a turn. Ordinary messages and discussion rounds stay out of this list.
+
+The session picker skips known archives. Use `cross-agent list --include-archived` to check history. Restore an archived conversation in its own app before sending to it.
 
 ## Requirements
 

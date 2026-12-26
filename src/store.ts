@@ -13,6 +13,7 @@ export const storeRoot = join(homedir(), ".cross-agent", "messages");
 export const messageIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
 const keepMs = 48 * 3600 * 1000;
 const outcomeRoot = join(homedir(), ".cross-agent", "outcomes");
+const claudeWork = join(homedir(), ".cross-agent", "claude-work");
 export const outcomeKeepMs = 7 * 24 * 3600 * 1000;
 
 export function messageDir(msgId: string): string {
@@ -117,7 +118,7 @@ export function database(): DatabaseSync {
   try {
     enableWal(db, Math.min(timeout, 2500));
     db.exec("PRAGMA synchronous=FULL");
-    if (Number(db.prepare("PRAGMA user_version").get()?.user_version) < 5) {
+    if (Number(db.prepare("PRAGMA user_version").get()?.user_version) < 6) {
       db.exec(`
         BEGIN IMMEDIATE;
         CREATE TABLE IF NOT EXISTS messages (
@@ -160,7 +161,12 @@ export function database(): DatabaseSync {
           host TEXT NOT NULL, session TEXT NOT NULL, room TEXT NOT NULL, revision INTEGER NOT NULL, closed TEXT NOT NULL,
           PRIMARY KEY(host, session, room)
         ) WITHOUT ROWID;
-        PRAGMA user_version=5;
+        CREATE TABLE IF NOT EXISTS work_requests (
+          message TEXT PRIMARY KEY REFERENCES messages(id) ON DELETE CASCADE,
+          sender TEXT NOT NULL, announced TEXT
+        );
+        CREATE INDEX IF NOT EXISTS work_sender ON work_requests(sender);
+        PRAGMA user_version=6;
         COMMIT;
       `);
     }
@@ -245,8 +251,24 @@ export function reserveMessage(id: string, initial: Initial): boolean {
   return true;
 }
 
-export function claimOutcome(id: string, initial: Initial): boolean {
-  return change(() => reserveMessage(id, initial));
+export function claimOutcome(id: string, initial: Initial, requester?: string): boolean {
+  const claimed = change((db) => {
+    if (!reserveMessage(id, initial)) return false;
+    if (requester) db.prepare("INSERT INTO work_requests(message,sender) VALUES (?,?)").run(id, requester);
+    return true;
+  });
+  // The Claude plugin can check an empty file without launching Node on every
+  // prompt. All work state stays in SQLite.
+  if (claimed && requester?.startsWith("claude-code:")) {
+    const session = requester.slice("claude-code:".length);
+    if (messageIdPattern.test(session)) {
+      try {
+        mkdirSync(claudeWork, { recursive: true });
+        writeFileSync(join(claudeWork, session), "");
+      } catch { /* The sender can still use work --wait. */ }
+    }
+  }
+  return claimed;
 }
 
 const handledEarly = { state: "done", detail: "the recipient handled the event before delivery", withdrawn: true } as const;
@@ -286,7 +308,7 @@ export function markHandled(id: string, host: Host, to: string, work?: Omit<Work
     if (!o || o.host !== host || o.to !== to) throw new Error("Only the receiving session can acknowledge this message.");
     if (o.direct || o.receipt) throw new Error("This message needs a direct answer. Follow its reply instructions.");
     if (o.state === "failed" || o.state === "held") throw new Error("This message has not reached the recipient.");
-    if (o.handledAt && !work) return o;
+    if (o.handledAt && (!work || (work.result === o.work?.result && work.note === o.work.note))) return o;
     const now = new Date().toISOString();
     return save({ ...o, at: now, handledAt: o.handledAt ?? now, ...(work && { work: { ...work, at: now } }) });
   });
@@ -442,12 +464,13 @@ export function sweep(): void {
       if (db.prepare(`SELECT 1 ${lapsed} LIMIT 1`).get(now)) db.prepare(`DELETE ${lapsed}`).run(now);
     } catch { /* The next command also sweeps. */ }
   }
-  for (const [root, keep] of [[storeRoot, keepMs], [outcomeRoot, outcomeKeepMs]] as const) {
+  for (const [root, keep] of [[storeRoot, keepMs], [outcomeRoot, outcomeKeepMs], [claudeWork, outcomeKeepMs]] as const) {
     if (!existsSync(root)) continue;
     for (const d of readdirSync(root)) {
+      if (root === claudeWork && !messageIdPattern.test(d)) continue;
       const p = join(root, d);
       try {
-        if (now - statSync(p).mtimeMs > keep) rmSync(p, { recursive: true, force: true });
+        if (now - statSync(p).mtimeMs > keep) rmSync(p, { recursive: root !== claudeWork, force: true });
       } catch {}
     }
   }

@@ -2,6 +2,7 @@
 import { closeSync, openSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { notice } from "./work-notice.mjs";
 
 const root = join(homedir(), ".cross-agent");
 
@@ -75,6 +76,12 @@ function take(claim) {
 
 let reply = {};
 try {
-  reply = await answer(process.argv[2], JSON.parse(readFileSync(0, "utf8") || "{}").conversationId);
+  const id = JSON.parse(readFileSync(0, "utf8") || "{}").conversationId;
+  const event = process.argv[2];
+  reply = await answer(event, id).catch(() => ({}));
+  if (event === "pre" && !reply.injectSteps) {
+    const systemMessage = await notice("agy", id);
+    if (systemMessage) reply = { injectSteps: [{ systemMessage: { systemMessage } }] };
+  }
 } catch {}
 process.stdout.write(JSON.stringify(reply));

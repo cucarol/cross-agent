@@ -13,23 +13,26 @@ import { receiptFacts, workResults } from "./receipt-facts.ts";
 import { roomCommand, roomUsage } from "./room-command.ts";
 import type { Delivery } from "./rooms.ts";
 import { detectSender } from "./sender.ts";
+import { collected, requester, showWork } from "./work.ts";
 import { beginHandoff, reserveEvent, claimOutcome, copyAttachments, messageDir, readOutcome, recordOutcome, removeMessage, type Queued, type Step, storeRoot, sweep, writeJson } from "./store.ts";
 import { type Outgoing, Refused, type SendResult, type Sender, type Session, UnconfirmedDelivery } from "./types.ts";
 
 const usage = `cross-agent: send a message into another Agent session on this machine.
 
-  cross-agent list [--folder <path>] [--all] [--json]
+  cross-agent list [--folder <path>] [--all] [--include-archived] [--json]
       Running Claude Code sessions, then recent stopped ones, Codex threads and Antigravity conversations:
       id, host, state, last active, name, folder.
       --folder keeps the sessions working in that folder or below it.
+      --include-archived shows known archives for inspection. Restore them in the host before sending.
 
-  cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply | --wait <seconds> [--with-history]] [--id <uuid> | --event <key>] [--supersedes <message id>] [--json] <text>
+  cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply | --work | --wait <seconds> [--with-history]] [--id <uuid> | --event <key>] [--supersedes <message id>] [--json] <text>
       Delivers <text> into that one session's conversation; an idle session starts a turn on it.
       Use - as <text> to read it from stdin. A unique id prefix is enough.
       The sender is the session that runs the command; --from-name renames it, --as <name> sends as
       a program of that name instead, with no session.
       The message ends with a line saying how to answer through cross-agent; --reply replaces it, --no-reply leaves it out.
       --wait asks Claude Code, Codex or Antigravity for a direct answer. Wait up to that many seconds (0 to collect later).
+      --work asks for a result in the original session. Track these assignments with cross-agent work.
       Codex answers agent questions in a temporary read-only project session. --with-history includes the target chat.
       Program sends (--as) remain visible in the receiving chat.
       With --wait, exit 0 includes the answer, 3 means no answer yet. Use status with the same id; do not resend.
@@ -42,6 +45,10 @@ const usage = `cross-agent: send a message into another Agent session on this ma
       --as <program> --event <key> sends once per recipient for 7 days, reusing the first delivery or early receipt.
 
 ${roomUsage}
+
+  cross-agent work [--wait <seconds>] [--json]
+      Current assignments sent by this session in the last 7 days, with receipts and reported results.
+      --wait returns on a new report, a turn ending without a result, or a delivery issue. Exit 3 on timeout.
 
   cross-agent status <message id> [--json]
       What became of a message sent in the last 7 days: pending, waiting, started, queued,
@@ -70,7 +77,7 @@ function parse(args: string[], own: string[] = []) {
   const rest: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
-    if (a === "--all" || a === "--json" || a === "--no-reply" || a === "--with-history") (flags[a] ??= []).push("1");
+    if (["--all", "--json", "--no-reply", "--with-history", "--include-archived", "--work"].includes(a)) (flags[a] ??= []).push("1");
     else if (a === "--file" || a === "--from-name" || a === "--as" || a === "--folder" || a === "--reply" || a === "--id" || a === "--event" || a === "--wait" || a === "--supersedes" || a === "--for" || own.includes(a)) {
       const missing = (a === "--event" || a === "--as" || a === "--supersedes" || a === "--for" || own.includes(a)) && args[i + 1]?.startsWith("--");
       (flags[a] ??= []).push(missing ? "" : args[++i] ?? "");
@@ -79,11 +86,19 @@ function parse(args: string[], own: string[] = []) {
   return { flags, rest };
 }
 
-function resolveTarget(id: string): Session {
-  const all = [...findClaude(id), ...findThreads(id).map((t) => t.session), ...findAgy(id)];
-  if (all.length === 1) return all[0];
+function resolveTarget(id: string, host?: Session["host"]): Session {
+  // Removing an archive from the picker must never redirect its prefix to a different conversation.
+  const all: Session[] = [];
+  if (!host || host === "claude-code") all.push(...findClaude(id));
+  if (!host || host === "codex") all.push(...findThreads(id, true).map((t) => t.session));
+  if (!host || host === "agy") all.push(...findAgy(id, true));
   if (all.length === 0) throw new Refused(`No session ${id}. Run: cross-agent list --all`, "no-session");
-  throw new Error(`${id} matches ${all.length} sessions; give more of the id.`);
+  if (all.length > 1) throw new Error(`${id} matches ${all.length} sessions; give more of the id.`);
+  const [to] = all;
+  if (host ? to.id !== id : !to.id.startsWith(id)) throw new Refused("Use a literal session id or prefix.", "no-session");
+  if (to.deleted) throw new Refused("This session was removed in Claude Desktop. Nothing was sent.", "no-session");
+  if (to.archived) throw new Refused(`This ${hostLabel[to.host]} session is archived. Restore it in the host before sending.`, "archived");
+  return to;
 }
 
 // A message that reaches a session as a plain user prompt names its sender in a first line.
@@ -127,9 +142,9 @@ function detach(args: string[], log: string): void {
 
 // A sandboxed sender may be unable to write the store; the message goes all the same.
 let recording = true;
-function claim(msgId: string, to: string, direct: boolean): boolean {
+function claim(msgId: string, to: string, direct: boolean, owner?: string): boolean {
   try {
-    return claimOutcome(msgId, { state: "pending", detail: "send is checking the session", to, pid: process.pid, sender: true, direct });
+    return claimOutcome(msgId, { state: "pending", detail: "send is checking the session", to, pid: process.pid, sender: true, direct }, owner);
   } catch {
     recording = false;
     return true;
@@ -156,6 +171,13 @@ async function send(args: string[]): Promise<number> {
   const json = !!flags["--json"];
   const wait = flags["--wait"];
   const replace = flags["--supersedes"];
+  const work = flags["--work"];
+  if (work && (work.length !== 1 || wait || flags["--reply"] || flags["--no-reply"] || flags["--as"] || flags["--event"])) {
+    const detail = "--work needs a session sender and cannot be repeated or combined with --as, --event, --wait, --reply or --no-reply.";
+    if (json) console.log(JSON.stringify({ state: "failed", detail }));
+    else console.error(detail);
+    return 2;
+  }
   if (replace && (replace.length !== 1 || !messageIdPattern.test(replace[0]) || flags["--as"] || flags["--event"] || wait)) {
     const detail = "--supersedes takes one message id and requires an ordinary session send, without --as, --event or --wait.";
     if (json) console.log(JSON.stringify({ state: "failed", detail }));
@@ -185,6 +207,8 @@ async function send(args: string[]): Promise<number> {
   const deadline = Date.now() + sendTimeoutMs;
   let event;
   let to: Session | undefined;
+  let from: Sender | undefined;
+  let owner: string | undefined;
   let msgId = flags["--id"]?.[0] ?? randomUUID();
   try {
     event = eventKey(flags);
@@ -194,33 +218,39 @@ async function send(args: string[]): Promise<number> {
     else console.error(detail);
     return 2;
   }
-  if (event) {
+  if (event || work) {
     let reserved;
     try {
       to = resolveTarget(id);
-      reserved = reserveEvent({ ...event, host: to.host, to: to.id }, false);
+      if (event) reserved = reserveEvent({ ...event, host: to.host, to: to.id }, false);
+      else {
+        from = detectSender(flags["--from-name"]?.[0]);
+        owner = requester(from);
+        if (from.id === to.id) throw new Error("That is this session; pick another one.");
+      }
     } catch (e) {
       const detail = (e as Error).message;
       if (json) console.log(JSON.stringify({ state: "failed", detail, ...(e instanceof Refused && { reason: e.reason }) }));
       else console.error(detail);
       return 1;
     }
-    msgId = reserved.outcome.messageId;
-    if (!reserved.created) {
+    if (reserved) msgId = reserved.outcome.messageId;
+    if (reserved && !reserved.created) {
       const previous = outcome(msgId) ?? reserved.outcome;
       const detail = previous.error ?? previous.detail ?? previous.state;
       if (json) console.log(JSON.stringify({ messageId: msgId, state: previous.state, detail, handledAt: previous.handledAt, reused: true }));
       else console.log(`Already recorded as ${msgId}. ${detail}`);
       return exitCode[previous.state];
     }
-  } else {
+  }
+  if (!event) {
     const why =
       !messageIdPattern.test(msgId) || (flags["--id"]?.length ?? 0) > 1
         ? "--id takes a lowercase UUID."
-        : !claim(msgId, id, !!wait)
+        : !claim(msgId, to?.id ?? id, !!wait, owner)
           ? `Message id ${msgId} is already taken. Check its status before doing anything else.`
-          : !recording && (flags["--id"] || wait || replace)
-            ? "A message with --id, --wait or --supersedes needs a writable cross-agent message store."
+          : !recording && (flags["--id"] || wait || replace || work)
+            ? "A message with --id, --wait, --work or --supersedes needs a writable cross-agent message store."
             : "";
     if (why) {
       if (json) console.log(JSON.stringify({ messageId: msgId, state: "failed", detail: why }));
@@ -231,7 +261,7 @@ async function send(args: string[]): Promise<number> {
   let step: Step;
   let refused = false;
   try {
-    step = await deliver(flags, id, words, msgId, deadline, (t) => (to = t), to);
+    step = await deliver(flags, id, words, msgId, deadline, (t) => (to = t), to, from);
   } catch (e) {
     refused = !(e instanceof UnconfirmedDelivery);
     step = { state: refused ? "failed" : "unknown", error: (e as Error).message, ...(e instanceof Refused && { reason: e.reason }) };
@@ -283,9 +313,7 @@ function roomDelivery(): Delivery {
     wait: (id, until) => waitForAnswer(id, { state: "unknown" }, until),
     async send(member, messageId, text, files) {
       try {
-        const to = sessions.get(member.id) ?? resolveTarget(member.id);
-        if (to.id !== member.id || to.host !== member.host)
-          throw new Refused("The selected session is no longer available.", "no-session");
+        const to = resolveTarget(member.id, member.host);
         const flags = { "--as": ["cross-agent room"], "--wait": ["0"], "--file": files };
         await deliver(flags, to.id, [text], messageId, Date.now() + sendTimeoutMs, () => {}, to);
       } catch (e) {
@@ -301,7 +329,7 @@ function roomDelivery(): Delivery {
 
 // Delivers the message, or hands it to a detached runner and waits for the runner's first step.
 // Throws when the message is refused before anything was sent.
-async function deliver(flags: Record<string, string[]>, id: string, words: string[], msgId: string, deadline: number, target: (to: Session) => void, resolved?: Session): Promise<Step> {
+async function deliver(flags: Record<string, string[]>, id: string, words: string[], msgId: string, deadline: number, target: (to: Session) => void, resolved?: Session, sender?: Sender): Promise<Step> {
   if (flags["--as"] && flags["--from-name"]) throw new Error("--as and --from-name both name the sender; give one.");
   const sentAt = new Date().toISOString();
   let text = words.join(" ");
@@ -310,7 +338,7 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
   target(to);
   if (flags["--with-history"] && to.host !== "codex")
     throw new Refused("--with-history requires a Codex thread. Nothing was sent.", "wait-unsupported");
-  const from: Sender = flags["--as"] ? { name: flags["--as"][0] || "cross-agent", bypass: () => !!detectSender().bypass?.() } : detectSender(flags["--from-name"]?.[0]);
+  const from: Sender = flags["--as"] ? { name: flags["--as"][0] || "cross-agent", bypass: () => !!detectSender().bypass?.() } : sender ?? detectSender(flags["--from-name"]?.[0]);
   if (from.id === to.id) throw new Error("That is this session; pick another one.");
   const origin = to.host === "codex" && !flags["--wait"] && from.id && from.host ? from.host + ":" + from.id : undefined;
   const supersedes = flags["--supersedes"]?.[0];
@@ -321,7 +349,7 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
       throw new Error("Only the original sending session can correct its own ordinary message to the same Codex thread.");
     if (!text.trim()) throw new Error("A correction needs the new instruction.");
   }
-  const progress = to.host === "codex" && !flags["--wait"] ? { sentAt, supersedes } : undefined;
+  const progress = (to.host === "codex" && !flags["--wait"]) || flags["--work"] ? { sentAt, supersedes } : undefined;
   note(msgId, { state: "pending", detail: "send is checking the session", to: to.id, host: to.host, pid: process.pid, sender: true, origin, progress });
   // A stopped session is listed from its transcript; one whose process runs is reached through its inbox.
   const headless = to.host === "claude-code" && "transcript" in to.native;
@@ -352,7 +380,8 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
     source = receipt(to.host === "agy" ? agyTranscript(to) : claudeTranscript(to));
     recordOutcome(msgId, { state: "pending", receipt: source, pid: process.pid, sender: true });
   }
-  const reply = question === "visible" ? null : flags["--wait"] ? instruction(source) : flags["--no-reply"]
+  const reply = flags["--work"] ? `Report the work result to the sender: ${command} ack ${msgId} --result <${workResults.join("|")}> --note "<short evidence>"`
+    : question === "visible" ? null : flags["--wait"] ? instruction(source) : flags["--no-reply"]
     ? null
     : flags["--reply"]?.[0] ??
       (!from.id ? null : `To reply: ${command} send ${from.id} "<text>"\nAfter finishing work it asks for: ${command} ack ${msgId} --result <${workResults.join("|")}>`);
@@ -479,7 +508,12 @@ async function runJob<J>(
   status({ state: "pending", detail: "the runner is starting the session; it runs the message once the session is up" });
   try {
     const job = JSON.parse(readFileSync(join(dir, "job.json"), "utf8")) as J;
-    const completed = await work(job, status, log, (queue) => beginHandoff(msgId, queue));
+    const completed = await work(job, status, log, (queue) => {
+      // A session can be archived while a runner is waiting for its turn.
+      const target = readOutcome(msgId);
+      if (target?.host && !target.handledAt) resolveTarget(target.to, target.host);
+      return beginHandoff(msgId, queue);
+    });
     if (completed === "queued") {
       await reconcile(msgId);
       return 0;
@@ -489,7 +523,7 @@ async function runJob<J>(
     return 0;
   } catch (e) {
     const lost = e instanceof UnconfirmedDelivery;
-    keep({ state: lost ? "unknown" : "failed", error: (e as Error).message, progress: startedAt && !lost ? turnOver(true) : undefined });
+    keep({ state: lost ? "unknown" : "failed", error: (e as Error).message, ...(e instanceof Refused && { reason: e.reason }), progress: startedAt && !lost ? turnOver(true) : undefined });
     if (e instanceof UnconfirmedDelivery) await reconcile(msgId);
     log(`failed: ${(e as Error).message}`);
     return 1;
@@ -541,6 +575,7 @@ function status(args: string[]): number {
   }
   const { pid, sender, queue, receipt, claudeInbox, direct, dispatching, origin, noticeTurn, progress, withdrawn, ...out } = o;
   const seen = receiptFacts(o);
+  collected(o, detectSender);
   const facts = [
     `delivery ${seen.delivery}, turn ${seen.turn}, handling ${seen.handling}, work ${seen.work}${o.work?.note ? `: ${o.work.note}` : ""}`,
     progress?.sentAt && `sent ${progress.sentAt}`,
@@ -604,13 +639,14 @@ async function list(args: string[]): Promise<number> {
     return sessionKey === rootKey || sessionKey.startsWith(rootKey + sep);
   };
   const limit = flags["--all"] ? 500 : 15;
-  const sessions = [...listClaude(limit, inFolder), ...listCodex(limit, inFolder), ...(await listAgy(limit, inFolder))];
+  const include = !!flags["--include-archived"];
+  const sessions = [...listClaude(limit, inFolder, include), ...listCodex(limit, inFolder, include), ...(await listAgy(limit, inFolder, include))];
   if (flags["--json"]) {
     console.log(JSON.stringify(sessions, null, 2));
     return 0;
   }
   for (const s of sessions)
-    console.log(`${s.id}  ${s.host.padEnd(11)}  ${s.state.padEnd(5)}  ${(s.lastActive ?? "-").slice(0, 16)}  ${s.name ?? "(untitled)"}  [${s.folder}]`);
+    console.log(`${s.id}  ${s.host.padEnd(11)}  ${s.state.padEnd(5)}${s.archived ? "  [archived]" : ""}  ${(s.lastActive ?? "-").slice(0, 16)}  ${s.name ?? "(untitled)"}  [${s.folder}]`);
   return 0;
 }
 
@@ -635,6 +671,7 @@ export async function main(argv: string[]): Promise<number> {
     if (cmd === "mesh-host") return await hostAction(args, roomDelivery());
     if (cmd === "room") return await roomCommand(args, roomDelivery());
     if (cmd === "self") return self(args);
+    if (cmd === "work") return await showWork(detectSender(), args);
     if (cmd === "status") return status(args);
     if (cmd === "inbox") return inbox(parse(args));
     if (cmd === "ack") return await acknowledge(parse(args, ["--result", "--note"]));

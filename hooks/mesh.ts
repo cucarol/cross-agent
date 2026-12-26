@@ -1,5 +1,6 @@
 import type { EngineInterface, Register } from "claude-code";
 import { authored } from "./authored.ts";
+import { workNotice } from "./work.ts";
 
 type Choice = { name: string; room: string };
 type Channel = { id: string; host: string; enabled: boolean };
@@ -228,8 +229,12 @@ export const register: Register = (on) => {
 
   on("prompt.submit", async ($, e, next) => {
     const at = active;
-    const words = at && authored(e);
-    if (!at || !words) return next(e);
+    if (!at) {
+      const note = await workNotice($, e).catch(() => undefined);
+      return next(note ? { ...e, context: [...(e.context ?? []), note] } : e);
+    }
+    const words = authored(e);
+    if (!words) return next(e);
     const adjusting = editing;
     const prior = last;
     let done = () => {};

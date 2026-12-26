@@ -3,10 +3,11 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { homedir } from "node:os";
-import { delimiter, join, resolve } from "node:path";
+import { delimiter, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { agentEnv } from "./agent-env.ts";
 import { advanceThroughCompleteLines, type TranscriptCursor } from "./answers.ts";
+import { desktopSessions, type DesktopSessions } from "./claude-desktop.ts";
 import type { TurnTimes } from "./turn-result.ts";
 import { takeTurn } from "./turns.ts";
 import { type Outgoing, Refused, type SendResult, type Session, UnconfirmedDelivery } from "./types.ts";
@@ -150,7 +151,8 @@ function readTranscriptInfo(file: string, size: number): TranscriptInfo {
   return info;
 }
 
-type Transcript = { sessionId: string; file: string; mtime: number; configDir: string };
+// copied: another account's config folder has a session with the same id.
+type Transcript = { sessionId: string; file: string; mtime: number; configDir: string; copied?: true };
 
 function transcripts(): Transcript[] {
   const out: Transcript[] = [];
@@ -173,66 +175,100 @@ function transcripts(): Transcript[] {
     }
   }
   // One session can have a transcript in two project folders (a folder reached by two paths); the newest one counts.
-  const seen = new Set<string>();
-  return out.sort((x, y) => y.mtime - x.mtime).filter((t) => !seen.has(t.sessionId) && !!seen.add(t.sessionId));
+  const seen = new Map<string, Transcript>();
+  for (const t of out.sort((x, y) => y.mtime - x.mtime)) {
+    const newest = seen.get(t.sessionId);
+    if (!newest) seen.set(t.sessionId, t);
+    else if (newest.configDir !== t.configDir) newest.copied = true;
+  }
+  return [...seen.values()];
 }
 
-function runningSession(r: Record, title: () => string | undefined): Session {
-  const t = r.statusUpdatedAt ?? r.updatedAt ?? r.startedAt;
+// Desktop stops the process on archive. The CLI/SDK can mark a live session,
+// and sending a prompt would clear that mark. Each archive is independent.
+function archiveFlag(t: Transcript | undefined, desktop: DesktopSessions, live = false): boolean | undefined {
+  if (!t) return;
+  const app = t.copied ? undefined : desktop.archived.get(t.sessionId);
+  if (app && !live) return true;
+  const file = join(dirname(t.file), t.sessionId, "archived.json");
+  if (existsSync(file)) {
+    try {
+      const mark = JSON.parse(readFileSync(file, "utf8"))?.archived;
+      if (typeof mark === "boolean") return mark;
+    } catch { /* Only a complete record establishes the CLI state. */ }
+  }
+  return app === false ? false : undefined;
+}
+
+function runningSession(r: Record, all: Transcript[], desktop: DesktopSessions): Session {
+  const t = all.find(x => x.sessionId === r.sessionId && samePath(x.configDir) === samePath(r.configDir));
+  const archived = archiveFlag(t, desktop, true);
+  const time = r.statusUpdatedAt ?? r.updatedAt ?? r.startedAt;
   return {
     id: r.sessionId,
     host: "claude-code",
-    name: r.name || title() || null,
+    name: r.name || (t && transcriptInfo(t.file).title) || null,
     folder: r.cwd,
     state: !r.messagingSocketPath ? "alive" : r.status === "idle" || r.status === "busy" ? r.status : "alive",
-    lastActive: t ? new Date(t).toISOString() : null,
+    ...(archived !== undefined && { archived }),
+    lastActive: time ? new Date(time).toISOString() : null,
     native: r,
   };
 }
 
 // A session whose process has stopped has no inbox, but `claude -p --resume` can run its next turn.
-function stoppedSession(t: Transcript, info: ReturnType<typeof transcriptInfo>): Session {
+// The app's record does not name a config folder, so it says nothing about an id that two of them have.
+function stoppedSession(t: Transcript, desktop: DesktopSessions, archived: boolean | undefined): Session {
+  const deleted = !t.copied && t.mtime < (desktop.deletedAt.get(t.sessionId) ?? 0);
+  const info = deleted ? {} : transcriptInfo(t.file);
   return {
     id: t.sessionId,
     host: "claude-code",
     name: info.title || null,
     folder: info.cwd ?? "",
     state: "stopped",
+    ...(archived !== undefined && { archived }),
+    ...(deleted && { deleted: true }),
     lastActive: new Date(t.mtime).toISOString(),
     native: { transcript: t.file, configDir: t.configDir, ...info },
   };
 }
 
-const titleOf = (all: Transcript[], id: string) => () => {
-  const t = all.find((x) => x.sessionId === id);
-  return t && transcriptInfo(t.file).title;
-};
-
 // Running sessions, then the `limit` most recently active stopped ones.
-export function listClaude(limit: number, inFolder: (f: string) => boolean): Session[] {
+export function listClaude(limit: number, inFolder: (f: string) => boolean, includeArchived = false): Session[] {
   const running = liveRecords();
   const all = transcripts();
-  const out = running.filter((r) => inFolder(r.cwd)).map((r) => runningSession(r, titleOf(all, r.sessionId)));
+  const desktop = desktopSessions();
+  const out = running.filter((r) => inFolder(r.cwd)).map((r) => runningSession(r, all, desktop))
+    .filter((s) => includeArchived || !s.archived);
   const ids = new Set(running.map((r) => r.sessionId));
   let stopped = 0;
   for (const t of all) {
     if (stopped >= limit) break;
     if (ids.has(t.sessionId)) continue;
-    const info = transcriptInfo(t.file);
-    if (!inFolder(info.cwd ?? "")) continue;
-    out.push(stoppedSession(t, info));
+    const archived = archiveFlag(t, desktop);
+    if (!includeArchived && archived) continue;
+    const session = stoppedSession(t, desktop, archived);
+    if (session.deleted || !inFolder(session.folder)) continue;
+    out.push(session);
     stopped++;
   }
   return out;
 }
 
+// Every match, archived ones too, so a prefix never comes to mean another session once one is archived.
 export function findClaude(prefix: string): Session[] {
-  const running = liveRecords();
   const all = transcripts();
-  const out = running.filter((r) => r.sessionId.startsWith(prefix)).map((r) => runningSession(r, titleOf(all, r.sessionId)));
+  const running = liveRecords();
   const ids = new Set(running.map((r) => r.sessionId));
-  for (const t of all) if (t.sessionId.startsWith(prefix) && !ids.has(t.sessionId)) out.push(stoppedSession(t, transcriptInfo(t.file)));
-  return out;
+  const live = running.filter((r) => r.sessionId.startsWith(prefix));
+  const stopped = all.filter((t) => t.sessionId.startsWith(prefix) && !ids.has(t.sessionId));
+  if (!live.length && !stopped.length) return [];
+  const desktop = desktopSessions();
+  return [
+    ...live.map((r) => runningSession(r, all, desktop)),
+    ...stopped.map((t) => stoppedSession(t, desktop, archiveFlag(t, desktop))),
+  ];
 }
 
 // The key file is named after the sha256 of the inbox path as Claude Code canonicalises it, which

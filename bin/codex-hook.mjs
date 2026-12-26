@@ -3,6 +3,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { notice } from "./work-notice.mjs";
 
 async function run() {
   const input = JSON.parse(readFileSync(0, "utf8"));
@@ -11,12 +12,17 @@ async function run() {
     /^Message from cross-agent room, sent with cross-agent:\n\nShared discussion ([a-f0-9-]{36}) · #(\d+) via /.exec(
       input.prompt,
     );
-  if (input.hook_event_name === "UserPromptSubmit" && !room && !input.prompt?.startsWith("Queued note.")) return;
+  if (input.agent_id || input.agent_type || !["UserPromptSubmit", "PostToolUse"].includes(input.hook_event_name)) return;
   if (!existsSync(join(homedir(), ".cross-agent", "ledger.sqlite"))) return;
+  if (input.hook_event_name === "UserPromptSubmit" && !room && !input.prompt?.startsWith("Queued note.")) {
+    const additionalContext = await notice("codex", input.session_id);
+    if (additionalContext) return { hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext } };
+    return;
+  }
   const cli = fileURLToPath(new URL("./cross-agent.mjs", import.meta.url)).replaceAll("\\", "/");
   const { usePassiveLedger } = await import("../src/store.ts");
   usePassiveLedger();
-  if (room && !input.agent_id && !input.agent_type) {
+  if (room) {
     const { database, readOutcome, messageIdPattern } = await import("../src/store.ts");
     const { unchanged } = await import("../src/codex-inbox.ts");
     if (!messageIdPattern.test(room[1])) return;
@@ -41,7 +47,7 @@ async function run() {
     return;
   }
   const { reminder } = await import("../src/codex-inbox.ts");
-  const additionalContext = reminder(input, `node "${cli}"`);
+  const additionalContext = reminder(input, `node "${cli}"`) ?? await notice("codex", input.session_id);
   if (additionalContext) return { hookSpecificOutput: { hookEventName: input.hook_event_name, additionalContext } };
 }
 

@@ -1,6 +1,6 @@
 {
   "name": "cross-agent",
-  "version": "0.10.0",
+  "version": "0.11.0",
   "description": "Send a message or start a discussion in existing Claude Code, Codex and Antigravity sessions on this computer.",
   "author": {
     "name": "cucarol"
