@@ -7,6 +7,7 @@ import { delimiter, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { agentEnv } from "./agent-env.ts";
 import { advanceThroughCompleteLines, type TranscriptCursor } from "./answers.ts";
+import type { TurnTimes } from "./turn-result.ts";
 import { takeTurn } from "./turns.ts";
 import { type Outgoing, Refused, type SendResult, type Session, UnconfirmedDelivery } from "./types.ts";
 import { replaceFile, type Step } from "./store.ts";
@@ -315,9 +316,10 @@ export async function sendClaude(o: Outgoing): Promise<SendResult> {
   let possibleHold = false;
   for (;;) {
     const seen = claudeReceipt(inbox, o.msgId, preview);
-    if (seen === "similar") possibleHold = true;
-    if (seen === "delivered") return { note: `the ${r.status === "busy" ? "busy" : "idle"} session recorded this message` };
-    if (seen === "held") return { state: "held", note: "the session holds the message until the user approves it there", claudeInbox: inbox };
+    if (seen?.state === "similar") possibleHold = true;
+    if (seen?.state === "delivered")
+      return { note: `the ${r.status === "busy" ? "busy" : "idle"} session recorded this message`, claudeInbox: inbox, turn: seen.turn };
+    if (seen?.state === "held") return { state: "held", note: "the session holds the message until the user approves it there", claudeInbox: inbox };
     if (Date.now() >= until) break;
     await new Promise((resolve) => setTimeout(resolve, 100));
   }
@@ -354,11 +356,14 @@ function transcriptFile(r: Record): string {
 
 const fileSize = (f: string) => (existsSync(f) ? statSync(f).size : 0);
 
+type Seen = { state: "delivered"; turn: TurnTimes } | { state: "held" | "similar" };
+
 // Busy sessions record a peer input as a queued_command attachment when Claude takes it.
 // The earlier enqueue preview has no peer id and cannot confirm delivery.
-export function claudeReceipt(cursor: TranscriptCursor, id: string, preview?: { name: string; first: string }): "delivered" | "held" | "similar" | undefined {
+// The cursor stops right after the entry found, where claudeTurn goes on reading.
+export function claudeReceipt(cursor: TranscriptCursor, id: string, preview?: { name: string; first: string }): Seen | undefined {
   try {
-    return advanceThroughCompleteLines(cursor, (line) => {
+    return advanceThroughCompleteLines<Seen>(cursor, (line) => {
       if (!line.includes(id) && !(preview && line.includes("Held peer message"))) return;
       let entry;
       try {
@@ -370,16 +375,61 @@ export function claudeReceipt(cursor: TranscriptCursor, id: string, preview?: { 
       const queued = entry?.type === "attachment" && entry.attachment?.type === "queued_command";
       const origin = queued ? entry.attachment.origin : entry?.origin;
       const matches = origin?.kind === "peer" && origin.msg_id === id;
-      if ((entry?.type === "user" || queued) && matches) return "delivered";
+      if ((entry?.type === "user" || queued) && matches) {
+        const at = typeof entry.timestamp === "string" ? entry.timestamp : undefined;
+        // A message that opens a turn is its first entry. One taken on the way joins a turn already running.
+        return { state: "delivered", turn: { ...(entry.promptId && { id: entry.promptId }), ...(at && { ...(!queued && { startedAt: at }), enteredAt: at }) } };
+      }
       if (entry?.type === "system" && typeof entry.content === "string" && entry.content.startsWith("Held peer message")) {
-        if (matches && !entry.content.includes("finishes starting up")) return "held";
-        if (preview && !entry.origin?.msg_id && similarPreview(entry.content, preview.name, preview.first)) return "similar";
+        if (matches && !entry.content.includes("finishes starting up")) return { state: "held" };
+        if (preview && !entry.origin?.msg_id && similarPreview(entry.content, preview.name, preview.first)) return { state: "similar" };
       }
     });
   } catch (e) {
     if (!(e as NodeJS.ErrnoException).syscall) throw new UnconfirmedDelivery((e as Error).message);
     return;
   }
+}
+
+const interrupted = /^\[Request interrupted by user(?: for tool use)?\]$/;
+const turnEntry = /"stop_reason"|"origin"|"stop_hook_summary"|"turn_duration"|\[Request interrupted by user/;
+
+// What became of the turn that took a message, read from the entry after the message on. A closing reply
+// ends a turn unless a Stop hook sends Claude on, so the end counts once a later entry or an idle session
+// confirms it. A turn that stopped with no such record is lost, never finished.
+export function claudeTurn(entered: TranscriptCursor, sessionId: string, turn: TurnTimes): TurnTimes {
+  let last: TurnTimes | undefined;
+  let worked = false;
+  const closed = advanceThroughCompleteLines<TurnTimes>({ ...entered }, (line) => {
+    if (!turnEntry.test(line)) return;
+    let e;
+    try {
+      e = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (e?.isSidechain) return;
+    const at = typeof e?.timestamp === "string" ? { endedAt: e.timestamp } : { endedAt: new Date().toISOString() };
+    if (e?.type === "assistant") {
+      const stop = e.message?.stop_reason;
+      worked = true;
+      last = e.isApiErrorMessage ? { ...at, aborted: true } : stop && stop !== "tool_use" && stop !== "pause_turn" ? at : undefined;
+    } else if (e?.type === "user") {
+      // Prompts taken together share one turn. After any work, a new prompt means the turn is over.
+      if (e.origin?.kind) return last ?? (worked ? { lost: true } : undefined);
+      const content = e.message?.content;
+      const text = typeof content === "string" ? content : content?.length === 1 ? content[0]?.text : undefined;
+      if (typeof text === "string" && interrupted.test(text)) return { ...at, aborted: true };
+    } else if (e?.type === "system" && last) {
+      if (e.subtype === "turn_duration" || (e.subtype === "stop_hook_summary" && (e.preventedContinuation || !e.hookErrors?.length))) return last;
+    }
+  });
+  if (closed) return { ...turn, ...closed };
+  const live = liveRecords().find((r) => r.sessionId === sessionId);
+  if (last && live?.status !== "busy") return { ...turn, ...last };
+  // The host marks a session idle again when its turn is over.
+  const over = !live || (live.status === "idle" && !!turn.enteredAt && (live.statusUpdatedAt ?? 0) > Date.parse(turn.enteredAt));
+  return over ? { ...turn, lost: true } : turn;
 }
 
 // The warning names the sender as it claimed itself and previews the body's first line, shortened.

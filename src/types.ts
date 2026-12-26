@@ -1,4 +1,5 @@
 import type { TranscriptCursor } from "./answers.ts";
+import type { TurnTimes } from "./turn-result.ts";
 
 export type Host = "claude-code" | "codex" | "agy";
 
@@ -42,4 +43,4 @@ export class Refused extends Error {
 export class UnconfirmedDelivery extends Error {}
 
 // held: the session took the message but keeps it from its agent until the user approves it there.
-export type SendResult = { note: string; state?: "held" | "queued" | "unknown"; claudeInbox?: TranscriptCursor };
+export type SendResult = { note: string; state?: "held" | "queued" | "unknown"; claudeInbox?: TranscriptCursor; turn?: TurnTimes };

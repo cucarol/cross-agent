@@ -7,6 +7,7 @@ import { pathToFileURL } from "node:url";
 import type { Receipt, TranscriptCursor } from "./answers.ts";
 import type { Host } from "./types.ts";
 import type { TurnTimes } from "./turn-result.ts";
+import type { Work } from "./receipt-facts.ts";
 
 export const storeRoot = join(homedir(), ".cross-agent", "messages");
 export const messageIdPattern = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
@@ -64,6 +65,7 @@ export type Step = {
   receipt?: Receipt;
   claudeInbox?: TranscriptCursor;
   answer?: string;
+  withdrawn?: true;
 };
 export type Outcome = Step & {
   messageId: string;
@@ -74,6 +76,7 @@ export type Outcome = Step & {
   program?: string;
   event?: string;
   handledAt?: string;
+  work?: Work;
   direct?: boolean;
   dispatching?: boolean;
   at: string;
@@ -246,7 +249,15 @@ export function claimOutcome(id: string, initial: Initial): boolean {
   return change(() => reserveMessage(id, initial));
 }
 
-const handledEarly = { state: "done", detail: "the recipient handled the event before delivery" } as const;
+const handledEarly = { state: "done", detail: "the recipient handled the event before delivery", withdrawn: true } as const;
+export const roundReplaced = {
+  state: "aborted", reason: "round-replaced", detail: "the user replaced this question before it was delivered", withdrawn: true,
+} as const;
+
+// The user moved this question's round out of the discussion.
+export function wasReplaced(id: string): boolean {
+  return !!database().prepare("SELECT 1 FROM room_rounds, json_each(data, '$.was.requests') WHERE value ->> '$.messageId' = ?").get(id);
+}
 
 // Either side can arrive first. A receipt and a send use the same recipient-scoped address.
 export function reserveEvent(a: Address, handled: boolean): { created: boolean; outcome: Outcome } {
@@ -268,21 +279,22 @@ export function reserveEvent(a: Address, handled: boolean): { created: boolean; 
   });
 }
 
-export function markHandled(id: string, host: Host, to: string): Outcome {
+// The first acknowledgement keeps its time. A later report replaces the earlier one, as work moves on.
+export function markHandled(id: string, host: Host, to: string, work?: Omit<Work, "at">): Outcome {
   return change(() => {
     const o = stored(id);
     if (!o || o.host !== host || o.to !== to) throw new Error("Only the receiving session can acknowledge this message.");
     if (o.direct || o.receipt) throw new Error("This message needs a direct answer. Follow its reply instructions.");
     if (o.state === "failed" || o.state === "held") throw new Error("This message has not reached the recipient.");
-    if (o.handledAt) return o;
+    if (o.handledAt && !work) return o;
     const now = new Date().toISOString();
-    return save({ ...o, at: now, handledAt: now });
+    return save({ ...o, at: now, handledAt: o.handledAt ?? now, ...(work && { work: { ...work, at: now } }) });
   });
 }
 
 // Check after any wait for the host. A crash after this point has an uncertain delivery.
 export function beginHandoff(id: string, queue?: Queued): boolean {
-  return change((db) => {
+  return change(() => {
     const o = stored(id);
     if (!o) throw new Error("No record for the pending message.");
     if (o.handledAt) {
@@ -290,9 +302,9 @@ export function beginHandoff(id: string, queue?: Queued): boolean {
       save({ ...rest, ...handledEarly, at: new Date().toISOString() });
       return false;
     }
-    if (db.prepare("SELECT 1 FROM room_rounds, json_each(data, '$.was.requests') WHERE value ->> '$.messageId' = ?").get(id)) {
+    if (wasReplaced(id)) {
       const { pid, sender, dispatching, queue, ...rest } = o;
-      save({ ...rest, state: "aborted", reason: "round-replaced", detail: "the user replaced this question before it was delivered", at: new Date().toISOString() });
+      save({ ...rest, ...roundReplaced, at: new Date().toISOString() });
       return false;
     }
     save({ ...o, queue, dispatching: true, at: new Date().toISOString() });
@@ -323,6 +335,7 @@ export function recordOutcome(id: string, step: Initial): Outcome {
       event: prev?.event,
       direct: prev?.direct ?? step.direct,
       handledAt: prev?.handledAt,
+      work: prev?.work,
       at: new Date().toISOString(),
     };
     if (!step.answer && prev?.receipt && !step.receipt) next.receipt = prev.receipt;
@@ -336,6 +349,16 @@ export function recordOutcome(id: string, step: Initial): Outcome {
       }
     }
     return save(next);
+  });
+}
+
+// What the host shows about the turn that took this message. It changes neither the state nor a receipt,
+// so it can still be added once an answer has settled both. The cursor stays until the turn is over.
+export function recordTurn(id: string, turn: TurnTimes, claudeInbox?: TranscriptCursor): Outcome {
+  return change(() => {
+    const o = stored(id);
+    if (!o) throw new Error("No record for this message.");
+    return save({ ...o, claudeInbox, progress: { ...o.progress, turn }, at: new Date().toISOString() });
   });
 }
 

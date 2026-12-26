@@ -9,6 +9,7 @@ import { type ClaudeJob, claudeTranscript, claudeEntrypoint, claudeExe, claudeLo
 import { type CodexJob, deliverCodex, findThreads, listCodex } from "./codex.ts";
 import { acknowledge, eventKey, inbox, messageIdPattern, outcome, withdraw } from "./receipts.ts";
 import { hostAction } from "./mesh-host.ts";
+import { receiptFacts, workResults } from "./receipt-facts.ts";
 import { roomCommand, roomUsage } from "./room-command.ts";
 import type { Delivery } from "./rooms.ts";
 import { detectSender } from "./sender.ts";
@@ -44,15 +45,17 @@ ${roomUsage}
 
   cross-agent status <message id> [--json]
       What became of a message sent in the last 7 days: pending, waiting, started, queued,
-      delivered, done, aborted, unknown, held or failed.
+      delivered, done, aborted, unknown, held or failed. --json adds receipt: {delivery, turn, handling, work}.
+      A turn that ended without an acknowledgement reads turn "ended", handling "unacknowledged", work "unreported".
 
   cross-agent inbox [--for <message id>] [--json]
       List ordinary cross-agent messages still queued for this Codex thread. Fetching keeps them queued.
       --for also checks a current note for an explicit correction, even after the correction left the queue.
 
-  cross-agent ack <message id> [--json]
-  cross-agent ack --as <program> --event <key> [--json]
+  cross-agent ack <message id> [--result completed|partial|blocked|declined [--note <text>]] [--json]
+  cross-agent ack --as <program> --event <key> [--result ...] [--json]
       Only the receiver can acknowledge a handled message or retire a superseded one.
+      --result tells the sender what became of the work. Ack again with a new result when it changes.
       Withdraw a waiting copy where supported. Direct questions require their answer.
 
   cross-agent self [--json]
@@ -60,15 +63,16 @@ ${roomUsage}
 
 const hostLabel = { "claude-code": "Claude Code", codex: "Codex", agy: "Antigravity" } as const;
 const binPath = fileURLToPath(new URL("../bin/cross-agent.mjs", import.meta.url));
+const command = `node "${binPath.replaceAll("\\", "/")}"`;
 
-function parse(args: string[]) {
+function parse(args: string[], own: string[] = []) {
   const flags: Record<string, string[]> = {};
   const rest: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "--all" || a === "--json" || a === "--no-reply" || a === "--with-history") (flags[a] ??= []).push("1");
-    else if (a === "--file" || a === "--from-name" || a === "--as" || a === "--folder" || a === "--reply" || a === "--id" || a === "--event" || a === "--wait" || a === "--supersedes" || a === "--for") {
-      const missing = (a === "--event" || a === "--as" || a === "--supersedes" || a === "--for") && args[i + 1]?.startsWith("--");
+    else if (a === "--file" || a === "--from-name" || a === "--as" || a === "--folder" || a === "--reply" || a === "--id" || a === "--event" || a === "--wait" || a === "--supersedes" || a === "--for" || own.includes(a)) {
+      const missing = (a === "--event" || a === "--as" || a === "--supersedes" || a === "--for" || own.includes(a)) && args[i + 1]?.startsWith("--");
       (flags[a] ??= []).push(missing ? "" : args[++i] ?? "");
     } else rest.push(a);
   }
@@ -244,6 +248,7 @@ async function send(args: string[]): Promise<number> {
         state: step.state,
         detail,
         ...step.progress,
+        receipt: receiptFacts(step),
         ...(step.answer && { answer: step.answer }),
         ...(step.reason && { reason: step.reason }),
       }),
@@ -350,7 +355,7 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
   const reply = question === "visible" ? null : flags["--wait"] ? instruction(source) : flags["--no-reply"]
     ? null
     : flags["--reply"]?.[0] ??
-      (!from.id ? null : `To reply: node "${binPath.replaceAll("\\", "/")}" send ${from.id} "<text>"`);
+      (!from.id ? null : `To reply: ${command} send ${from.id} "<text>"\nAfter finishing work it asks for: ${command} ack ${msgId} --result <${workResults.join("|")}>`);
   const stamp = origin ? ` at ${sentAt}` + (supersedes ? ` (supersedes ${supersedes})` : "") : undefined;
   const o: Outgoing = { to, from, body: composeBody(text, from, to.host !== "claude-code" || headless, files, reply, stamp), files, msgId };
   const log = join(dir, "log.txt");
@@ -360,7 +365,7 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
     return { state: "done", detail: "the recipient handled the event before delivery" };
   };
   const sent = (r: SendResult): Step => {
-    const step: Step = { state: r.state ?? "delivered", detail: r.note, claudeInbox: r.claudeInbox };
+    const step: Step = { state: r.state ?? "delivered", detail: r.note, claudeInbox: r.claudeInbox, progress: r.turn && { turn: r.turn } };
     note(msgId, { ...step, to: to.id, host: to.host });
     return step;
   };
@@ -416,7 +421,7 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
     } satisfies AgyJob);
   }
 
-  const check = origin && recording ? `Queued note. Check for later decisions before acting: node "${binPath.replaceAll("\\", "/")}" inbox --for ${msgId} --json` : undefined;
+  const check = origin && recording ? `Queued note. Check for later decisions before acting: ${command} inbox --for ${msgId} --json` : undefined;
   return run("_codex-run", { msgId, threadId: to.id, check, question, text: o.body, images: files.filter(isImage), program: flags["--as"]?.[0] } satisfies CodexJob);
 }
 
@@ -436,7 +441,7 @@ function logger(): (s: string) => void {
 async function reconcile(id: string) {
   try {
     const o = readOutcome(id);
-    if (o?.handledAt && (await withdraw(o))) return readOutcome(id);
+    if (o && (await withdraw(o))) return readOutcome(id);
   } catch (e) {
     logger()(`could not confirm removal: ${(e as Error).message}`);
   }
@@ -463,11 +468,14 @@ async function runJob<J>(
       log(`the record of the ${s.state} step was not written: ${(e as Error).message}`);
     }
   };
+  let startedAt: string | undefined;
   const status = (s: Step) => {
+    if (s.state === "started") s = { ...s, progress: { turn: { startedAt: (startedAt ??= new Date().toISOString()) } } };
     // Publish the queue handoff just once. A status reader may already have stored its answer by the time work returns.
     keep(s.state === "queued" ? s : { ...s, pid: process.pid });
     log(JSON.stringify(s));
   };
+  const turnOver = (aborted?: true) => ({ turn: { startedAt, endedAt: new Date().toISOString(), aborted } });
   status({ state: "pending", detail: "the runner is starting the session; it runs the message once the session is up" });
   try {
     const job = JSON.parse(readFileSync(join(dir, "job.json"), "utf8")) as J;
@@ -476,11 +484,12 @@ async function runJob<J>(
       await reconcile(msgId);
       return 0;
     }
-    keep({ state: "done", detail: "the receiving turn ended. Turn completion alone does not confirm the work was performed", ...(typeof completed === "object" ? completed : {}) });
+    keep({ state: "done", detail: "the receiving turn ended. Turn completion alone does not confirm the work was performed", progress: turnOver(), ...(typeof completed === "object" ? completed : {}) });
     removeMessage(dir);
     return 0;
   } catch (e) {
-    keep({ state: e instanceof UnconfirmedDelivery ? "unknown" : "failed", error: (e as Error).message });
+    const lost = e instanceof UnconfirmedDelivery;
+    keep({ state: lost ? "unknown" : "failed", error: (e as Error).message, progress: startedAt && !lost ? turnOver(true) : undefined });
     if (e instanceof UnconfirmedDelivery) await reconcile(msgId);
     log(`failed: ${(e as Error).message}`);
     return 1;
@@ -514,6 +523,8 @@ async function waitForAnswer(id: string, first: Step, until: number): Promise<St
       break;
     await new Promise((resolve) => setTimeout(resolve, Math.min(350, until - Date.now())));
   }
+  // The loop skips the turn. Look once more for what the caller reports.
+  if (step.claudeInbox) step = outcome(id) ?? step;
   return step;
 }
 
@@ -528,8 +539,10 @@ function status(args: string[]): number {
     console.error(`No message ${rest[0]} in the last 7 days. send prints the id of each message it takes.`);
     return 1;
   }
-  const { pid, sender, queue, receipt, claudeInbox, direct, dispatching, origin, noticeTurn, progress, ...out } = o;
+  const { pid, sender, queue, receipt, claudeInbox, direct, dispatching, origin, noticeTurn, progress, withdrawn, ...out } = o;
+  const seen = receiptFacts(o);
   const facts = [
+    `delivery ${seen.delivery}, turn ${seen.turn}, handling ${seen.handling}, work ${seen.work}${o.work?.note ? `: ${o.work.note}` : ""}`,
     progress?.sentAt && `sent ${progress.sentAt}`,
     progress?.queuedAt && `queued ${progress.queuedAt}`,
     progress?.fetchedAt && `inbox fetched ${progress.fetchedAt}`,
@@ -540,8 +553,8 @@ function status(args: string[]): number {
     progress?.reviewReplacement && `cannot confirm replacement ${progress.reviewReplacement}, check the latest decision`,
     o.handledAt && `recipient acknowledged handling ${o.handledAt}`,
   ].filter(Boolean);
-  console.log(flags["--json"] ? JSON.stringify({ ...out, ...progress }) :
-    (o.answer ?? `${o.state}: ${o.error ?? o.detail ?? ""}${facts.length ? " [" + facts.join(", ") + "]" : ""}`));
+  console.log(flags["--json"] ? JSON.stringify({ ...out, ...progress, receipt: seen }) :
+    (o.answer ?? `${o.state}: ${o.error ?? o.detail ?? ""} [${facts.join(", ")}]`));
   return 0;
 }
 
@@ -624,7 +637,7 @@ export async function main(argv: string[]): Promise<number> {
     if (cmd === "self") return self(args);
     if (cmd === "status") return status(args);
     if (cmd === "inbox") return inbox(parse(args));
-    if (cmd === "ack") return await acknowledge(parse(args));
+    if (cmd === "ack") return await acknowledge(parse(args, ["--result", "--note"]));
     if (cmd === "send") return await send(args);
     console.log(usage);
     return cmd ? 2 : 0;

@@ -1,12 +1,13 @@
 import { join } from "node:path";
 import { waitingForAgy, withdrawAgy } from "./agy.ts";
 import { readAnswer, type Receipt } from "./answers.ts";
-import { claudeReceipt } from "./claude.ts";
+import { claudeReceipt, claudeTurn } from "./claude.ts";
 import { CodexQueue } from "./codex-queue.ts";
 import { removeQueued } from "./codex.ts";
 import { currentNote, noteInfo, pendingNotes, progressFor, unchanged } from "./codex-inbox.ts";
+import { type Work, workResults } from "./receipt-facts.ts";
 import { detectSender } from "./sender.ts";
-import { markHandled, messageIdPattern, observe, readOutcome, recordOutcome, removeMessage, reserveEvent, storeRoot, type Outcome } from "./store.ts";
+import { markHandled, messageIdPattern, observe, readOutcome, recordOutcome, recordTurn, removeMessage, reserveEvent, roundReplaced, storeRoot, wasReplaced, type Outcome } from "./store.ts";
 
 export { messageIdPattern };
 type Flags = Record<string, string[]>;
@@ -28,12 +29,38 @@ export function eventKey(flags: Flags) {
   return { program: programs[0], event: events[0] };
 }
 
+// A caller that polls for an answer keeps its own cursor and has no use for the turn meanwhile.
 export function outcome(id: string, cursor?: Receipt) {
-  const saved = readOutcome(id);
+  let saved = readOutcome(id);
   if (!saved) return;
+  if (saved.claudeInbox && !(cursor && saved.progress?.turn)) saved = inClaude(saved);
   const queue = new CodexQueue(saved.to);
   const o = reconcile(saved, queue, cursor);
   return { ...o, progress: progressFor(o, queue) };
+}
+
+// Delivery first, then the turn. Each is saved once it is certain, so a later look reads no further back.
+function inClaude(o: Outcome): Outcome {
+  const id = o.messageId;
+  const inbox = { ...o.claudeInbox! };
+  let turn = o.progress?.turn;
+  if (!turn) {
+    const seen = claudeReceipt(inbox, id);
+    if (seen?.state === "held" && o.state !== "held" && o.state !== "done")
+      return recordOutcome(id, { state: "held", detail: "the session holds the message until the user approves it there", claudeInbox: inbox });
+    if (seen?.state !== "delivered") return o;
+    turn = seen.turn;
+    if (o.state === "unknown" || o.state === "held")
+      recordOutcome(id, { state: "delivered", detail: "the receiving Claude session recorded this message" });
+    o = recordTurn(id, turn, inbox);
+  }
+  try {
+    const now = claudeTurn(inbox, o.to, turn);
+    return now.endedAt ? recordTurn(id, now) : { ...o, progress: { ...o.progress, turn: now } };
+  } catch {
+    // The transcript can be busy while the host is writing it.
+    return o;
+  }
 }
 
 function reconcile(o: Outcome, queue: CodexQueue, cursor?: Receipt): Outcome {
@@ -63,15 +90,9 @@ function reconcile(o: Outcome, queue: CodexQueue, cursor?: Receipt): Outcome {
         : o.answer
           ? "the requested answer arrived"
           : "the receiving turn ended. Turn completion alone does not confirm the work was performed";
-    const saved = recordOutcome(id, { state: turn === "aborted" ? "aborted" : "done", detail, answer: o.answer, progress });
+    const saved = recordOutcome(id, { state: turn === "aborted" ? "aborted" : "done", detail, answer: o.answer, progress, claudeInbox: o.claudeInbox });
     if (turn === "done" || turn === "aborted") removeMessage(join(storeRoot, id));
     return saved;
-  }
-  if (o.claudeInbox && (o.state === "unknown" || o.state === "held")) {
-    const state = claudeReceipt(o.claudeInbox, id);
-    if (state === "delivered") return recordOutcome(id, { state, detail: "the receiving Claude session recorded this message" });
-    if (state === "held" && o.state !== "held")
-      return recordOutcome(id, { state, detail: "the session holds the message until the user approves it there", claudeInbox: o.claudeInbox });
   }
   if (o.host === "agy" && o.state === "queued" && !waitingForAgy(o.to, id))
     return { ...o, state: "unknown", detail: "the message left the hook inbox, but Antigravity has not confirmed receipt" };
@@ -106,10 +127,11 @@ export function inbox({ flags, rest }: { flags: Flags; rest: string[] }): number
   return 0;
 }
 
-// The receiver may finish before the sender has a queue ticket. Both sides reconcile
-// after recording their own fact. Only a successful host removal retires the ticket.
+// The receiver may finish before the sender has a queue ticket, and the user may replace a room question
+// before then. Both sides reconcile after recording their own fact. Only a successful host removal retires the ticket.
 export async function withdraw(o: Outcome): Promise<boolean> {
-  if (!o.handledAt || o.state === "done" || o.state === "aborted") return false;
+  if (o.state === "done" || o.state === "aborted") return false;
+  if (!o.handledAt && !((o.state === "queued" || o.state === "unknown") && wasReplaced(o.messageId))) return false;
   let removed = false;
   if (o.host === "codex" && o.queue) {
     const queue = o.queue;
@@ -122,7 +144,9 @@ export async function withdraw(o: Outcome): Promise<boolean> {
     if (ticket) removed = await removeQueued(o.to, ticket, () => originalTicket() === ticket);
   } else if (o.host === "agy") removed = withdrawAgy(o.to, o.messageId);
   if (removed) {
-    recordOutcome(o.messageId, { state: "done", detail: "the recipient handled the message and the queued copy was removed" });
+    recordOutcome(o.messageId, o.handledAt
+      ? { state: "done", detail: "the recipient handled the message and the queued copy was removed", withdrawn: true }
+      : roundReplaced);
     removeMessage(join(storeRoot, o.messageId));
   }
   return removed;
@@ -130,19 +154,26 @@ export async function withdraw(o: Outcome): Promise<boolean> {
 
 export async function acknowledge({ flags, rest }: { flags: Flags; rest: string[] }): Promise<number> {
   const key = eventKey(flags);
+  const { "--result": results, "--note": notes, ...plain } = flags;
+  const result = workResults.find((r) => r === results?.[0]);
+  const note = notes?.[0]?.trim();
   if (
-    key
-      ? rest.length || Object.keys(flags).some((k) => !["--json", "--event", "--as"].includes(k))
-      : rest.length !== 1 || !messageIdPattern.test(rest[0]) || Object.keys(flags).some((k) => k !== "--json")
+    (results && (results.length !== 1 || !result)) ||
+    (notes && (notes.length !== 1 || !note || !result)) ||
+    (key
+      ? rest.length || Object.keys(plain).some((k) => !["--json", "--event", "--as"].includes(k))
+      : rest.length !== 1 || !messageIdPattern.test(rest[0]) || Object.keys(plain).some((k) => k !== "--json"))
   ) {
-    console.error("Usage: cross-agent ack <message id> | --as <program> --event <key> [--json]");
+    console.error(`Usage: cross-agent ack <message id> | --as <program> --event <key> [--result ${workResults.join("|")} [--note <text>]] [--json]`);
     return 2;
   }
+  const work: Omit<Work, "at"> | undefined = result && { result, ...(note && { note }) };
   const from = detectSender();
   if (!from.host || !from.id) throw new Error("Only the receiving session can acknowledge this message.");
-  const o = key ? reserveEvent({ ...key, host: from.host, to: from.id }, true).outcome : markHandled(rest[0], from.host, from.id);
+  const reserved = key && reserveEvent({ ...key, host: from.host, to: from.id }, true).outcome;
+  const o = reserved && !work ? reserved : markHandled(reserved?.messageId ?? rest[0], from.host, from.id, work);
   const removed = await withdraw(o);
   const detail = removed ? "Removed the handled message from the queue." : "Handling recorded. No queued copy was removed.";
-  console.log(flags["--json"] ? JSON.stringify({ messageId: o.messageId, handledAt: o.handledAt, removed, detail }) : detail);
+  console.log(flags["--json"] ? JSON.stringify({ messageId: o.messageId, handledAt: o.handledAt, ...(o.work && { work: o.work }), removed, detail }) : detail);
   return 0;
 }

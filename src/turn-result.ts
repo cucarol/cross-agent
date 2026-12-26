@@ -1,7 +1,8 @@
 import { createHash } from "node:crypto";
 import { closeSync, openSync, readSync, statSync } from "node:fs";
 
-export type TurnTimes = { id: string; startedAt?: string; enteredAt?: string; endedAt?: string };
+// aborted: it stopped before it finished. lost: it is over, or its host is gone, with no record of how it ended.
+export type TurnTimes = { id?: string; startedAt?: string; enteredAt?: string; endedAt?: string; aborted?: true; lost?: true };
 export type TurnResult = { turn?: TurnTimes; state: "started" | "done" | "aborted" | "unknown"; answer?: string };
 
 // A human edit can preserve the queue id and client id. Match the exact
