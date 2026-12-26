@@ -2309,6 +2309,12 @@ test("the same Mesh can narrow recipients without changing membership or exposin
     const reopened = await room(["read", id, "--all"], 0, outsider);
     assert.doesNotMatch(JSON.stringify(reopened), /PRIVATE_SKETCH/);
     assert.deepEqual(reopened.rounds.map(r => r.number), [1, 3]);
+    const one = await room(["ask", id, "--only", left, "ONLY_ONCE"], 3);
+    assert.deepEqual(one.rounds[0].audience.map(m => m.id), [me, left]);
+    assert.doesNotMatch(JSON.stringify(await room(["catchup", id, "--peek"], 0, outsider)), /ONLY_ONCE/);
+    await room(["ask", id, "Regular audience"], 3);
+    assert.equal(deliveries().length, 8);
+    assert.equal(deliveries().filter(msg => msg.includes("ONLY_ONCE")).length, 1);
   } finally { hub.close(); }
 });
 

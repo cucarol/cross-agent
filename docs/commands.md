@@ -155,12 +155,13 @@ cross-agent room create <name> --to <session-id> [--to <session-id>]... [--json]
 cross-agent room start --to <session-id> [--to <session-id>]... [options] "<question>"
 cross-agent room channels <room-id> [--off <id> | --on <id> | --only <id>... | --all | --none] [--json]
 cross-agent room list [--json]
+cross-agent room catchup [<room-id>] [--peek] [--json]
 cross-agent room status <room-id> [--json]
 cross-agent room report <room-id> --round <number> <working|verifying|blocked|partial|completed|declined> [--note <text>] [--json]
 cross-agent room replace <old-room-id> --round <number> --with <new-room-id>:<number> [--json]
 cross-agent room read <room-id> [--round <number> | --all] [--wait <seconds>] [--json]
-cross-agent room ask <room-id> [--to <member-id>]... [options] "<follow-up>"
-cross-agent room note <room-id> [--supersedes <round>] [--own <text>] [--following] [--id <uuid>] [--json] "<words>"
+cross-agent room ask <room-id> [--only <member-id>]... [--to <member-id>]... [options] "<follow-up>"
+cross-agent room note <room-id> [--only <member-id>]... [--supersedes <round>] [--own <text>] [--following] [--id <uuid>] [--json] "<words>"
 cross-agent room follow <room-id> [--json]
 cross-agent room current [--json]
 cross-agent room pause [--json]
@@ -176,6 +177,10 @@ Use `channels` with a group id to see or change outgoing channels for this sessi
 
 Ask invites everyone in the audience by default. Repeating `--to` chooses who should answer. This keeps the same audience. The current session gets no second turn. Each recipient gets at most one message per round. A correction keeps the original audience and is refused if a required channel is closed.
 
+For one round in a named group, repeat `--only <full-session-id>` on `ask` or `note`. The audience is this session plus those peers. Every peer must have an open channel. The saved switches stay in place. If you also use `--to`, choose speakers from this audience. The command cannot recall text already sent by the Claude Code input.
+
+Follow-ups can quote earlier text only if everyone in the new audience could read it. If you explicitly request opinions from a narrower round, the command refuses before sending. The original recipients can still get a reference to a correction by number. An excluded session gets neither the text nor that reference.
+
 | Start and ask options | Effect |
 | --- | --- |
 | `-` in place of the question | Read the user's words from stdin. |
@@ -189,13 +194,24 @@ Ask invites everyone in the audience by default. Repeating `--to` chooses who sh
 | `--id <uuid>` | Use a lowercase UUID for this round. Repeating the same request with the same id returns the existing round. Different content or a different initiating session with that id is refused. |
 | `--json` | Return the room id, members, rounds and whether a previous request was reused. |
 
-Note records the user's words as a round without asking anyone. People in the original audience see them with their next question.
+Note records the user's words as a round without asking anyone. Members can read them immediately and receive them with a later question whose audience can read the note.
 
 ### The current room
 
 Each session can follow one room, so an agent can look up which group its user is talking with. Use `create`, `start --follow`, `follow` or `pause` in that session. The Mesh controls in Claude Code also select or pause a group for that chat. Receiving a question, answering or reading does not.
 
 `current` prints the room with `paused`, or `null` in JSON when there is none. `ask` and `note` always name their room. With `--following` they check the choice in the same transaction that records the round. After a pause, a switch or an expiry they exit 1 with the reason `room-not-followed`, or `room-not-found` once the room itself has expired, and nothing is sent. Without `--following` they work in any room of this session. The choice lasts seven days from the latest round at the time, or from the last question or note sent with `--following`.
+
+`current` and `follow` show who could receive a question. In JSON, `audience.peers` lists each peer's switch (`enabled`), host lookup and state, when available. An open switch is no guarantee of delivery. `audience.ask` is `open`, `paused` or `all-off` for a question with `--following`. `audience.last` dates the latest visible round, or the creation of an empty group. `audience.typed.shared` is `false` when sharing is off. A saved window record alone cannot prove Claude Code is still sharing, so that case returns `"unconfirmed"` and `lastSeen`. Check the live window before typing private text.
+
+### Catch up
+
+Use `room catchup` when returning to the room you follow. With no selection or a paused selection, give a room id. This reads that room without switching, sending a message or waiting for replies.
+
+- `changes` shows up to 12 previews per call. Corrections and moves come first. Each preview keeps the original round number, with `audience` listing session ids if the round was limited. Reports describe the latest state a peer gave for that round. Replaced rounds contribute no old words or replies.
+- Each session tracks its own previews. A full read covers the corresponding preview. Answered prompts and their quoted context are skipped. Late replies and revised reports can still appear. Use `--peek` to leave the previews available. If `remaining` is positive, repeat without `--peek` to advance.
+- `pending` lists up to 12 unanswered requests or open work reports, with this session's own items first (`mine`). The list persists between calls. A turn can end without a reply. If `morePending` is positive, use `room status` for the full list.
+- Each text preview is at most 240 UTF-16 code units. Read `clipped` items with `room read <room-id> --round <number>`. Viewing a preview leaves the original available to later questions and never acknowledges a message.
 
 ### Progress without a transcript
 

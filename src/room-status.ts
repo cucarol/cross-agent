@@ -1,5 +1,5 @@
 import { receiptFacts } from "./receipt-facts.ts";
-import { historical, readRoom, roomInfo, type Delivery, type Member, type Round } from "./rooms.ts";
+import { historical, inspectRoom, roomInfo, scopeOf, type Delivery, type Member, type Round } from "./rooms.ts";
 import type { Step } from "./store.ts";
 
 export function evidence(o: Step) {
@@ -11,19 +11,19 @@ export function evidence(o: Step) {
 // remains visible even if the same peer already answered a newer one.
 export function roomStatus(me: Member, roomId: string, inspect: Delivery["inspect"]) {
   const { members, name } = roomInfo(me, roomId);
-  const rounds = readRoom(me, roomId, "all");
+  const { rounds, results } = inspectRoom(me, roomId, inspect);
   const active = rounds.filter((r) => !historical(r));
   const latest = active.findLast((r) => r.requests.length > 0) ?? active.at(-1);
   const audience = latest?.audience ?? members;
   const peers = members.map((m) => {
-    const work = active.filter((r) => r.reports?.[m.id]).map((r) => ({ number: r.number, ...r.reports![m.id] }));
+    const work = active.filter((r) => r.reports?.[m.id]).map((r) => ({ number: r.number, ...scopeOf(r), ...r.reports![m.id] }));
     const open = [];
     let current;
     for (const r of active) {
       const request = r.requests.find((q) => q.to === m.id);
       if (request) {
-        const result = inspect(request.messageId) ?? { state: "unknown" as const };
-        const entry = { number: r.number, messageId: request.messageId, state: result.state, ...evidence(result) };
+        const result = results.get(request.messageId) ?? { state: "unknown" as const };
+        const entry = { number: r.number, ...scopeOf(r), messageId: request.messageId, state: result.state, ...evidence(result) };
         if (!result.answer) open.push(entry);
         if (r === latest) current = { voice: result.answer ? "answered" : "no-reply", ...entry };
       } else if (r === latest) {
@@ -43,6 +43,7 @@ export function roomStatus(me: Member, roomId: string, inspect: Delivery["inspec
   });
   const words = (r: Round) => ({
     number: r.number,
+    ...scopeOf(r),
     at: new Date(r.created).toISOString(),
     from: r.from,
     question: r.question,
@@ -67,14 +68,15 @@ export function roomStatus(me: Member, roomId: string, inspect: Delivery["inspec
 
 export function printStatus(s: ReturnType<typeof roomStatus>) {
   const counts = s.participation;
+  const scope = (ids?: string[]) => ids ? " [only " + ids.join(", ") + "]" : "";
   console.log(
     `Room ${s.name ? s.name + " · " : ""}${s.roomId} · ${s.peers.length} peers` +
       (counts ? ` · ${counts.audience} in audience · ${counts.contributions} contributions` : ""),
   );
   for (const r of s.replaced)
     console.log(`#${r.number} replaced by ${r.by.roomId === s.roomId ? "" : r.by.roomId + " "}#${r.by.number}`);
-  if (s.latest) console.log(`Latest discussion #${s.latest.number} · ${s.latest.at}\n${s.latest.question}`);
-  for (const r of s.updates) console.log(`Update #${r.number} · ${r.at}\n${r.question}`);
+  if (s.latest) console.log(`Latest discussion #${s.latest.number}${scope(s.latest.audience)} · ${s.latest.at}\n${s.latest.question}`);
+  for (const r of s.updates) console.log(`Update #${r.number}${scope(r.audience)} · ${r.at}\n${r.question}`);
   for (const p of s.peers) {
     const lines = [p.host + " " + p.id];
     if (p.current?.voice !== "no-reply")
@@ -84,13 +86,13 @@ export function printStatus(s: ReturnType<typeof roomStatus>) {
     for (const q of p.open) {
       const { delivery, turn, handling } = q.receipt;
       lines.push(
-        `#${q.number} no reply (delivery ${delivery}, turn ${turn}, ${handling})` +
+        `#${q.number}${scope(q.audience)} no reply (delivery ${delivery}, turn ${turn}, ${handling})` +
           (q.busyAtQueue && delivery === "queued" ? " · busy when queued" : ""),
       );
     }
     if (!p.work) lines.push("work unreported");
     for (const w of [...p.unresolved, ...(p.work ? [p.work] : [])])
-      lines.push(`#${w.number} reported ${w.state} at ${w.at}${w.note ? " — " + w.note : ""}`);
+      lines.push(`#${w.number}${scope(w.audience)} reported ${w.state} at ${w.at}${w.note ? " — " + w.note : ""}`);
     console.log(lines.join(" · "));
   }
 }

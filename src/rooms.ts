@@ -37,11 +37,18 @@ export type Round = {
 export type RoundRef = { roomId: string; number: number };
 export type WorkReport = { state: string; at: string; note?: string };
 export const historical = (r: Round) => !!(r.supersededBy || r.movedTo);
+export const scopeOf = (r: Round) => r.audience && r.audience.length < r.members.length
+  ? { audience: r.audience.map(m => m.id) } : {};
+export function reportLine(id: string, from: string, { state, at, note }: WorkReport) {
+  const revision = createHash("sha256").update(JSON.stringify([state, at, note])).digest("hex");
+  return id + "/work/" + from + "/" + revision;
+}
 
 export type Ask = {
   roomId?: string;
   id?: string;
   to: string[];
+  only?: string[];
   question: string;
   own?: string;
   files: string[];
@@ -115,7 +122,7 @@ export async function replaceAcrossRooms(me: Member, old: RoundRef, next: RoundR
       throw new Refused("A replacement must be newer.", "room-order");
     if (!(a.audience ?? a.members).every(x => (b.audience ?? b.members).some(y => x.id === y.id && x.host === y.host)))
       throw new Refused("The new question must be visible to every original recipient.", "room-audience");
-    retire(a, next);
+    retire(a, { roomId: next.roomId, number: next.number });
     return a;
   });
   if (replaced) await withdrawReplaced(replaced);
@@ -171,6 +178,19 @@ export function readRoom(me: Member, roomId: string, which?: number | "all"): Ro
     .map(r => ({ ...r, replaces: replaces.get(r.number), supersededBy: supersededBy.get(r.number) }));
 }
 
+// A host lookup may take long enough for a question to be replaced. Both progress
+// views join receipts to the current rounds, without locking the ledger during I/O.
+export function inspectRoom(me: Member, roomId: string, inspect: Delivery["inspect"], skip?: (id: string) => boolean) {
+  const rounds = readRoom(me, roomId, "all");
+  const results = new Map<string, Step>();
+  for (const r of rounds) {
+    if (historical(r)) continue;
+    for (const { messageId } of r.requests)
+      if (!skip?.(messageId)) results.set(messageId, inspect(messageId) ?? { state: "unknown" });
+  }
+  return { rounds: results.size ? readRoom(me, roomId, "all") : rounds, results };
+}
+
 // Lines this session has already been shown by a command, so a later question does not repeat them.
 // Losing this only costs a repeat, so a store that cannot be written does not fail the read.
 export function markRead(me: Member, roomId: string, lines: string[]): void {
@@ -188,14 +208,19 @@ function speaker(members: Member[], id: string): string {
 }
 
 type Line = { id: string; round: Round; author?: string; text: string };
-type History = { selected: string[]; quoted: string[]; corrected: string[]; omitted?: number };
+type History = { selected: string[]; quoted: string[]; corrected: string[]; restricted: number[]; omitted?: number };
 
 // A reply may appear after several later questions. Remember which individual
 // messages travelled to each member, never a high-water mark for the room.
 // A corrected round stays readable but is never quoted: a late answer to it is not a current opinion.
-function context(rounds: Round[], recipients: Member[], inspect: Delivery["inspect"], input: Ask) {
+function context(rounds: Round[], recipients: Member[], inspect: Delivery["inspect"], input: Ask, audience?: Member[]) {
   const direct = input.meshLease !== undefined;
   const opinions = direct ? "none" : input.opinions;
+  // A wider audience cannot inherit the text. The original recipients still
+  // need to hear that an earlier instruction no longer applies to them.
+  const shared = new Set(rounds.filter(r => !r.audience || audience?.every(m => r.audience!.some(a => a.id === m.id && a.host === m.host))));
+  if (typeof opinions === "number" && !rounds.some(r => r.number === opinions && shared.has(r)))
+    throw new Refused("That round was not shared with this audience. Nothing sent.", "room-audience");
   const known = new Map(recipients.map((m) => [m.id, new Set<string>()]));
   // Everything addressed to a member, even if it still waits in a queue and may be read later.
   const sent = new Map(recipients.map((m) => [m.id, new Set<string>()]));
@@ -211,7 +236,7 @@ function context(rounds: Round[], recipients: Member[], inspect: Delivery["inspe
     for (const { to, messageId, included } of r.requests) {
       // Direct text already has its own place in the recipient’s queue. Never quote it again
       // or inspect earlier answers on that path. Corrections and new notes still travel.
-      const o = direct ? undefined : inspect(messageId);
+      const o = direct || (!shared.has(r) && !known.has(to)) ? undefined : inspect(messageId);
       if (o?.answer) lines.push({ id: messageId, round: r, author: to, text: o.answer });
       for (const key of [id, ...included]) sent.get(to)?.add(key);
       const seen = known.get(to);
@@ -231,11 +256,13 @@ function context(rounds: Round[], recipients: Member[], inspect: Delivery["inspe
     // Corrections to words this member has or will read, and has not been told about. Their new words go first.
     const corrected = rounds.filter((r) => {
       const now = r.supersededBy === undefined ? undefined : byNumber.get(r.supersededBy);
-      return now && canRead(r) && canRead(now) && !skip.has(now.id) && lines.some((l) => l.round === r && (l.author === to || old.has(l.id)));
+      return now && canRead(r) && canRead(now) && !skip.has(now.id) &&
+        (shared.has(now) || !skip.has(now.id + "/reference")) &&
+        lines.some((l) => l.round === r && (l.author === to || old.has(l.id)));
     });
     const urgent = new Set(corrected.map((r) => byNumber.get(r.supersededBy!)!.id));
     const unread = lines.filter((l) =>
-      canRead(l.round) && !historical(l.round) && l.author !== to && !skip.has(l.id) &&
+      shared.has(l.round) && canRead(l.round) && !historical(l.round) && l.author !== to && !skip.has(l.id) &&
       (!l.author || opinions === undefined || opinions === l.round.number)
     ).reverse();
     const quoted = new Map<string, string>();
@@ -254,8 +281,10 @@ function context(rounds: Round[], recipients: Member[], inspect: Delivery["inspe
       quoted.set(line.id, block);
     }
     const selected = lines.filter((l) => quoted.has(l.id)).map((l) => l.id);
+    const restricted = rounds.filter(r => canRead(r) && !shared.has(r) && !historical(r) && !skip.has(r.id + "/reference"));
     return {
-      selected, omitted,
+      selected: [...selected, ...restricted.map(r => r.id + "/reference")], omitted,
+      restricted: restricted.map(r => r.number),
       quoted: selected.map((id) => quoted.get(id)!),
       corrected: corrected.map((r) => `#${r.number} by #${r.supersededBy}`),
     };
@@ -266,9 +295,13 @@ function prompt(r: Round, history: History, name?: string) {
   const lines = [
     `Shared discussion ${r.roomId} · #${r.number} via ${speaker(r.members, r.from)}`,
     name ? `Mesh · ${name} · ${r.audience?.length ?? r.members.length}/${r.members.length} peers including initiator` : r.members.map((m) => speaker(r.members, m.id)).join(" · "),
+    ...(r.audience && r.audience.length < r.members.length
+      ? ["Only this round's audience: " + r.audience.map(m => speaker(r.members, m.id)).join(", ") + "."]
+      : []),
     "Give one public answer to the user's question. Do not forward it, start another round or change files.",
   ];
   if (history.corrected.length) lines.push("", `The user has since replaced ${history.corrected.join(", ")}.`);
+  if (history.restricted.length) lines.push("", `Keep earlier exchanges with a different audience out of this reply (${numbers(history.restricted)}). Check any correction separately with room read.`);
   if (history.quoted.length) lines.push("", "Earlier comments, for context only:", ...history.quoted);
   if (history.omitted) lines.push(`Some context shortened. If needed, use cross-agent room read ${r.roomId} --round ${history.omitted}.`);
   lines.push("", `User · #${r.number}${r.replaces ? ` (replaces ${numbers(r.replaces)})` : ""}`, r.question);
@@ -294,6 +327,7 @@ export async function ask(me: Member, input: Ask, io: Delivery) {
   const id = input.id ?? randomUUID();
   const files = input.files.map((f) => resolve(f));
   const identity: unknown[] = [me.host, me.id, input.roomId, [...new Set(input.to)].sort(), question, own, files];
+  if (input.only) identity.push({ only: [...new Set(input.only)].sort() });
   if (supersedes !== undefined) identity.push({ supersedes });
   if (input.record) identity.push("record");
   if (input.opinions !== undefined) identity.push({ opinions: input.opinions });
@@ -322,7 +356,9 @@ export async function ask(me: Member, input: Ask, io: Delivery) {
     const target = rounds.find((r) => r.number === supersedes);
     const replaces = target && [...(target.replaces ?? []), target.number];
     const members = info?.members;
-    const routing = info?.name ? audienceFor(me, info, target?.audience, input.channelRevision) : undefined;
+    if (input.only && !info?.name)
+      throw new Refused("A one-round audience requires a named Mesh. Nothing sent.", "room-unnamed");
+    const routing = info?.name ? audienceFor(me, info, target?.audience, input.channelRevision, input.only) : undefined;
     const audience = routing?.audience;
     const peers = input.record ? [] : targets(me, input.to, input.to.length ? members : audience ?? members, io.resolve);
     if (audience && peers.some(p => !audience.some(m => m.id === p.id)))
@@ -331,7 +367,7 @@ export async function ask(me: Member, input: Ask, io: Delivery) {
       throw new Error("Choose another session with --to. To add the user's words without asking anyone, use room note.");
     const roster = members ?? [me, ...peers];
     const roomId = input.roomId ?? randomUUID();
-    const forMember = context(rounds.map((r) => (replaces?.includes(r.number) ? { ...r, supersededBy: number } : r)), peers, io.inspect, input);
+    const forMember = context(rounds.map((r) => (replaces?.includes(r.number) ? { ...r, supersededBy: number } : r)), peers, io.inspect, input, audience);
     const tasks = peers.map((peer) => ({ peer, messageId: randomUUID(), history: forMember(peer.id) }));
     const currentIds = new Set(rounds.filter(r => !historical(r)).map(r => r.id));
     const result = change((db) => {

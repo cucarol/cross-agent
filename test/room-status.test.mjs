@@ -207,6 +207,46 @@ test("the four peers see only their own audience and report on their own behalf"
   );
 });
 
+test("Claude and Codex catch up independently without selecting, waking or reading for each other", async () => {
+  const { enterRoom } = await import("../src/room-focus.ts");
+  const { roomId } = enterRoom(a, "Studio", [b.id, c.id], io.resolve);
+  const count = sent.length;
+  const once = cli(a, ["note", roomId, "--following", "--only", c.id, "Between us"]);
+  assert.deepEqual(once.rounds[0].audience.map(p => p.id), [a.id, c.id]);
+  assert.equal(cli(a, ["current"]).audience.ask, "open");
+  assert.ok(cli(a, ["current"]).channels.every(p => p.enabled));
+  assert.equal(cli(d, ["catchup", roomId], 1).reason, "room-not-found");
+  assert.equal(cli(b, ["catchup"], 1).reason, "room-not-followed");
+  assert.equal(cli(c, ["catchup", "--all"], 2).reason, "room-usage");
+  assert.equal(cli(c, ["catchup", "me"], 2).reason, "room-usage");
+  assert.equal(cli(c, ["current", "--peek"], 2).reason, "room-usage");
+  const info = cli(c, ["follow", roomId]);
+  assert.equal(info.audience.typed.shared, false);
+  const peek = cli(c, ["catchup", "--peek"]);
+  assert.deepEqual(peek.changes.map(e => e.text), ["Between us"]);
+  assert.deepEqual(peek, cli(c, ["catchup"]));
+  assert.deepEqual(cli(c, ["catchup"]).changes, []);
+  cli(c, ["pause"]);
+  assert.equal(cli(c, ["catchup"], 1).reason, "room-not-followed");
+  cli(a, ["note", roomId, "--supersedes", "1", "Replacement"]);
+  cli(a, ["note", roomId, "All"]);
+  const printed = cli(c, ["catchup", roomId, "--peek"], 0, true);
+  assert.match(printed, /only /);
+  assert.match(printed, /replaces #1/);
+  assert.doesNotMatch(printed, /Between us/);
+  assert.ok(cli(c, ["current"]).paused);
+  assert.deepEqual(cli(c, ["catchup", roomId]).changes.map(e => e.text), ["Replacement", "All"]);
+  assert.deepEqual(cli(b, ["catchup", roomId]).changes.map(e => e.text), ["All"]);
+  reportWork(a, { roomId, number: 2 }, "verifying", "Evidence");
+  assert.match(cli(c, ["status", roomId], 0, true), /only .*reported verifying/);
+  assert.match(cli(c, ["read", roomId, "--round", "2"], 0, true), /reported verifying.*Evidence/);
+  assert.deepEqual(cli(c, ["catchup", roomId]).changes, []);
+  reportWork(a, { roomId, number: 2 }, "completed", "Finished");
+  assert.deepEqual(cli(c, ["catchup", roomId]).changes.map(e => e.text), ["Finished"]);
+  assert.doesNotMatch(JSON.stringify(cli(b, ["catchup", roomId])), /Evidence|Finished/);
+  assert.equal(sent.length, count);
+});
+
 test("brief vs transcript vs last round on ten rounds and an early decision", async (t) => {
   const { roomId } = await start(a, "first", b, c, d);
   await say(a, "decision to keep", { roomId, record: true });
@@ -224,6 +264,20 @@ test("brief vs transcript vs last round on ten rounds and an early decision", as
   assert.equal(brief.peers.flatMap((p) => p.open).length, 3);
   assert.equal(brief.participation.contributions, 4);
   assert.doesNotMatch(JSON.stringify(last), /decision to keep/);
+  const first = readRoom(c, roomId, 1)[0];
+  recordOutcome(first.requests[0].messageId, { state: "done", answer: "A late answer to the first question" });
+  await say(a, "Updated decision", { roomId, supersedes: 2, record: true });
+  reportWork(d, first, "completed", "Checked it");
+  const delta = cli(c, ["catchup", roomId]);
+  const full = cli(c, ["read", roomId, "--all"]);
+  const quiet = cli(c, ["catchup", roomId]);
+  t.diagnostic("bytes after correction, report and late reply. Full " + size(full) + ", catchup " + size(delta) + ", repeated " + size(quiet));
+  assert.deepEqual(delta.changes.map(e => e.kind), ["correction", "report", "answer"]);
+  assert.equal(delta.pending.length, 2);
+  assert.equal(delta.pending[0].mine, true);
+  assert.deepEqual(quiet.changes, []);
+  assert.deepEqual(quiet.pending, delta.pending);
+  assert.ok(size(delta) < size(full) / 5);
 });
 
 test("a cross-room replacement during quote collection also invalidates the prepared context", async () => {

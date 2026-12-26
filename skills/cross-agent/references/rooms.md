@@ -16,7 +16,8 @@ cross-agent room pause --json
 
 - Create a named group only at the user's request. Include the current session automatically. Use a short, distinct name. Show just group names unless the user asks for members.
 - When Mesh says it is delivering a line, answer here and never send it again. If it says a line stayed local, keep it here. If Mesh is waiting for its first group, create it with the requested people. Use `room ask --following` once for the opening question if there is one.
-- Handle a change of recipients before answering. Use `room current --json` for this group's members and switches. Use `room channels` with full member ids. Turn individual channels off or on, use `--only` for exactly the named peers, or `--all` to resume with everyone. Stay in the same group. For a return to this window alone, use `room pause`.
+- Use `room current --json` for this session's selection. `audience.peers` separates enabled channels from host state. `typed.shared: "unconfirmed"` means the last Mesh window may still be sharing. Check its controls before telling the user who will hear typed text.
+- Handle a lasting change of recipients before answering. Use `room channels` with full member ids. Turn individual channels off or on, use `--only` for exactly the named peers, or `--all` to resume with everyone. Stay in the same group. For a return to this window alone, use `room pause`.
 - The request itself goes to whoever was selected before it. Confirm the new recipients from the result. For private text, ask the user to check the controls first. If recipients are unclear or a change fails, pause before asking.
 - Never change this window's audience for an incoming peer message. Keep each round and its answers within its original audience unless the user explicitly asks to share them elsewhere. Reopening a channel sends future messages only.
 
@@ -30,6 +31,7 @@ cross-agent room ask <room-id> --following [--to <member-id>] --own "<your view>
 - Pick the sessions the user named. Use `--follow` for an ongoing discussion. Omit it for one question. Each speaker receives the user's words in their own chat. The current session stays here.
 - Copy the intended words exactly. Use `-` and stdin for several lines. Attach only the files the user chose with `--file`. Put your own short public view in `--own`, separate from the question. Others answer before seeing this view.
 - `--to` selects speakers. Everyone in the audience can read their answers. In unnamed discussions the audience is the entire room.
+- For “just us this time” in a named Mesh, put `--only <full-peer-id>` on `ask` or `note` once per enabled peer. This limits who can read that round and keeps the saved switches. If that fails, keep the words here. Never resend text Mesh already shared.
 - When following a room, pass on only what is clearly meant for that group. Keep asides and uncertain sentences here. If the audience is unclear, tell the user the message stayed here.
 - Use `room current --json` if unsure which group is active. If the user wants to stop or talk privately, run `room pause`. Return only on request with `room list --json` and `room follow <room-id>`. If `--following` fails, check the intended room before sending anything. Omit it only for a one-off message to an explicitly chosen room.
 
@@ -43,6 +45,8 @@ First read an existing answer with `room read` if that is all the user needs. Re
 
 ## Recover a discussion
 
+For “what changed?”, use `cross-agent room catchup [<room-id>] --json`. Without an id it uses the active selection. `changes` covers new previews, including late replies. Read another page if `remaining` is positive. Use `--peek` to leave the page for later. Check `pending` for open requests and work, yours first. Read clipped text with `room read` before acting. Respect any smaller `audience` on a preview, note or report.
+
 Use `cross-agent room status <room-id> --json` before relaying a handoff. Count the initiator with the other peers. Check open questions, current notes and corrections before quoting earlier replies. Use `room read` for the exact words. If you are doing shared work the user already authorized, you can report your own progress without waking anyone. Use `cross-agent room report <room-id> --round <number> verifying --note "<short public evidence>"`. Other states are working, completed, partial, blocked and declined. A reply or turn end alone proves no work outcome.
 
 ## Correct
@@ -54,7 +58,7 @@ cross-agent room ask <room-id> --following --supersedes <round> --json "<new wor
 cross-agent room note <room-id> --following --supersedes <round> --json "<new words>"
 ```
 
-`ask` invites new answers. `note` records the words without waking anyone. Members see them with their next question. Use `note` without `--supersedes` to record a decision. If the round has already changed, read its replacement and check with the user before correcting that one.
+`ask` invites new answers. `note` records the words without waking anyone. Use `note` without `--supersedes` to record a decision. A wider question can point original recipients to a correction by number only. Read it in its original scope. If the round has already changed, read its replacement and check with the user before correcting that one.
 
 ## Collect replies
 

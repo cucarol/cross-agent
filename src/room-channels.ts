@@ -23,14 +23,25 @@ export function channels(me: Member, group: Group) {
   return { room: group.roomId, name: group.name, revision: Number(previous?.revision ?? 0), channels };
 }
 
-export function audienceFor(me: Member, group: Group, original?: Member[], expected?: number) {
+export function audienceFor(me: Member, group: Group, original?: Member[], expected?: number, only?: string[]) {
   const { revision, channels: outbound } = channels(me, group);
   if (expected !== undefined && expected !== revision)
     throw new Refused("Recipients changed. Nothing sent.", "room-channels-changed");
   const enabled = new Set([me.id, ...outbound.filter((c) => c.enabled).map((c) => c.id)]);
   if (original?.some((m) => !enabled.has(m.id)))
     throw new Refused("A recipient of the original message is switched off. Nothing sent.", "room-channel-off");
-  const audience = original ?? group.members.filter((m) => enabled.has(m.id));
+  let audience = original ?? group.members.filter((m) => enabled.has(m.id));
+  if (only) {
+    const selected = new Set(only);
+    if (!selected.size || [...selected].some(id => !outbound.some(c => c.id === id)))
+      throw new Refused("For this round use the full session ids of other Mesh members.", "room-usage");
+    if (only.some(id => !enabled.has(id)))
+      throw new Refused("A selected session is switched off. Nothing sent.", "room-channel-off");
+    selected.add(me.id);
+    if (original && (original.length !== selected.size || original.some(m => !selected.has(m.id))))
+      throw new Refused("A correction must keep the original audience. Nothing sent.", "room-audience");
+    audience = group.members.filter(m => selected.has(m.id));
+  }
   if (audience.length < 2) throw new Refused("All channels are off. This message stays here.", "room-channel-off");
   return { revision, audience };
 }

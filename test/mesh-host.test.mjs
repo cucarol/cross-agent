@@ -298,12 +298,15 @@ test("a closed peer receives no automatic quotes, indirect quotes, private answe
   await assert.rejects(post(b, "unauthorized", { supersedes: 2 }), (e) => e.reason === "round-not-found");
   await assert.rejects(post(me, "not a way around", { to: [b.id] }), (e) => e.reason === "room-channel-off");
   await assert.rejects(post(me, "correction cannot reach all", { supersedes: 1 }), (e) => e.reason === "room-channel-off");
-  await post(a, "Can the two of you answer?", { opinions: 2 });
+  const count = messages.length;
+  await assert.rejects(post(a, "Both of you, discuss the smaller round", { opinions: 2 }), e => e.reason === "room-audience");
+  assert.equal(messages.length, count);
+  await post(a, "Can the two of you answer?");
   assert.deepEqual(
     messages.slice(-2).map((m) => m.peer.id),
     [me.id, b.id],
   );
-  assert.doesNotMatch(messages.at(-1).text, /SECRET/);
+  for (const msg of messages.slice(-2)) assert.doesNotMatch(msg.text, /SECRET/);
   await call("channel", 1, { room: roomId, revision: 1, peer: b.id, enabled: true });
   await post(me, "SECRET revision", { supersedes: 2 });
   assert.equal(messages.at(-1).peer.id, a.id);

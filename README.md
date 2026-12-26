@@ -62,6 +62,8 @@ The group name and **Leave** appear above the input. Press the name to see the c
 
 **Check the recipients before typing private text.** When you say “I want to talk just with Codex”, the current recipients hear that sentence. Wait for Claude to change the channels. You can also use the controls first. The window you type in always receives your words.
 
+To narrow **one question** in Studio, start with direct sharing off. Tell the agent “Ask this in Studio with just Codex and me this time.” The other members cannot read the question or answers through cross-agent. Your next group question uses your saved channels. Asking only Codex to *answer* a group question still lets the group read it.
+
 A closed channel stays closed for those messages. Turning it back on shares future text only. Mesh sends text typed by you. It leaves other agents’ messages, the local assistant’s replies, tool output and inputs with attachments in their original chat. When a desktop tool takes in text ahead of queued commands, the plugin keeps the text here and shows a notice.
 
 Restarting or reloading starts with sharing off. Codex and Antigravity can participate and use the regular discussion skill. Direct sharing starts in Claude Code.
@@ -85,6 +87,8 @@ Later, in the Codex conversation you invited:
 The selected conversations share a local [room](docs/commands.md#room). The original chat stays available in each app. Each question wakes only the other speakers you ask for. Their answers stay with that question even if they arrive out of order. Read the discussion from any member without waking anyone.
 
 Ask “Who has answered, and who is still checking?” The [progress view](docs/commands.md#progress-without-a-transcript) includes the person who asked, outstanding questions, current notes and each member's own progress reports. It works without sending another message.
+
+When you return, ask “What changed in Studio while I was away?” The agent can [catch up](docs/commands.md#catch-up) on corrections, notes, new answers and progress reports. A reply to an older question can show up here even after the group has moved on. Replies to replaced questions stay in the history.
 
 A room keeps each round locally for seven days. Only that round's audience can read the question and public replies through cross-agent. Choosing a speaker alone keeps the same audience. Each app retains its own chat history.
 
