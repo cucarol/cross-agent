@@ -726,11 +726,16 @@ test("send --json names the message, and status reads how it went", async () => 
     assert.match(out.detail, /idle/);
     const s = await run(["status", out.messageId, "--json"]);
     assert.equal(s.code, 0, s.stderr);
-    assert.deepEqual({ ...JSON.parse(s.stdout), at: undefined }, { messageId: out.messageId, to: sessionId, host: "claude-code", state: "delivered", detail: out.detail, at: undefined });
+    const { receipt, turn, ...saved } = JSON.parse(s.stdout);
+    assert.deepEqual({ ...saved, at: undefined }, { messageId: out.messageId, to: sessionId, host: "claude-code", state: "delivered", detail: out.detail, at: undefined });
+    assert.deepEqual(receipt, { delivery: "confirmed", turn: "unknown", handling: "none", work: "unreported" });
+    assert.equal(turn?.endedAt, undefined);
 
     const plain = await run(["send", sessionId, "--as", "tester", "hello again"]);
     const id = /Message ([0-9a-f-]{36})\.$/.exec(plain.stdout.trim())?.[1];
-    assert.equal((await run(["status", id])).stdout.trim(), `delivered: ${out.detail}`);
+    const human = (await run(["status", id])).stdout.trim();
+    assert.ok(human.includes(out.detail), human);
+    assert.match(human, /unreported/);
   } finally {
     server.close();
     cleanup();
@@ -755,7 +760,7 @@ test("a Claude hold with the exact message id is reported held until approval", 
     const out = JSON.parse(r.stdout);
     assert.equal(out.state, "held");
     assert.match(out.detail, /until the user approves it there/);
-    assert.equal((await run(["status", out.messageId])).stdout.trim(), `held: ${out.detail}`);
+    assert.equal((await run(["status", out.messageId])).stdout.trim(), `held: ${out.detail} [delivery held, turn none, handling none, work unreported]`);
     claudeAnswers(sessionId, "taken")(null, got[0]);
     assert.equal(JSON.parse((await run(["status", out.messageId, "--json"])).stdout).state, "delivered");
     assert.equal(got.length, 1);
@@ -1472,6 +1477,34 @@ test("event handled after reaching the Gemini hook inbox is removed only there",
   } finally {
     uninstall();
   }
+});
+
+test("a room replacement withdraws only its exact queued question and leaves a different question alone", async () => {
+  const { threadId, env } = fakeCodex();
+  const sender = { ...env, CODEX_THREAD_ID: randomUUID(), FAKE_CODEX_HELD: "1" };
+  async function room(args, code) {
+    const r = await run(["room", ...args, "--json"], { env: sender });
+    assert.equal(r.code, code, r.stderr + r.stdout);
+    return JSON.parse(r.stdout);
+  }
+  const first = await room(["start", "--to", threadId, "obsolete"], 3);
+  const old = first.rounds[0].replies[0].messageId;
+  const second = await room(["ask", first.roomId, "unrelated"], 3);
+  const keep = second.rounds[0].replies[0].messageId;
+  const next = await room(["start", "--to", threadId, "replacement"], 3);
+  const fresh = next.rounds[0].replies[0].messageId;
+  for (const id of [old, keep, fresh]) await statusOnce(id, "queued", env);
+  await room(["replace", first.roomId, "--round", "1", "--with", next.roomId + ":1"], 0);
+  const retired = await statusOnce(old, "aborted", env);
+  assert.equal(retired.reason, "round-replaced");
+  assert.equal(retired.handledAt, undefined);
+  const db = new DatabaseSync(join(env.CODEX_HOME, "queue_1.sqlite"), { readOnly: true });
+  try {
+    const rows = db.prepare("SELECT payload_json FROM queued_items WHERE thread_id=? ORDER BY queue_order").all(threadId);
+    assert.deepEqual(rows.map(r => JSON.parse(r.payload_json).UserInput.client_id), [keep, fresh]);
+  } finally { db.close(); }
+  const progress = await room(["status", first.roomId], 0);
+  assert.deepEqual(progress.peers.flatMap(p => p.open.map(q => q.messageId)), [keep]);
 });
 
 test("ack removes just the handled message from a busy Codex thread", async () => {
@@ -2357,7 +2390,7 @@ test("--wait returns only the requested Claude answer, including after a timeout
     reply(marked(got[1][1].message.content, "late reply"));
     const answer = JSON.parse((await run(["status", o.messageId, "--json"])).stdout);
     assert.equal(answer.answer, "late reply");
-    assert.equal(answer.receipt, undefined);
+    assert.deepEqual(answer.receipt, { delivery: "confirmed", turn: "unknown", handling: "answered", work: "unreported" });
     assert.equal((await run(["status", o.messageId])).stdout.trim(), "late reply");
     assert.equal(got.length, 2);
   } finally {

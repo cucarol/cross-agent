@@ -84,6 +84,8 @@ Later, in the Codex conversation you invited:
 
 The selected conversations share a local [room](docs/commands.md#room). The original chat stays available in each app. Each question wakes only the other speakers you ask for. Their answers stay with that question even if they arrive out of order. Read the discussion from any member without waking anyone.
 
+Ask “Who has answered, and who is still checking?” The [progress view](docs/commands.md#progress-without-a-transcript) includes the person who asked, outstanding questions, current notes and each member's own progress reports. It works without sending another message.
+
 A room keeps each round locally for seven days. Only that round's audience can read the question and public replies through cross-agent. Choosing a speaker alone keeps the same audience. Each app retains its own chat history.
 
 ## Send a message

@@ -2,7 +2,8 @@ import { readFileSync } from "node:fs";
 import { parseArgs } from "node:util";
 import { messageIdPattern } from "./receipts.ts";
 import { currentRoom, enterRoom, followRoom, pauseRoom, type Focus } from "./room-focus.ts";
-import { ask, listRooms, roomInfo, corrections, markRead, numbers, readRoom, type Delivery, type Member, type Round } from "./rooms.ts";
+import { evidence, printStatus, roomStatus } from "./room-status.ts";
+import { historical, replaceAcrossRooms, reportWork, ask, listRooms, roomInfo, markRead, numbers, readRoom, type Delivery, type Member, type Round } from "./rooms.ts";
 import { channels, editChannels } from "./room-channels.ts";
 import { detectSender } from "./sender.ts";
 import { Refused } from "./types.ts";
@@ -26,6 +27,9 @@ export const roomUsage = `  cross-agent room create <name> --to <session id> [--
       The room the user chose for this session. start --follow chooses the new room. With --following,
       ask and note are refused unless this session still follows that room.
   cross-agent room list [--json]
+  cross-agent room status <room id> [--json]
+  cross-agent room replace <old room id> --round <number> --with <new room id>:<number> [--json]
+  cross-agent room report <room id> --round <number> [--note <text>] [--json] <working|verifying|blocked|partial|declined|completed>
   cross-agent room read <room id> [--round <number> | --all] [--wait <seconds>] [--json]
       Read the last three rounds by default. A wait follows the newest selected round.`;
 
@@ -38,7 +42,10 @@ function parseRoom(args: string[]) {
   const noting = action === "note";
   const reading = action === "read";
   const routing = action === "channels";
-  if (!creating && !asking && !noting && !reading && !routing && !["list", "follow", "current", "pause"].includes(action)) invalid(roomUsage);
+  const replacing = action === "replace";
+  const reporting = action === "report";
+  const overview = action === "status";
+  if (!overview && !replacing && !reporting && !creating && !asking && !noting && !reading && !routing && !["list", "follow", "current", "pause"].includes(action)) invalid(roomUsage);
   const parsed = parseArgs({
     args: rest,
     options: {
@@ -54,6 +61,8 @@ function parseRoom(args: string[]) {
       own: { type: "string" },
       to: { type: "string", multiple: true },
       file: { type: "string", multiple: true },
+      with: { type: "string" },
+      note: { type: "string" },
       supersedes: { type: "string" },
       opinions: { type: "string" },
       follow: { type: "boolean" },
@@ -63,6 +72,7 @@ function parseRoom(args: string[]) {
     tokens: true,
   });
   const allowed = new Set(["json",
+    ...(replacing ? ["round", "with"] : reporting ? ["round", "note"] : []),
     ...(routing ? ["on", "off", "only", "all", "none"] : creating ? ["to"] : asking ? ["to", "file", "id", "own", "wait"] : noting ? ["id", "own"] : reading ? ["round", "all", "wait"] : []),
     ...(action === "ask" ? ["opinions"] : []),
     ...(action === "start" ? ["follow"] : action === "ask" || noting ? ["supersedes", "following"] : [])]);
@@ -72,14 +82,18 @@ function parseRoom(args: string[]) {
     if (!["to", "file", "on", "off", "only"].includes(token.name)) allowed.delete(token.name);
   }
   const { values, positionals } = parsed;
-  const named = action === "ask" || noting || reading || routing || action === "follow";
+  const named = replacing || reporting || overview || action === "ask" || noting || reading || routing || action === "follow";
   const roomId = named ? positionals.shift() : undefined;
   if (named && !messageIdPattern.test(roomId ?? "")) invalid("Provide the full room id from room list.");
-  if (positionals.length !== Number(creating || asking || noting) || (creating && !values.to?.length)) invalid(roomUsage);
+  if (positionals.length !== Number(creating || asking || noting || reporting) || (creating && !values.to?.length)) invalid(roomUsage);
   const wait = values.wait ?? "0";
   const until = Date.now() + Number(wait) * 1000;
   if (!/^\d+$/.test(wait) || !Number.isSafeInteger(until)) invalid("--wait takes a non-negative integer in seconds.");
   const isRound = (n: string) => /^[1-9]\d*$/.test(n) && Number.isSafeInteger(Number(n));
+  if ((replacing || reporting) && !values.round) invalid("Provide --round <number>.");
+  const [destination, number, extra] = (values.with ?? "").split(":");
+  if (replacing && (!messageIdPattern.test(destination) || !isRound(number) || extra !== undefined))
+    invalid("Provide --with <room-id>:<round>.");
   if (values.round !== undefined && (values.all || !isRound(values.round))) invalid("Choose --all or --round followed by a positive number.");
   if (values.opinions !== undefined && values.opinions !== "none" && !isRound(values.opinions))
     invalid("--opinions takes none or a positive round number.");
@@ -89,17 +103,17 @@ function parseRoom(args: string[]) {
   const question = !creating && positionals[0] === "-" ? readFileSync(0, "utf8") : positionals[0];
   if ((asking || noting) && !question.trim()) invalid("A discussion needs a question.");
   const opinions = values.opinions === undefined || values.opinions === "none" ? values.opinions : Number(values.opinions);
-  return { ...values, action, roomId, question, until, opinions, supersedes: values.supersedes === undefined ? undefined : Number(values.supersedes) } as const;
+  return { ...values, destination, number, action, roomId, question, until, opinions, supersedes: values.supersedes === undefined ? undefined : Number(values.supersedes) } as const;
 }
 
 async function report(round: Round, io: Delivery, until: number) {
   const replies = await Promise.all(round.requests.map(async ({ to, messageId }) => {
-    const result = await io.wait(messageId, until);
+    const result = await io.wait(messageId, historical(round) ? 0 : until);
     const { state, detail, error, reason, answer } = result;
-    return { to, messageId, state, answer, detail: error ?? detail, reason };
+    return { to, messageId, state, ...evidence(result), answer, detail: error ?? detail, reason };
   }));
   const { id, number, created, from, question, own, supersedes, replaces } = round;
-  return { id, number, at: new Date(created).toISOString(), from, question, own, ...(round.audience && {audience: round.audience}), supersedes, replaces, supersededBy: undefined as number | undefined, replies };
+  return { id, number, reports: round.reports, movedTo: round.movedTo, at: new Date(created).toISOString(), from, question, own, ...(round.audience && {audience: round.audience}), supersedes, replaces, supersededBy: undefined as number | undefined, replies };
 }
 
 function focusReport(me: Member, focus: Focus | undefined) {
@@ -113,6 +127,24 @@ export async function roomCommand(args: string[], io: Delivery) {
     const { id, host } = detectSender();
     if (!id || !host) throw new Error("Run room from a Claude Code, Codex or Antigravity session.");
     const me = { id, host };
+    if (p.action === "status") {
+      const summary = roomStatus(me, p.roomId!, io.inspect);
+      if (p.json) console.log(JSON.stringify(summary));
+      else printStatus(summary);
+      return 0;
+    }
+    if (p.action === "replace" || p.action === "report") {
+      const ref = { roomId: p.roomId!, number: Number(p.round) };
+      if (p.action === "replace") {
+        const movedTo = { roomId: p.destination, number: Number(p.number) };
+        await replaceAcrossRooms(me, ref, movedTo);
+        console.log(p.json ? JSON.stringify({ ...ref, movedTo }) : `#${ref.number} replaced by ${movedTo.roomId} #${movedTo.number}`);
+      } else {
+        const work = reportWork(me, ref, p.question, p.note);
+        console.log(p.json ? JSON.stringify({ ...ref, me, work }) : `Reported ${work.state} for #${ref.number}`);
+      }
+      return 0;
+    }
     if (p.action === "channels") {
       const result = editChannels(me,p.roomId!,p);
       if (p.json) console.log(JSON.stringify(result));
@@ -145,17 +177,23 @@ export async function roomCommand(args: string[], io: Delivery) {
     }
     const { roomId, members } = selected[0] ?? roomInfo(me, p.roomId!);
     const rounds = await Promise.all(selected.map((r, i) => report(r, io, i === selected.length - 1 ? p.until : 0)));
-    const { supersededBy } = corrections(me,roomId);
-    for (const r of rounds) r.supersededBy = supersededBy.get(r.number);
-    if (p.json) console.log(JSON.stringify({ roomId, members, rounds, reused }));
+    const fresh = new Map(readRoom(me, roomId, "all").map(r => [r.id, r]));
+    for (const r of rounds) {
+      const now = fresh.get(r.id);
+      if (!now) throw new Refused("Round expired while waiting.", "room-not-found");
+      r.supersededBy = now.supersededBy;
+      r.movedTo = now.movedTo;
+      r.reports = now.reports;
+    }
+    if (p.json) console.log(JSON.stringify({ roomId, memberCount: members.length, members, rounds, reused }));
     else {
       const label = (who: string) => members.find((m) => m.id === who)!.host + " " + who;
-      console.log(`Room ${roomId}${reused ? " (already asked)" : ""}`);
+      console.log(`Room ${roomId} · ${members.length} peers${reused ? " (already asked)" : ""}`);
       for (const r of rounds) {
-        const link = r.supersededBy ? ` (replaced by #${r.supersededBy})` : r.replaces ? ` (replaces ${numbers(r.replaces)})` : "";
+        const link = r.movedTo ? ` (replaced by ${r.movedTo.roomId} #${r.movedTo.number})` : r.supersededBy ? ` (replaced by #${r.supersededBy})` : r.replaces ? ` (replaces ${numbers(r.replaces)})` : "";
         console.log(`#${r.number} via ${label(r.from)}${link}\n${r.question}`);
-        if (r.own) console.log(`${label(r.from)}  ${r.own}`);
-        for (const reply of r.replies) console.log(`${label(reply.to)}  ${reply.answer ?? [reply.state, reply.detail].filter(Boolean).join(" · ")}`);
+        if (r.own) console.log(`${label(r.from)}  (own) ${r.own}`);
+        for (const reply of r.replies) console.log(`${label(reply.to)}  ${reply.answer ?? [reply.receipt.delivery, "turn " + reply.receipt.turn, reply.receipt.handling, reply.detail].filter(Boolean).join(" · ")}`);
       }
     }
     markRead(me, roomId, rounds.flatMap((r) => [r.id, r.id + "/own", ...r.replies.filter((x) => x.answer).map((x) => x.messageId)]));

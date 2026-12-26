@@ -41,6 +41,10 @@ First read an existing answer with `room read` if that is all the user needs. Re
 - Use `--opinions <round>` to compare views on one round. Combine it with `--to` to invite only one speaker to reconsider.
 - For an open continuation, omit the option to include unread views from the discussion. A later reply never starts a new round on its own.
 
+## Recover a discussion
+
+Use `cross-agent room status <room-id> --json` before relaying a handoff. Count the initiator with the other peers. Check open questions, current notes and corrections before quoting earlier replies. Use `room read` for the exact words. If you are doing shared work the user already authorized, you can report your own progress without waking anyone. Use `cross-agent room report <room-id> --round <number> verifying --note "<short public evidence>"`. Other states are working, completed, partial, blocked and declined. A reply or turn end alone proves no work outcome.
+
 ## Correct
 
 When the user replaces previous words, include their complete new wording and identify the old round. Use ordinary follow-ups for additions.
@@ -61,3 +65,5 @@ cross-agent room read <room-id> --round <number> [--wait <seconds>] --json
 Keep the room id and round number from the first result. Share available answers and disagreements. Name speakers who are still busy or waiting for approval when their status confirms it. If replies are missing, read the same round again with up to 90 seconds of shared waiting while the discussion is active. Check for late replies before continuing that discussion. Stop collecting when the user moves on.
 
 A round with `supersededBy` is history, including late answers to it. Follow the link to the current words.
+
+If a question moves to a new group by explicit request, a session in both audiences can run `cross-agent room replace <old-room-id> --round <number> --with <new-room-id>:<number>`. Everyone in the old audience must be in the new one. Follow `movedTo` using `room status`. Leave unrelated questions active.

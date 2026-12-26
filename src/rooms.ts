@@ -4,7 +4,9 @@ import { resolve } from "node:path";
 import { followRoom, requireFollowing } from "./room-focus.ts";
 import { audienceFor, requireChannels } from "./room-channels.ts";
 import { catalogMember, roomInfo } from "./room-names.ts";
-import { change, database, outcomeKeepMs, reserveMessage, type Step } from "./store.ts";
+import { withdraw } from "./receipts.ts";
+import { workResults } from "./receipt-facts.ts";
+import { change, database, outcomeKeepMs, readOutcome, reserveMessage, type Step } from "./store.ts";
 import { Refused, type Session } from "./types.ts";
 
 export { roomInfo } from "./room-names.ts";
@@ -27,7 +29,14 @@ export type Round = {
   // Derived on read: every earlier round these words replace, and the round whose words count now.
   replaces?: number[];
   supersededBy?: number;
+  movedTo?: RoundRef;
+  record?: boolean;
+  reports?: Record<string, WorkReport>;
 };
+
+export type RoundRef = { roomId: string; number: number };
+export type WorkReport = { state: string; at: string; note?: string };
+export const historical = (r: Round) => !!(r.supersededBy || r.movedTo);
 
 export type Ask = {
   roomId?: string;
@@ -79,9 +88,50 @@ export function corrections(me: Member, roomId: string) {
 
 // Sessions keep running the plugin version they started with, and versions before 0.8 quote every round as
 // current. Moving the old words and requests under `was` leaves those versions only the pointer to quote.
-function retire({ id, question, own, requests }: Round, by: number) {
-  const moved = { question: `(Replaced by #${by}.)`, own: null, requests: [], was: { question, own, requests } };
+function retire({ id, question, own, requests }: Round, by: number | RoundRef) {
+  const ref = typeof by === "number" ? "#" + by : by.roomId + " #" + by.number;
+  const moved = { ...(typeof by !== "number" && { movedTo: by }), question: "(Replaced by " + ref + ".)", own: null, requests: [], was: { question, own, requests } };
   database().prepare("UPDATE room_rounds SET data=json_patch(data, ?) WHERE id=?").run(JSON.stringify(moved), id);
+}
+
+// No host calls under the ledger lock. The runner covers a handoff that wins
+// the race with retirement. A host may also decline withdrawal or already be running.
+async function withdrawReplaced(round: Round) {
+  await Promise.allSettled(round.requests.map(async ({ messageId }) => {
+    const o = readOutcome(messageId);
+    if (o?.queue || o?.host === "agy") await withdraw(o);
+  }));
+}
+
+// Link one question only. The larger audience never inherits text or membership from the old room.
+export async function replaceAcrossRooms(me: Member, old: RoundRef, next: RoundRef) {
+  const replaced = change((db) => {
+    if (old.roomId === next.roomId) throw new Refused("Use --supersedes within one room.", "room-usage");
+    const [a] = readRoom(me, old.roomId, old.number);
+    const [b] = readRoom(me, next.roomId, next.number);
+    if (a.movedTo?.roomId === next.roomId && a.movedTo.number === next.number) return;
+    if (historical(a) || historical(b)) throw new Refused("Read the current round before replacing it.", "round-replaced");
+    if (!db.prepare("SELECT 1 FROM room_rounds a, room_rounds b WHERE a.id=? AND b.id=? AND a.rowid < b.rowid").get(a.id,b.id))
+      throw new Refused("A replacement must be newer.", "room-order");
+    if (!(a.audience ?? a.members).every(x => (b.audience ?? b.members).some(y => x.id === y.id && x.host === y.host)))
+      throw new Refused("The new question must be visible to every original recipient.", "room-audience");
+    retire(a, next);
+    return a;
+  });
+  if (replaced) await withdrawReplaced(replaced);
+}
+
+export function reportWork(me: Member, ref: RoundRef, state: string, note?: string) {
+  if (!["working", "verifying", ...workResults].includes(state) || (note !== undefined && (!note.trim() || note.length > 240)))
+    throw new Refused("Choose working, verifying, completed, partial, blocked or declined. Optional public note up to 240 characters.", "room-usage");
+  return change((db) => {
+    const [r] = readRoom(me, ref.roomId, ref.number);
+    if (historical(r)) throw new Refused("Cannot report on a replaced round.", "round-replaced");
+    const report = { state, at: new Date().toISOString(), note };
+    const reports = { ...r.reports, [me.id]: report };
+    db.prepare("UPDATE room_rounds SET data=json_set(data,'$.reports',json(?)) WHERE id=?").run(JSON.stringify(reports),r.id);
+    return report;
+  });
 }
 
 export const numbers = (list: number[]) => list.map((n) => "#" + n).join(", ");
@@ -185,7 +235,7 @@ function context(rounds: Round[], recipients: Member[], inspect: Delivery["inspe
     });
     const urgent = new Set(corrected.map((r) => byNumber.get(r.supersededBy!)!.id));
     const unread = lines.filter((l) =>
-      canRead(l.round) && l.round.supersededBy === undefined && l.author !== to && !skip.has(l.id) &&
+      canRead(l.round) && !historical(l.round) && l.author !== to && !skip.has(l.id) &&
       (!l.author || opinions === undefined || opinions === l.round.number)
     ).reverse();
     const quoted = new Map<string, string>();
@@ -215,7 +265,7 @@ function context(rounds: Round[], recipients: Member[], inspect: Delivery["inspe
 function prompt(r: Round, history: History, name?: string) {
   const lines = [
     `Shared discussion ${r.roomId} · #${r.number} via ${speaker(r.members, r.from)}`,
-    name ? `Mesh · ${name}` : r.members.map((m) => speaker(r.members, m.id)).join(" · "),
+    name ? `Mesh · ${name} · ${r.audience?.length ?? r.members.length}/${r.members.length} peers including initiator` : r.members.map((m) => speaker(r.members, m.id)).join(" · "),
     "Give one public answer to the user's question. Do not forward it, start another round or change files.",
   ];
   if (history.corrected.length) lines.push("", `The user has since replaced ${history.corrected.join(", ")}.`);
@@ -266,7 +316,7 @@ export async function ask(me: Member, input: Ask, io: Delivery) {
     if (typeof input.opinions === "number") {
       const source = rounds.find((r) => r.number === input.opinions);
       if (!source) throw new Refused(`Round #${input.opinions} is not in this room.`, "round-not-found");
-      if (source.supersededBy || source.number === supersedes)
+      if (historical(source) || source.number === supersedes)
         throw new Refused(`Cannot quote opinions on replaced round #${source.number}.`, "round-replaced");
     }
     const target = rounds.find((r) => r.number === supersedes);
@@ -283,11 +333,13 @@ export async function ask(me: Member, input: Ask, io: Delivery) {
     const roomId = input.roomId ?? randomUUID();
     const forMember = context(rounds.map((r) => (replaces?.includes(r.number) ? { ...r, supersededBy: number } : r)), peers, io.inspect, input);
     const tasks = peers.map((peer) => ({ peer, messageId: randomUUID(), history: forMember(peer.id) }));
+    const currentIds = new Set(rounds.filter(r => !historical(r)).map(r => r.id));
     const result = change((db) => {
       const concurrent = existing();
       if (concurrent) return concurrent;
       const latest = input.roomId ? roomInfo(me, roomId).number : 0;
-      if (latest !== last) return "quotes are out of date";
+      const moved = db.prepare("SELECT id FROM room_rounds WHERE room=? AND data ->> '$.movedTo' IS NOT NULL").all(roomId);
+      if (latest !== last || moved.some(row => currentIds.has(String(row.id)))) return "quotes are out of date";
       if (routing) requireChannels(me,roomId,routing.revision);
       if (input.meshLease !== undefined) {
         const active = db.prepare("UPDATE mesh_windows SET updated=? WHERE host=? AND session=? AND active=1 AND lease=?")
@@ -296,6 +348,7 @@ export async function ask(me: Member, input: Ask, io: Delivery) {
       }
       if (input.following) requireFollowing(me, roomId);
       if (supersedes !== undefined && !target) throw new Refused(`Round #${supersedes} is not in this room.`, "round-not-found");
+      if (target?.movedTo) throw new Refused("That question was replaced in " + target.movedTo.roomId + ".", "round-replaced");
       if (target?.supersededBy !== undefined)
         throw new Refused(`Round #${supersedes} was already replaced by #${target.supersededBy}. Read that round before correcting it. Nothing was sent.`, "round-replaced");
       const created = Date.now();
@@ -304,15 +357,19 @@ export async function ask(me: Member, input: Ask, io: Delivery) {
           throw new Error("Message id already reserved.");
         return { to: peer.id, messageId, included: history.selected };
       });
-      const data = { from: me.id, question, own, ...(audience ? { audience } : { members: roster }), requests, fingerprint, supersedes };
+      const data = { from: me.id, question, own, ...(input.record && { record: true }), ...(audience ? { audience } : { members: roster }), requests, fingerprint, supersedes };
       db.prepare("INSERT INTO room_rounds (id,room,number,created,data) VALUES (?,?,?,?,?)").run(id, roomId, number, created, JSON.stringify(data));
       if (target) retire(target, number);
       if (input.follow) followRoom(me, roomId);
       return { round: { id, roomId, number, created, ...data, members: roster, replaces } as Round, reused: false };
     });
     if (typeof result === "string") continue;
-    if (!result.reused)
-      await Promise.all(tasks.map(({ peer, messageId, history }) => io.send(peer, messageId, prompt(result.round, history, info?.name), files)));
+    if (!result.reused) {
+      await Promise.all([
+        target && withdrawReplaced(target),
+        ...tasks.map(({ peer, messageId, history }) => io.send(peer, messageId, prompt(result.round, history, info?.name), files)),
+      ]);
+    }
     return result;
   }
 }

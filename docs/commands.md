@@ -137,6 +137,9 @@ cross-agent room create <name> --to <session-id> [--to <session-id>]... [--json]
 cross-agent room start --to <session-id> [--to <session-id>]... [options] "<question>"
 cross-agent room channels <room-id> [--off <id> | --on <id> | --only <id>... | --all | --none] [--json]
 cross-agent room list [--json]
+cross-agent room status <room-id> [--json]
+cross-agent room report <room-id> --round <number> <working|verifying|blocked|partial|completed|declined> [--note <text>] [--json]
+cross-agent room replace <old-room-id> --round <number> --with <new-room-id>:<number> [--json]
 cross-agent room read <room-id> [--round <number> | --all] [--wait <seconds>] [--json]
 cross-agent room ask <room-id> [--to <member-id>]... [options] "<follow-up>"
 cross-agent room note <room-id> [--supersedes <round>] [--own <text>] [--following] [--id <uuid>] [--json] "<words>"
@@ -176,19 +179,31 @@ Each session can follow one room, so an agent can look up which group its user i
 
 `current` prints the room with `paused`, or `null` in JSON when there is none. `ask` and `note` always name their room. With `--following` they check the choice in the same transaction that records the round. After a pause, a switch or an expiry they exit 1 with the reason `room-not-followed`, or `room-not-found` once the room itself has expired, and nothing is sent. Without `--following` they work in any room of this session. The choice lasts seven days from the latest round at the time, or from the last question or note sent with `--following`.
 
+### Progress without a transcript
+
+`room status` shows one row per member, including the session that asked. For the latest active discussion it counts the audience, the initiator's public view (if supplied) and each answer. The JSON fields are `participation`, `peers`, `latest`, `updates` and `replaced`. Each peer's `open` list includes unanswered requests from earlier active rounds, including failed deliveries. A late reply closes only its own request. Check `receipt` for the evidence behind each state.
+
+The view includes current notes and corrections, without guessing which opinions became decisions. It respects the audience of each round. Checking status neither wakes a session nor marks opinions as read.
+
+On a shared task, each member can use `room report` for their own work. A report replaces that member's previous report on the same round. The optional note (up to 240 characters) goes to that round's audience only. Other members see it when they check. Reports carry a timestamp and are self-reported. Silence leaves work unreported. A reply alone says nothing about implementation or verification.
+
 ### Corrections
 
 `--supersedes <round>` states that the user's new words replace those of an earlier round in the same room. Any member can correct any round. cross-agent never infers a correction from the wording.
 
 The old round and its answers stay readable, including answers that arrive later. Read marks it with `supersededBy`, the round whose words count now. The new round has `supersedes`, the round it named, and `replaces`, every earlier wording in that chain. Later questions no longer quote anything from the old round. A member who was given the old words is told once which round replaced them.
 
-A round can be replaced once. A second correction to it exits 1 with the reason `round-replaced` and names the current round, so that two sessions cannot overwrite each other unnoticed. Correct the current round instead. If the old question had not reached a member yet, it is not delivered: its reply shows `aborted` with the same reason.
+A round can be replaced once. A second correction to it exits 1 with the reason `round-replaced` and names the current round, so that two sessions cannot overwrite each other unnoticed. Correct the current round instead. A confirmed withdrawal shows `aborted` with that reason.
+
+When a user explicitly replaces a question in another room, a member of both audiences can link the old round to the newer one with `room replace`. Every original recipient must have access to the newer round. The old round points to `movedTo` (room ID and number). Other questions, membership, channel choices and follow settings stay unchanged. No history is copied. Creating a larger group alone leaves earlier discussions intact.
+
+A replacement stops requests still awaiting handoff. Cross-agent tries to withdraw unchanged copies still in the Codex queue or Antigravity hook inbox. It cannot recall a running turn or Claude's private queue. A Codex hook can flag a matching original or a stale quote if the host still provides that prompt. Replaced answers remain in history.
 
 ### Results
 
 Read returns the last three rounds in chronological order, a numbered round with `--round`, or all retained rounds with `--all`. A wait on read follows the newest selected round. Neither reading nor receiving an answer starts another turn.
 
-The JSON for each round has `id`, `number`, `at`, `from`, `question`, optional `audience` for a named group, `own`, `supersedes`, `replaces` and `supersededBy`, and `replies`. Each reply identifies the member (`to`), its `messageId`, delivery `state`, and any `answer`, `detail` or refusal `reason`. Use the session ids in `members` to identify speakers. A delivery state alone does not imply an answer.
+The top-level `memberCount` includes the initiator. The JSON for each round has `id`, `number`, `at`, `from`, `question`, optional `audience` for a named group, `own`, `supersedes`, `replaces` and `supersededBy`, optional `movedTo`, `reports` and `replies`. Each reply identifies the member (`to`), its `messageId`, delivery `state`, and any `answer`, `detail` or refusal `reason`. Use the session ids in `members` to identify speakers. Each reply includes its `receipt` and any available turn times. A delivery state alone does not imply an answer.
 
 Start and ask exit 0 when every requested answer is available, 1 if any delivery failed, was held or was interrupted, and 3 for other outstanding answers. Check each result even on exit 1. Use `room read` for the same round to pick up late replies. A successful list or read exits 0 regardless of delivery states.
 
@@ -212,6 +227,17 @@ For a direct answer, `status` prints the answer as text or includes it in the JS
 | `unknown` | The handoff or the outcome of this particular turn could not be confirmed. |
 | `held` | The running session holds the message until the user approves it there. |
 | `failed` | The message was not delivered. `error` gives the reason. |
+
+Use the JSON `receipt` for the independent facts. The existing `state` remains for compatibility.
+
+| Field | Values |
+|---|---|
+| `delivery` | pending, queued, held, confirmed, withdrawn, failed, unknown |
+| `turn` | none, running, ended, aborted, unknown |
+| `handling` | none, answered, acknowledged, unacknowledged |
+| `work` | unreported, completed, partial, blocked, declined |
+
+An ended turn can remain unacknowledged. A reply can arrive while the turn is running. A reported result is the recipient's own statement, with its timestamp and optional note in the top-level `work` object. Cross-agent cannot independently verify that work. Use the same message ID to check unknown outcomes later.
 
 A `held` message already waits for approval. A direct answer may later appear. Sending again would create another held copy.
 
@@ -243,13 +269,13 @@ In a Codex thread, `inbox` lists ordinary cross-agent messages still in that thr
 
 Use `--for` in the receiving thread before acting on an ordinary note from another session. The JSON result contains `current` with the specified id's status and `pending` with all waiting notes. A `historical` note has been handled or explicitly superseded, even if the newer note has already left the queue. Keep its original text as context. Check the user's latest decision before acting on any remaining requests.
 
-`cross-agent ack <message id> [--json]`
+`cross-agent ack <message id> [--result completed|partial|blocked|declined [--note <text>]] [--json]`
 
-`cross-agent ack --as <program> --event <key> [--json]`
+`cross-agent ack --as <program> --event <key> [--result completed|partial|blocked|declined [--note <text>]] [--json]`
 
 Only the receiving session can acknowledge its own ordinary messages. After verifying a replacement, acknowledge the superseded id without carrying out its instructions. For an active message, complete the work and save any required receipts first. Use the exact message id, or use the program and key even if the sender has yet to hand off the event. For the build example the receiver runs `cross-agent ack --as build --event run-42 --json`. A direct question still needs its requested answer.
 
-The JSON result contains `messageId`, `handledAt`, `removed` and `detail`. The first acknowledgement sets `handledAt`. A queued copy can be withdrawn from the Codex queue or an unclaimed Antigravity hook inbox. Only confirmed removal gives `removed: true`. Already running turns and messages in a host's private inbox stay with the host. Repeat acknowledgements keep the first timestamp. Exit 1 means the request was refused or could not be confirmed. Do not resend the original message.
+The JSON result contains `messageId`, `handledAt`, `removed` and `detail`. The first acknowledgement sets `handledAt`. A queued copy can be withdrawn from the Codex queue or an unclaimed Antigravity hook inbox. Only confirmed removal gives `removed: true`. Already running turns and messages in a host's private inbox stay with the host. Repeat acknowledgements keep the first handling timestamp. Supply another `--result` to update the reported outcome. Exit 1 means the request was refused or could not be confirmed. Do not resend the original message.
 
 ## self
 
