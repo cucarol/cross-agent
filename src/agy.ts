@@ -8,6 +8,7 @@ import { agentEnv } from "./agent-env.ts";
 import { takeTurn } from "./turns.ts";
 import { type Outgoing, type SendResult, type Session, UnconfirmedDelivery } from "./types.ts";
 import { replaceFile, type Step } from "./store.ts";
+import { sessionList } from "./session-list.ts";
 
 // agy keeps the conversations of its terminal (the CLI) and of the Antigravity app in two stores.
 const gemini = join(homedir(), ".gemini");
@@ -161,18 +162,18 @@ function toSession(store: Store, id: string, mtime: number, meta: Record<string,
   };
 }
 
-// Conversations of both stores, by last activity, archived ones left out. The app's runState, when
-// it runs, says which of its conversations are busy.
+// Merge both stores by last activity. A running app reports which conversations are busy.
 export async function listAgy(limit: number, inFolder: (f: string) => boolean, includeArchived = false): Promise<Session[]> {
   const meta = metadata();
   const last = lastFolders();
   const all = (["cli", "app"] as const).flatMap((store) => conversations(store).map((c) => ({ store, ...c }))).sort((a, b) => b.mtime - a.mtime);
-  const out: Session[] = [];
+  const list = sessionList(limit, includeArchived);
   for (const c of all) {
-    if (out.length >= limit) break;
+    if (list.full) break;
     const s = toSession(c.store, c.id, c.mtime, meta, last, inFolder);
-    if (s && (includeArchived || !s.archived)) out.push(s);
+    if (s) list.add(s);
   }
+  const out = list.sessions;
   const h = out.some((s) => s.native.store === "app") ? hub() : undefined;
   if (h)
     await Promise.all(

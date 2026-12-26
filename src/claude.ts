@@ -8,6 +8,7 @@ import { createInterface } from "node:readline";
 import { agentEnv } from "./agent-env.ts";
 import { advanceThroughCompleteLines, type TranscriptCursor } from "./answers.ts";
 import { desktopSessions, type DesktopSessions } from "./claude-desktop.ts";
+import { sessionList } from "./session-list.ts";
 import type { TurnTimes } from "./turn-result.ts";
 import { takeTurn } from "./turns.ts";
 import { type Outgoing, Refused, type SendResult, type Session, UnconfirmedDelivery } from "./types.ts";
@@ -242,18 +243,17 @@ export function listClaude(limit: number, inFolder: (f: string) => boolean, incl
   const out = running.filter((r) => inFolder(r.cwd)).map((r) => runningSession(r, all, desktop))
     .filter((s) => includeArchived || !s.archived);
   const ids = new Set(running.map((r) => r.sessionId));
-  let stopped = 0;
+  const stopped = sessionList(limit, includeArchived);
   for (const t of all) {
-    if (stopped >= limit) break;
+    if (stopped.full) break;
     if (ids.has(t.sessionId)) continue;
     const archived = archiveFlag(t, desktop);
-    if (!includeArchived && archived) continue;
+    if (!stopped.spaceFor(archived)) continue;
     const session = stoppedSession(t, desktop, archived);
     if (session.deleted || !inFolder(session.folder)) continue;
-    out.push(session);
-    stopped++;
+    stopped.add(session);
   }
-  return out;
+  return out.concat(stopped.sessions);
 }
 
 // Every match, archived ones too, so a prefix never comes to mean another session once one is archived.

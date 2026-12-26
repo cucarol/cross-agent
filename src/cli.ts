@@ -23,7 +23,7 @@ const usage = `cross-agent: send a message into another Agent session on this ma
       Running Claude Code sessions, then recent stopped ones, Codex threads and Antigravity conversations:
       id, host, state, last active, name, folder.
       --folder keeps the sessions working in that folder or below it.
-      --include-archived shows known archives for inspection. Restore them in the host before sending.
+      --include-archived counts archives separately. Restore them in the host before sending.
 
   cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply | --work | --wait <seconds> [--with-history]] [--id <uuid> | --event <key>] [--supersedes <message id>] [--json] <text>
       Delivers <text> into that one session's conversation; an idle session starts a turn on it.

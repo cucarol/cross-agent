@@ -25,7 +25,7 @@ Claude Desktop and the Claude Code CLI or Agent SDK keep separate archive marks.
 |---|---|
 | `--folder <path>` | Matches the folder or a descendant. For an Antigravity session with multiple local roots, returns the session once with its first matching root. Sessions without a known folder appear only in unfiltered lists. |
 | `--all` | Raises each limit of 15 to 500. |
-| `--include-archived` | Includes known archives within those limits. The plain list marks them `[archived]`. |
+| `--include-archived` | Adds up to 15 archives per host, or 500 with `--all`, without displacing current sessions. The plain list marks them `[archived]`. |
 | `--json` | Prints a JSON array with one object for each session. |
 
 Each object in the `--json` output has these fields:

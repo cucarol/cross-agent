@@ -10,6 +10,7 @@ import { CodexQueue, codexHome, plainPath, queuedText } from "./codex-queue.ts";
 import { takeTurn } from "./turns.ts";
 import { type Session, UnconfirmedDelivery } from "./types.ts";
 import { readOutcome, type Queued, type Step } from "./store.ts";
+import { sessionList } from "./session-list.ts";
 
 const listedSources = ["vscode", "cli", "exec", "appServer"];
 
@@ -75,7 +76,12 @@ export function listCodex(limit: number, inFolder: (folder: string) => boolean, 
     )
     .all(Number(includeArchived), ...listedSources) as Row[];
   d.close();
-  return rows.filter((r) => inFolder(plainPath(r.cwd))).slice(0, limit).map(toSession);
+  const list = sessionList(limit, includeArchived);
+  for (const r of rows) {
+    if (list.full) break;
+    if (list.spaceFor(!!r.archived) && inFolder(plainPath(r.cwd))) list.add(toSession(r));
+  }
+  return list.sessions;
 }
 
 export function findThreads(idPrefix: string, includeArchived = false): (Row & { session: Session })[] {

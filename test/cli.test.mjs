@@ -2632,3 +2632,30 @@ test("a message queued while the thread is busy runs once, after the turn in pro
     app.stop();
   }
 });
+
+test("including history never displaces a current session for any host", async () => {
+  const project = join(home, "archive-scope");
+  fakeCodex();
+  const db = new DatabaseSync(join(home, ".codex", "state_5.sqlite"));
+  const insert = db.prepare("insert into threads values (?, 'test', '', ?, '', 0, ?, '', '', ?, 'cli')");
+  for (let n = 0; n < 32; n++) {
+    const id = randomUUID(), archived = n >= 16;
+    insert.run(randomUUID(), project, n, Number(archived));
+    writeAgyConversation("antigravity-cli", randomUUID(), { title: "test", workspace: project, archived });
+    writeTranscript("archive-scope", id, [{ type: "user", sessionId: id, cwd: project }]);
+    if (archived) {
+      const dir = join(home, ".claude", "projects", "archive-scope", id);
+      mkdirSync(dir);
+      writeFileSync(join(dir, "archived.json"), JSON.stringify({ archived }));
+    }
+  }
+  db.close();
+  const list = async (...extra) => JSON.parse((await run(["list", "--json", "--folder", project, ...extra])).stdout);
+  const normal = await list(), extended = await list("--include-archived");
+  for (const host of ["codex", "claude-code", "agy"]) {
+    const current = rows => rows.filter(s => s.host === host && !s.archived).map(s => s.id);
+    assert.equal(current(normal).length, 15, host);
+    assert.deepEqual(current(extended), current(normal), host);
+    assert.equal(extended.filter(s => s.host === host && s.archived).length, 15, host);
+  }
+});

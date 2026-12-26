@@ -85,7 +85,8 @@ test("the list leaves archived sessions out before it counts, and shows them whe
   desktop(ids[2], true);
   desktop(ids[1], false);
   assert.deepEqual(listed(2, anywhere), [ids[1], ids[0]]);
-  assert.deepEqual(listed(2, anywhere, true), [ids[3], ids[2]]);
+  assert.deepEqual(listed(2, anywhere, true), [ids[3], ids[2], ids[1], ids[0]]);
+  assert.deepEqual(listed(1, anywhere, true), [ids[3], ids[1]]);
   assert.deepEqual(listClaude(9, anywhere, true).map((s) => s.archived), [true, true, false, undefined]);
 });
 
