@@ -126,6 +126,88 @@ test("delivers into a Claude Code session's inbox", async () => {
   }
 });
 
+test("one Claude conversation, two writers: refuse both inboxes and keep the exact receiver on the receipt", async () => {
+  const id = randomUUID(), sdk = pipeName("sdk"), app = pipeName("app");
+  const sessions = join(home, ".claude", "sessions");
+  const cleanup = writeClaudeRecord(id, app);
+  const record = (pid, entrypoint, status, pipe) => {
+    const file = join(sessions, pid + ".json");
+    writeFileSync(file, JSON.stringify({ pid, sessionId: id, cwd: home, entrypoint, status, messagingSocketPath: pipe }));
+    return file;
+  };
+  record(process.pid, "claude-desktop", "idle", app);
+  const other = record(process.ppid, "sdk-cli", "busy", sdk);
+  const { server, got } = await pipeServer(app, 2, claudeAnswers(id, "taken"));
+  try {
+    const send = async (target) => JSON.parse((await run(["send", target, "--json", "--as", "test", "one task"])).stdout);
+    const refused = await send(id);
+    const saved = JSON.parse((await run(["status", refused.messageId, "--json"])).stdout);
+    for (const r of [saved, refused]) {
+      assert.deepEqual([r.state, r.host, r.to, r.reason], ["failed", "claude-code", id, "claude-overlap"]);
+      assert.equal(r.receipt.delivery, "failed");
+    }
+    const rows = JSON.parse((await run(["list", "--json"])).stdout).filter(s => s.id === id);
+    assert.equal(rows.length, 1);
+    assert.equal(rows[0].state, "busy");
+    assert.equal(rows[0].claude.route, "overlap");
+    assert.deepEqual(rows[0].claude.writers.map(w => w.entrypoint).sort(), ["claude-desktop", "sdk-cli"]);
+    assert.match((await run(["list"])).stdout, /overlap/);
+    assert.equal((await send(id.slice(0, 12))).reason, "claude-overlap");
+    assert.equal(got.length, 0);
+    rmSync(other);
+    const delivered = await send(id);
+    assert.equal(delivered.state, "delivered");
+    assert.deepEqual(got.map(pair => pair[1].msg_id), [delivered.messageId]);
+  } finally {
+    server.close();
+    rmSync(other, { force: true });
+    cleanup();
+  }
+});
+
+test("live Claude rejects a model or effort change instead of dispatching it as text", async () => {
+  const id = randomUUID(), pipe = pipeName("live-settings");
+  const cleanup = writeClaudeRecord(id, pipe);
+  const { server, got } = await pipeServer(pipe, 2, claudeAnswers(id, "taken"));
+  try {
+    for (const option of [["--effort", "xhigh"], ["--model", "claude-opus-5-6"]]) {
+      const r = await run(["send", id, "--json", "--as", "test", ...option, "do not dispatch"]);
+      assert.equal(r.code, 1);
+      const record = JSON.parse(r.stdout);
+      assert.deepEqual([record.reason, record.to, record.host], ["claude-live-settings", id, "claude-code"]);
+    }
+    assert.equal(got.length, 0);
+  } finally {
+    server.close();
+    cleanup();
+  }
+});
+
+test("desktop-only delivery never wakes a stopped session or selects a terminal", async () => {
+  const id = randomUUID(), pipe = pipeName("desktop-only");
+  const file = join(home, ".claude", "sessions", process.pid + ".json");
+  writeTranscript(home.replace(/[^A-Za-z0-9]/g, "-"), id, [{ type: "user", sessionId: id, cwd: home, entrypoint: "claude-desktop" }]);
+  const send = async () => JSON.parse((await run(["send", id, "--desktop", "--json", "--as", "test", "active app only"], { env: { PATH: home } })).stdout);
+  const stopped = await send();
+  assert.equal(stopped.reason, "claude-desktop-required");
+  const cleanup = writeClaudeRecord(id, pipe);
+  const record = JSON.parse(readFileSync(file, "utf8"));
+  const { server, got } = await pipeServer(pipe, 2, claudeAnswers(id, "taken"));
+  try {
+    for (const entrypoint of ["sdk-cli", "cli", "claude-desktop"]) {
+      writeFileSync(file, JSON.stringify({ ...record, entrypoint }));
+      const result = await send();
+      if (entrypoint === "claude-desktop") assert.equal(result.state, "delivered");
+      else assert.equal(result.reason, "claude-desktop-required");
+    }
+    assert.equal(got.length, 1);
+    assert.doesNotMatch(got[0][1].message.content, /--desktop/);
+  } finally {
+    server.close();
+    cleanup();
+  }
+});
+
 test("tells Claude Code that the sender bypasses prompts only when the sender does", async () => {
   const sessionId = randomUUID();
   const pipe = pipeName("claude-mode");
@@ -392,6 +474,10 @@ test("archive visibility is independent of process state, lookup limits and deli
   }
   const ambiguous = await run(["send", threadId.slice(0, 8), "--json", "never redirect"]);
   assert.match(JSON.parse(ambiguous.stdout).detail, /matches 2 sessions/);
+  const unknown = JSON.parse((await run(["status", JSON.parse(ambiguous.stdout).messageId, "--json"])).stdout);
+  assert.equal(unknown.host, undefined);
+  assert.equal(unknown.reason, "ambiguous-session");
+  assert.equal(unknown.receipt.delivery, "failed");
 });
 
 test("Desktop archives and removed sessions cannot start a headless Claude turn", async () => {
