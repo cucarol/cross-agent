@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:f
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { claudeExe } from "../src/claude.ts";
 
 const repo = fileURLToPath(new URL("..", import.meta.url));
 const plugin = "cross-agent@cross-agent";
@@ -27,18 +28,44 @@ function run(name, env, ...commands) {
     if (r.status === 0) continue;
     failed = true;
     console.log(`${name}: "${command}" failed.\n${(r.stdout + r.stderr).trim()}`);
-    return;
+      return false;
   }
-  console.log(`${name}: ${version}`);
+  if (name) console.log(`${name}: ${version}`);
+  return true;
 }
 
 for (const profile of readdirSync(homedir()).filter((n) => /^\.claude(-|$)/.test(n))) {
   const dir = join(homedir(), profile);
   const installed = join(dir, "plugins", "installed_plugins.json");
-  if (!existsSync(installed) || !JSON.parse(readFileSync(installed, "utf8")).plugins?.[plugin]) continue;
+  const entries = existsSync(installed) && JSON.parse(readFileSync(installed, "utf8")).plugins?.[plugin];
+  if (!entries?.length) continue;
   // The default profile keeps part of its settings beside the folder, so it is not named.
-  run(profile, { CLAUDE_CONFIG_DIR: profile === ".claude" ? undefined : dir },
-    `claude plugin marketplace add "${out}"`, `claude plugin update ${plugin}`);
+  const env = { CLAUDE_CONFIG_DIR: profile === ".claude" ? undefined : dir };
+  if (!run(null, env, `claude plugin marketplace add "${out}"`)) continue;
+  for (const { scope, projectPath } of entries) {
+    if (!["user", "project", "local"].includes(scope)) continue;
+    const exe = claudeExe();
+    const cwd = scope === "user" ? homedir() : projectPath;
+    if (!exe || !cwd || !existsSync(cwd)) {
+      failed = true;
+      console.error(`${profile} ${scope}: missing Claude CLI or project directory`);
+      continue;
+    }
+    const result = spawnSync(exe, ["plugin", "update", plugin, "--scope", scope], {
+      cwd, windowsHide: true, env: { ...process.env, ...env }, encoding: "utf8",
+    });
+    if (result.status !== 0) {
+      failed = true;
+      console.error(`${profile} ${scope}: ${result.error ?? (result.stdout + result.stderr).trim()}`);
+      continue;
+    }
+    const fresh = JSON.parse(readFileSync(installed, "utf8")).plugins?.[plugin]
+      ?.find(entry => entry.scope === scope && entry.projectPath === projectPath);
+    if (fresh?.version !== version) {
+      failed = true;
+      console.error(`${profile} ${scope}: expected ${version}, found ${fresh?.version ?? "no installation"}`);
+    } else console.log(`${profile} ${scope}: ${version}`);
+  }
 }
 const codex = join(process.env.CODEX_HOME ?? join(homedir(), ".codex"), "config.toml");
 if (existsSync(codex)) {
