@@ -11,19 +11,26 @@ import { hasTurn, takeTurn } from "./turns.ts";
 import { type CodexJob, deliverCodex, findThreads, listCodex } from "./codex.ts";
 import { acknowledge, eventKey, inbox, messageIdPattern, outcome, withdraw } from "./receipts.ts";
 import { hostAction } from "./mesh-host.ts";
-import { claudeSummary, receiptFacts, workResults } from "./receipt-facts.ts";
+import { claudeSummary, launchSummary, receiptFacts, workResults } from "./receipt-facts.ts";
 import { roomCommand, roomUsage } from "./room-command.ts";
 import type { Delivery } from "./rooms.ts";
 import { detectSender } from "./sender.ts";
+import { modelsCommand, modelsUsage } from "./models.ts";
+import { startCommand, startRunner, startUsage } from "./start.ts";
+import { surface } from "./session-list.ts";
 import { collected, requester, showWork } from "./work.ts";
 import { beginHandoff, reserveEvent, claimOutcome, copyAttachments, messageDir, readOutcome, recordOutcome, removeMessage, type Queued, type Step, storeRoot, sweep, writeJson } from "./store.ts";
 import { type Outgoing, Refused, type SendResult, type Sender, type Session, UnconfirmedDelivery } from "./types.ts";
 
-const usage = `cross-agent: send a message into another Agent session on this machine.
+const usage = `cross-agent: start or reach an Agent session on this machine.
 
-  cross-agent list [--folder <path>] [--all] [--include-archived] [--json]
+${modelsUsage}
+
+${startUsage}
+
+  cross-agent list [--folder <path>] [--via gui|cli|unknown] [--all] [--include-archived] [--json]
       Running Claude Code sessions, then recent stopped ones, Codex threads and Antigravity conversations:
-      id, host, state, last active, name, folder.
+      id, host, last known interface, state, last active, name, folder.
       --folder keeps the sessions working in that folder or below it.
       --include-archived counts archives separately. Restore them in the host before sending.
 
@@ -670,10 +677,12 @@ function status(args: string[]): number {
     console.error(`No message ${rest[0]} in the last 7 days. send prints the id of each message it takes.`);
     return 1;
   }
-  const { pid, sender, queue, receipt, claudeInbox, direct, dispatching, origin, noticeTurn, progress, withdrawn, ...out } = o;
+  const { pid, sender, startDigest, queue, receipt, claudeInbox, direct, dispatching, origin, noticeTurn, progress, withdrawn, ...out } = o;
   const seen = receiptFacts(o);
   collected(o, detectSender);
   const facts = [
+    o.launch && `${o.host} ${o.launch.via} ${o.to || "(no id yet)"}`,
+    launchSummary(o.launch),
     claudeSummary(o.claude),
     `delivery ${seen.delivery}, turn ${seen.turn}, handling ${seen.handling}, work ${seen.work}${o.work?.note ? `: ${o.work.note}` : ""}`,
     progress?.sentAt && `sent ${progress.sentAt}`,
@@ -687,7 +696,7 @@ function status(args: string[]): number {
     o.handledAt && `recipient acknowledged handling ${o.handledAt}`,
   ].filter(Boolean);
   console.log(flags["--json"] ? JSON.stringify({ ...out, ...progress, receipt: seen }) :
-    (o.answer ?? `${o.state}: ${o.error ?? o.detail ?? ""} [${facts.join(", ")}]`));
+    (o.answer && !o.launch ? o.answer : `${o.state}: ${o.error ?? o.detail ?? ""} [${facts.join(", ")}]` + (o.answer ? "\n" + o.answer : "")));
   return 0;
 }
 
@@ -707,7 +716,10 @@ async function claudeWatch(dir: string): Promise<number> {
 }
 
 async function list(args: string[]): Promise<number> {
-  const { flags } = parse(args);
+  const { flags } = parse(args, ["--via"]);
+  const via = flags["--via"]?.[0];
+  if (via !== undefined && (flags["--via"].length !== 1 || !["gui", "cli", "unknown"].includes(via)))
+    throw new Error("--via takes gui, cli or unknown.");
   const root = flags["--folder"]?.[0];
   // Windows paths compare without case; macOS and Linux paths compare as written.
   const norm = (p: string) => {
@@ -738,13 +750,14 @@ async function list(args: string[]): Promise<number> {
   };
   const limit = flags["--all"] ? 500 : 15;
   const include = !!flags["--include-archived"];
-  const sessions = [...listClaude(limit, inFolder, include), ...listCodex(limit, inFolder, include), ...(await listAgy(limit, inFolder, include))];
+  const sessions = [...listClaude(limit, inFolder, include, via), ...listCodex(limit, inFolder, include, via), ...(await listAgy(limit, inFolder, include, via))]
+    .map(s => ({ ...s, surface: surface(s) }));
   if (flags["--json"]) {
     console.log(JSON.stringify(sessions, null, 2));
     return 0;
   }
   for (const s of sessions)
-    console.log(`${s.id}  ${s.host.padEnd(11)}  ${s.state.padEnd(5)}${s.archived ? "  [archived]" : ""}${s.claude ? "  [" + s.claude.route + " · no delivery]" : ""}  ${(s.lastActive ?? "-").slice(0, 16)}  ${s.name ?? "(untitled)"}  [${s.folder}]`);
+    console.log(`${s.id}  ${s.host.padEnd(11)}  ${s.surface.padEnd(7)}  ${s.state.padEnd(5)}${s.archived ? "  [archived]" : ""}${s.claude ? "  [" + s.claude.route + " · no delivery]" : ""}  ${(s.lastActive ?? "-").slice(0, 16)}  ${s.name ?? "(untitled)"}  [${s.folder}]`);
   return 0;
 }
 
@@ -759,6 +772,8 @@ function self(args: string[]): number {
 export async function main(argv: string[]): Promise<number> {
   const [cmd, ...args] = argv;
   try {
+    if (cmd === "_start") return await startRunner(args[0]);
+    if (cmd === "models") return await modelsCommand(args);
     if (cmd === "_codex-run") return await codexRun(args[0]);
     if (cmd === "_claude-run") return await claudeRun(args[0]);
     if (cmd === "_claude-watch") return await claudeWatch(args[0]);
@@ -766,6 +781,7 @@ export async function main(argv: string[]): Promise<number> {
     sweep();
     noteAgyShell();
     if (cmd === "list") return await list(args);
+    if (cmd === "start") return await startCommand(args, binPath);
     if (cmd === "mesh-host") return await hostAction(args, roomDelivery());
     if (cmd === "room") return await roomCommand(args, roomDelivery());
     if (cmd === "self") return self(args);

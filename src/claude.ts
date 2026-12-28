@@ -3,12 +3,12 @@ import { createHash } from "node:crypto";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, statSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { homedir } from "node:os";
-import { delimiter, dirname, join, resolve } from "node:path";
+import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { agentEnv } from "./agent-env.ts";
 import { advanceThroughCompleteLines, answerFromEntry, type ClaudeOwner, type Receipt, type TranscriptCursor } from "./answers.ts";
 import { desktopSessions, type DesktopSessions } from "./claude-desktop.ts";
-import { sessionList } from "./session-list.ts";
+import { sessionList, surface } from "./session-list.ts";
 import type { TurnTimes } from "./turn-result.ts";
 import { claudeRunArgs, claudeRunObserver, readClaudeForegroundOptions, resolveClaudeRunOptions, type ClaudeRunOptions } from "./claude-settings.ts";
 import { type Outgoing, Refused, type SendResult, type Session, UnconfirmedDelivery } from "./types.ts";
@@ -32,6 +32,23 @@ function claudeHomes(): string[] {
     seen.add(key);
     return true;
   });
+}
+
+export function localProfiles() {
+  return claudeHomes().flatMap(dir => {
+    const name = basename(dir);
+    if (samePath(dir) === samePath(defaultHome)) return [{ name: "default", dir }];
+    if (name.startsWith(".claude-") && name !== ".claude-default") return [{ name: name.slice(8), dir }];
+    return [];
+  });
+}
+
+export function profileHome(profile?: string): string {
+  if (profile === undefined) return process.env.CLAUDE_CONFIG_DIR || defaultHome;
+  if (profile === "default") return defaultHome;
+  const matches = localProfiles().filter(p => p.name === profile);
+  if (!profile || matches.length !== 1) throw new Refused("Choose an existing Claude profile, or default.", "unknown-profile");
+  return matches[0].dir;
 }
 
 type Record = ClaudeOwner & {
@@ -87,7 +104,7 @@ export function readRecord(sessionId: string, owner?: ClaudeOwner): Record | und
   return records.length === 1 && only.messagingSocketPath ? only : undefined;
 }
 
-type TranscriptInfo = { title?: string; cwd?: string; permissionMode?: string };
+type TranscriptInfo = { title?: string; cwd?: string; permissionMode?: string; lastEntrypoint?: string | null };
 
 // Listing reads every recent transcript, so what each one holds is kept until the file changes.
 const cacheFile = join(homedir(), ".cross-agent", "transcripts.json");
@@ -104,7 +121,7 @@ function transcriptInfo(file: string): TranscriptInfo {
   }
   const { size, mtimeMs } = statSync(file);
   const hit = cache[file];
-  if (hit && hit.size === size && hit.mtime === mtimeMs) return hit.info;
+  if (hit && hit.size === size && hit.mtime === mtimeMs && "lastEntrypoint" in hit.info) return hit.info;
   const info = readTranscriptInfo(file, size);
   cache[file] = { size, mtime: mtimeMs, info };
   cacheChanged = true;
@@ -134,12 +151,13 @@ function readTranscriptInfo(file: string, size: number): TranscriptInfo {
   const tailLen = Math.min(size - headLen, 1024 * 1024);
   const lines = [...read(0, headLen), ...(tailLen > 0 ? read(size - tailLen, tailLen) : [])];
   closeSync(fd);
-  const info: TranscriptInfo = {};
+  const info: TranscriptInfo = { lastEntrypoint: null };
   // Parsing every line took a second and a half over a hundred transcripts, so lines are parsed from the end, and only while a field is still missing.
-  for (let i = lines.length - 1; i >= 0 && !(info.title && info.cwd && info.permissionMode); i--) {
+  for (let i = lines.length - 1; i >= 0 && !(info.title && info.cwd && info.permissionMode && info.lastEntrypoint); i--) {
     const line = lines[i];
     if (!line.startsWith("{")) continue;
     const wants =
+      (!info.lastEntrypoint && line.includes('"entrypoint"')) ||
       (!info.title && line.includes('"custom-title"')) ||
       (!info.cwd && line.includes('"cwd"')) ||
       (!info.permissionMode && line.includes('"permissionMode"'));
@@ -150,6 +168,7 @@ function readTranscriptInfo(file: string, size: number): TranscriptInfo {
     } catch {
       continue;
     }
+    if (!info.lastEntrypoint && !j.isSidechain && typeof j.entrypoint === "string") info.lastEntrypoint = j.entrypoint;
     if (!info.title && j.type === "custom-title" && j.customTitle) info.title = j.customTitle;
     if (!info.cwd && typeof j.cwd === "string") info.cwd = j.cwd;
     if (!info.permissionMode && j.type === "user" && typeof j.permissionMode === "string") info.permissionMode = j.permissionMode;
@@ -159,6 +178,14 @@ function readTranscriptInfo(file: string, size: number): TranscriptInfo {
 
 // copied: another account's config folder has a session with the same id.
 type Transcript = { sessionId: string; file: string; mtime: number; configDir: string; copied?: true };
+
+export function newClaudeObserver(configDir: string, id: string) {
+  const projects = join(configDir, "projects");
+  try {
+    const files = readdirSync(projects).map(folder => join(projects, folder, id + ".jsonl")).filter(file => existsSync(file));
+    if (files.length === 1) return claudeRunObserver(files[0], 0, id);
+  } catch { /* The new conversation may not be on disk yet. */ }
+}
 
 function transcripts(): Transcript[] {
   const out: Transcript[] = [];
@@ -260,13 +287,13 @@ function runningSessions(all: Transcript[], desktop: DesktopSessions, running = 
 }
 
 // Running sessions, then the `limit` most recently active stopped ones.
-export function listClaude(limit: number, inFolder: (f: string) => boolean, includeArchived = false): Session[] {
+export function listClaude(limit: number, inFolder: (f: string) => boolean, includeArchived = false, via?: string): Session[] {
   const all = transcripts();
   const desktop = desktopSessions();
   const running = runningSessions(all, desktop);
-  const out = running.filter((s) => inFolder(s.folder) && (includeArchived || !s.archived));
+  const out = running.filter((s) => inFolder(s.folder) && (includeArchived || !s.archived) && (!via || surface(s) === via));
   const ids = new Set(running.map((s) => s.id));
-  const stopped = sessionList(limit, includeArchived);
+  const stopped = sessionList(limit, includeArchived, via);
   for (const t of all) {
     if (stopped.full) break;
     if (ids.has(t.sessionId)) continue;
@@ -629,7 +656,7 @@ export function claudeExe(): string | undefined {
 
 // The headless run starts from a session's process, which marks itself as running in Claude Code.
 // It runs under the account whose folder holds the session; the default folder is left unset, as Claude Code expects.
-function headlessEnv(configDir: string): NodeJS.ProcessEnv {
+export function headlessEnv(configDir: string): NodeJS.ProcessEnv {
   const env = agentEnv();
   for (const k of ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CONFIG_DIR"]) delete env[k];
   if (samePath(configDir) !== samePath(defaultHome)) env.CLAUDE_CONFIG_DIR = configDir;

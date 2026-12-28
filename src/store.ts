@@ -56,6 +56,16 @@ export type Progress = {
   supersededBy?: string;
 };
 export type Step = {
+  startDigest?: string;
+  launch?: {
+    via: "cli" | "gui";
+    folder: string;
+    model?: string;
+    effort?: string;
+    profile?: string;
+    name?: string;
+    effective?: { model?: string; effort?: string };
+  };
   claude?: {
     route: "resume" | "inbox";
     pid?: number;
@@ -364,6 +374,8 @@ export function recordOutcome(id: string, step: Initial): Outcome {
     const progress = prev?.progress || step.progress ? { ...prev?.progress, ...step.progress } : undefined;
     const next: Outcome = {
       ...step,
+      launch: step.launch ?? prev?.launch,
+      startDigest: step.startDigest ?? prev?.startDigest,
       claude: step.claude ?? prev?.claude,
       dispatching: step.state === "pending" ? prev?.dispatching : undefined,
       progress,
@@ -458,7 +470,7 @@ export function readOutcome(id: string): Outcome | undefined {
   const o = stored(id);
   if (!o?.pid || alive(o.pid)) return o;
   const { pid, sender, dispatching, ...rest } = o;
-  if (dispatching || o.state === "started") return { ...rest, state: "unknown", detail: "the runner stopped during delivery, so the result is unknown" };
+  if (dispatching || o.state === "started" || (o.launch && !sender)) return { ...rest, state: "unknown", detail: "the runner stopped during delivery, so the result is unknown" };
   return { ...rest, state: "failed", error: sender ? "the sender stopped before the message was handed off" : `the runner stopped while the message was ${o.state}` };
 }
 

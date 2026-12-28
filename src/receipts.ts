@@ -35,7 +35,7 @@ export function outcome(id: string, cursor?: Receipt) {
   if (!saved) return;
   if (saved.claudeInbox && saved.state !== "pending") saved = inClaude(saved);
   const queue = new CodexQueue(saved.to);
-  const o = reconcile(saved, queue, cursor);
+  const o = saved.launch ? saved : reconcile(saved, queue, cursor);
   return { ...o, progress: progressFor(o, queue) };
 }
 

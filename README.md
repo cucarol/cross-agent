@@ -1,6 +1,6 @@
 # cross-agent
 
-cross-agent connects existing agent conversations on the same computer. Send a message to a specific Claude Code, Codex or Antigravity session. Or ask Claude Code, Codex and Antigravity a question together, then continue in any of those chats.
+Use Claude Code, Codex and Antigravity together from the chat you already have open. Ask which models are available locally, start a background conversation in a project, or reach a specific session. You can also bring several sessions into a discussion and continue from any of them.
 
 - [Commands](docs/commands.md) lists every command, option, and output field.
 - [How a message reaches each host](docs/delivery.md) explains what each host does with a message.
@@ -47,6 +47,12 @@ The plugin gives Antigravity the same skill and lets an open agy terminal conver
 ### Put cross-agent on your PATH
 
 To run `cross-agent` from a terminal, clone the repository and run `npm link` in the clone.
+
+## Start a conversation
+
+Try “Which models does Claude Code list on this machine?” or “Start a new background Codex session in this project, ask it to review the diff and bring me its answer.”
+
+The plugin asks the installed tools for their model menus on demand. A listing does not guarantee access or remaining quota. A background start uses the chosen host's CLI and returns a receipt you can check while the task runs. It does not open a window. For a visible new chat, use the desktop app's own action. [Models and sessions](docs/commands.md#models) covers the differences.
 
 ## Share what you type with Mesh
 

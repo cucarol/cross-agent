@@ -2,11 +2,36 @@
 
 This page lists the commands and options of `cross-agent`. If cross-agent is on your PATH, run a command as `cross-agent <command>`. Otherwise run it as `node <cross-agent folder>/bin/cross-agent.mjs <command>`.
 
+## models
+
+`cross-agent models [codex|claude-code|agy] [--profile <Claude profile>] [--json]`
+
+Read the installed hosts' model menus without sending a prompt. Omit the host to ask all three. With `claude-code`, `--profile default` selects `~/.claude`, and `--profile <name>` selects an existing `~/.claude-<name>` profile. Otherwise Claude uses the caller's configuration.
+
+JSON includes the query time and a result per host. Each result names its source and state. Claude's `profiles` lists local profile names, including profiles whose sign-in status is unknown. A listed model has an `id`, with a display name, alias target, effort levels and defaults when reported. An omitted field means unknown. The host can list models it will refuse to run. Exit 0 means all installed hosts answered and at least one was installed. Exit 1 means no host was found or an installed host could not list models. Invalid arguments exit 2.
+
+## start
+
+```text
+cross-agent start <claude-code|codex|agy> --folder <path> --via cli [--model <id>] [--effort <level>]
+    [--profile <Claude profile>] [--name <Claude name>] [--id <uuid>] [--wait <seconds>] [--json] <brief|->
+```
+
+Start a new CLI session in an existing folder. Use `-` to read the brief from stdin. The host receives the brief on stdin and applies its own permissions. The optional model and effort go to that host. Only Claude takes a profile or a session name. Use the same profile for discovery and launch.
+
+The **messageId** tracks the start in `status`. The **to** field names the new session once its host identifies it. Use that id in `send` or a room. The `launch` object gives the request. Only settings observed during the turn appear in `launch.effective`. The first answer appears in `answer` when available. A finished turn alone does not prove work completed.
+
+By default, wait up to 20 seconds for the session id. With `--wait`, wait for the first turn to finish instead. Zero returns after handing off the request. Exit 0 means the requested wait condition was met, 1 a failed or aborted start, 2 invalid input or a conflicting id, and 3 still pending or uncertain. Check `status` before doing anything else. For automation, supply a fresh lowercase UUID ahead of time. Repeating the same request with that id during the seven-day receipt window reads the original result. Changing the host, folder, options or brief with the same id is refused.
+
+The CLI never substitutes a background task for a desktop chat. Use a native new-chat action for a new GUI conversation. The [skill guide](../skills/cross-agent/references/start.md) covers each host.
+
 ## list
 
-`cross-agent list [--folder <path>] [--all] [--include-archived] [--json]`
+`cross-agent list [--folder <path>] [--via gui|cli|unknown] [--all] [--include-archived] [--json]`
 
-`list` prints the recent sessions of each host, one line each, with the id, host, state, last activity, name, and working folder. It prints them in this order:
+`--via` filters before counting results. The `surface` field reports the recorded interface, not whether a window is open or a session can receive a message. Claude reports the live or last recorded entry point, Codex the thread's origin, and Antigravity its conversation store. Inconclusive records are `unknown`.
+
+`list` prints the recent sessions of each host, one line each, with the id, host, interface, state, last activity, name, and working folder. It prints them in this order:
 
 1. Every running Claude Code session.
 2. The 15 most recently active Claude Code sessions whose process has stopped.

@@ -1,8 +1,28 @@
 import type { Session } from "./types.ts";
 
+// Where the host last saw this session. Never use this as a lease on its live receiver.
+export function surface(s: Session): "gui" | "cli" | "unknown" {
+  const n = s.native;
+  switch (s.host) {
+    case "agy": return n.store === "app" ? "gui" : n.store === "cli" ? "cli" : "unknown";
+    case "claude-code": {
+      if (s.claude) return "unknown";
+      const entry = s.state === "stopped" ? n.lastEntrypoint : n.entrypoint;
+      if (entry === "claude-desktop") return "gui";
+      if (entry === "cli" || entry === "sdk-cli") return "cli";
+      return "unknown";
+    }
+    case "codex":
+      if (n.source === "exec" || n.source === "cli") return "cli";
+      if (n.originator === "Codex Desktop" || n.originator === "codex_work_desktop") return "gui";
+      if (n.originator === "codex_exec" || n.originator === "codex-tui") return "cli";
+      return "unknown";
+  }
+}
+
 // Hosts enumerate newest first. Asking for history must keep the same current
 // sessions in the same order, even when all the newest entries are archived.
-export function sessionList(limit: number, includeArchived: boolean) {
+export function sessionList(limit: number, includeArchived: boolean, via?: string) {
   const sessions: Session[] = [];
   let current = limit, history = includeArchived ? limit : 0;
   const spaceFor = (archived?: boolean) => (archived ? history : current) > 0;
@@ -11,7 +31,7 @@ export function sessionList(limit: number, includeArchived: boolean) {
     spaceFor,
     get full() { return !current && !history; },
     add(s: Session) {
-      if (!spaceFor(s.archived)) return;
+      if (!spaceFor(s.archived) || (via && surface(s) !== via)) return;
       if (s.archived) history--;
       else current--;
       sessions.push(s);

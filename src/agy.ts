@@ -163,11 +163,11 @@ function toSession(store: Store, id: string, mtime: number, meta: Record<string,
 }
 
 // Merge both stores by last activity. A running app reports which conversations are busy.
-export async function listAgy(limit: number, inFolder: (f: string) => boolean, includeArchived = false): Promise<Session[]> {
+export async function listAgy(limit: number, inFolder: (f: string) => boolean, includeArchived = false, via?: string): Promise<Session[]> {
   const meta = metadata();
   const last = lastFolders();
   const all = (["cli", "app"] as const).flatMap((store) => conversations(store).map((c) => ({ store, ...c }))).sort((a, b) => b.mtime - a.mtime);
-  const list = sessionList(limit, includeArchived);
+  const list = sessionList(limit, includeArchived, via);
   for (const c of all) {
     if (list.full) break;
     const s = toSession(c.store, c.id, c.mtime, meta, last, inFolder);
@@ -371,7 +371,7 @@ export function agyTranscript(s: Session): string {
   return join(stores[s.native.store as Store], "brain", s.id, ".system_generated", "logs", "transcript_full.jsonl");
 }
 
-function agyExe(): string | undefined {
+export function agyExe(): string | undefined {
   for (const dir of (process.env.PATH ?? "").split(delimiter)) {
     const exe = join(dir, process.platform === "win32" ? "agy.exe" : "agy");
     if (dir && existsSync(exe)) return exe;

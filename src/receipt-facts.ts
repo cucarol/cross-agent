@@ -62,6 +62,15 @@ export function receiptFacts(o: Known): ReceiptFacts {
   };
 }
 
+export function launchSummary(info: Step["launch"]): string | undefined {
+  if (!info) return;
+  return [
+    info.profile && "profile " + info.profile,
+    `requested ${info.model ?? "host model"} / ${info.effort ?? "host effort"}`,
+    `effective ${info.effective?.model ?? "unknown"} / ${info.effective?.effort ?? "unknown"}`,
+  ].filter(Boolean).join(", ");
+}
+
 export function claudeSummary(info: Step["claude"]): string | undefined {
   if (!info || (info.route === "inbox" && !info.effective)) return;
   const { requested, effective } = info;

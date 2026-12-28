@@ -65,7 +65,7 @@ function toSession(r: Row): Session {
   };
 }
 
-export function listCodex(limit: number, inFolder: (folder: string) => boolean, includeArchived = false): Session[] {
+export function listCodex(limit: number, inFolder: (folder: string) => boolean, includeArchived = false, via?: string): Session[] {
   if (!existsSync(stateDb)) return [];
   const d = db();
   const rows = d
@@ -76,7 +76,7 @@ export function listCodex(limit: number, inFolder: (folder: string) => boolean, 
     )
     .all(Number(includeArchived), ...listedSources) as Row[];
   d.close();
-  const list = sessionList(limit, includeArchived);
+  const list = sessionList(limit, includeArchived, via);
   for (const r of rows) {
     if (list.full) break;
     if (list.spaceFor(!!r.archived) && inFolder(plainPath(r.cwd))) list.add(toSession(r));

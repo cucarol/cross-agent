@@ -3,12 +3,12 @@
   "owner": {
     "name": "cucarol"
   },
-  "description": "Send a message or start a discussion in existing Claude Code, Codex and Antigravity sessions on this computer.",
+  "description": "Find local models, start new CLI sessions and collaborate across Claude Code, Codex and Antigravity.",
   "plugins": [
     {
       "name": "cross-agent",
       "source": "./",
-      "description": "Send a message or start a discussion in existing Claude Code, Codex and Antigravity sessions on this computer."
+      "description": "Find local models, start new CLI sessions and collaborate across Claude Code, Codex and Antigravity."
     }
   ]
 }

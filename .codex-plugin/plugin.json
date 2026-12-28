@@ -1,7 +1,7 @@
 {
   "name": "cross-agent",
-  "version": "0.13.0",
-  "description": "Send a message or start a discussion in existing Claude Code, Codex and Antigravity sessions on this computer.",
+  "version": "0.14.0",
+  "description": "Find local models, start new CLI sessions and collaborate across Claude Code, Codex and Antigravity.",
   "author": {
     "name": "cucarol"
   },
@@ -9,8 +9,8 @@
   "hooks": "./.codex-plugin/hooks.json",
   "interface": {
     "displayName": "cross-agent",
-    "shortDescription": "Message existing sessions or discuss a question together.",
-    "longDescription": "Ask once in selected Claude Code, Codex and Antigravity conversations on this computer. Keep talking without naming the group again, correct what you said, or continue from any member. Codex can answer private questions separately.",
+    "shortDescription": "Start a session or talk to agents already at work.",
+    "longDescription": "Check which models your local tools list. Start a background session, message an existing one or bring several into a conversation. Continue in their own apps.",
     "developerName": "cucarol",
     "category": "Productivity",
     "capabilities": [
@@ -18,7 +18,7 @@
       "Write"
     ],
     "defaultPrompt": [
-      "List the Agent sessions I can message.",
+      "Show which models and sessions are available here.",
       "Send this to the other session.",
       "Discuss this with Claude and Gemini in our existing project chats."
     ]

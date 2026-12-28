@@ -76,7 +76,7 @@ export function claudeAssistantOptions(record: unknown): ClaudeRunOptions | unde
   if (event?.isSidechain === false) return effectiveOptions(event);
 }
 
-function streamAssistant(record: unknown, sessionId: string): AssistantMetadata | undefined {
+export function streamAssistant(record: unknown, sessionId: string): AssistantMetadata | undefined {
   const event = assistantMetadata(record);
   if (event?.session_id === sessionId && (event.sessionId == null || event.sessionId === sessionId)) return event;
 }
