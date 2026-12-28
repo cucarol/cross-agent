@@ -147,6 +147,15 @@ test("records of two accounts count when they agree and say nothing when they do
   assert.deepEqual([same, split].map(flag), [true, "unknown"]);
 });
 
+test("only a unique Desktop record can choose a stopped session's model and effort", () => {
+  const id = transcript();
+  const setting = (effort) => JSON.stringify({ cliSessionId: id, isArchived: false, model: "claude-opus-5-6", effort });
+  desktop(id, false, { account: "one", text: setting("xhigh") });
+  assert.deepEqual(findClaude(id)[0].native.desktop, { model: "claude-opus-5-6", effort: "xhigh" });
+  desktop(id, false, { account: "two", text: setting("medium") });
+  assert.equal(findClaude(id)[0].native.desktop, undefined);
+});
+
 test("a session id that two Claude profiles hold is not matched to either", () => {
   const id = transcript();
   desktop(id, true);
@@ -155,6 +164,9 @@ test("a session id that two Claude profiles hold is not matched to either", () =
   assert.deepEqual([id, only].map(flag), [true, true]);
   transcript({ id, profile: ".claude-other" });
   assert.equal(flag(id), "unknown");
+  assert.equal(findClaude(id)[0].claude.route, "ambiguous");
+  running(id);
+  assert.equal(findClaude(id)[0].claude.route, "ambiguous");
   assert.ok(listed(9, anywhere).includes(id));
 });
 

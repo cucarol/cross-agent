@@ -1,7 +1,8 @@
 import { join } from "node:path";
 import { waitingForAgy, withdrawAgy } from "./agy.ts";
-import { readAnswer, type Receipt } from "./answers.ts";
-import { claudeReceipt, claudeTurn } from "./claude.ts";
+import { answerFromEntry, readAnswer, type Receipt } from "./answers.ts";
+import { answerWithoutInput, claudeReceipt, claudeTurn } from "./claude.ts";
+import { claudeAssistantOptions } from "./claude-settings.ts";
 import { CodexQueue } from "./codex-queue.ts";
 import { removeQueued } from "./codex.ts";
 import { currentNote, noteInfo, pendingNotes, progressFor, unchanged } from "./codex-inbox.ts";
@@ -29,11 +30,10 @@ export function eventKey(flags: Flags) {
   return { program: programs[0], event: events[0] };
 }
 
-// A caller that polls for an answer keeps its own cursor and has no use for the turn meanwhile.
 export function outcome(id: string, cursor?: Receipt) {
   let saved = readOutcome(id);
   if (!saved) return;
-  if (saved.claudeInbox && !(cursor && saved.progress?.turn)) saved = inClaude(saved);
+  if (saved.claudeInbox && saved.state !== "pending") saved = inClaude(saved);
   const queue = new CodexQueue(saved.to);
   const o = reconcile(saved, queue, cursor);
   return { ...o, progress: progressFor(o, queue) };
@@ -48,15 +48,27 @@ function inClaude(o: Outcome): Outcome {
     const seen = claudeReceipt(inbox, id);
     if (seen?.state === "held" && o.state !== "held" && o.state !== "done")
       return recordOutcome(id, { state: "held", detail: "the session holds the message until the user approves it there", claudeInbox: inbox });
-    if (seen?.state !== "delivered") return o;
+    if (seen?.state !== "delivered") {
+      if ((o.state === "unknown" || o.state === "held") && o.receipt)
+        return { ...o, answer: answerWithoutInput(o.to, inbox.owner, o.receipt) };
+      return o;
+    }
     turn = seen.turn;
     if (o.state === "unknown" || o.state === "held")
-      recordOutcome(id, { state: "delivered", detail: "the receiving Claude session recorded this message" });
-    o = recordTurn(id, turn, inbox);
+      o = recordOutcome(id, { state: "delivered", detail: "the receiving Claude session recorded this message", claudeInbox: inbox, progress: { turn } });
+    if (!o.progress?.turn) o = recordTurn(id, turn, inbox);
+    if (o.progress?.turn?.endedAt) return o;
   }
   try {
-    const now = claudeTurn(inbox, o.to, turn);
-    return now.endedAt ? recordTurn(id, now) : { ...o, progress: { ...o.progress, turn: now } };
+    let effective = o.claude?.effective;
+    let answer = o.answer;
+    const now = claudeTurn(inbox, o.to, turn, id, (row) => {
+      effective = claudeAssistantOptions(row) ?? effective;
+      if (o.receipt) answer ??= answerFromEntry(row, o.receipt.key);
+    });
+    if (now.endedAt) return { ...recordTurn(id, now, undefined, effective), answer };
+    const claude = effective && o.claude ? { ...o.claude, effective } : o.claude;
+    return { ...o, answer, claude, progress: { ...o.progress, turn: now } };
   } catch {
     // The transcript can be busy while the host is writing it.
     return o;
@@ -75,7 +87,7 @@ function reconcile(o: Outcome, queue: CodexQueue, cursor?: Receipt): Outcome {
       recordOutcome(id, { state: o.state, detail: "the requested answer arrived", queue: o.queue, answer, progress });
     o = { ...o, answer };
   }
-  if (o.receipt && ["held", "delivered", "done", "queued", "unknown"].includes(o.state)) {
+  if (o.receipt && o.host !== "claude-code" && ["held", "delivered", "done", "queued", "unknown"].includes(o.state)) {
     try {
       const answer = readAnswer(cursor ?? { ...o.receipt });
       if (answer) o = { ...o, answer };
@@ -90,7 +102,7 @@ function reconcile(o: Outcome, queue: CodexQueue, cursor?: Receipt): Outcome {
         : o.answer
           ? "the requested answer arrived"
           : "the receiving turn ended. Turn completion alone does not confirm the work was performed";
-    const saved = recordOutcome(id, { state: turn === "aborted" ? "aborted" : "done", detail, answer: o.answer, progress, claudeInbox: o.claudeInbox });
+    const saved = recordOutcome(id, { state: turn === "aborted" ? "aborted" : "done", detail, answer: o.answer, progress, claudeInbox: o.claudeInbox, claude: o.claude });
     if (turn === "done" || turn === "aborted") removeMessage(join(storeRoot, id));
     return saved;
   }
@@ -170,8 +182,8 @@ export async function acknowledge({ flags, rest }: { flags: Flags; rest: string[
   const work: Omit<Work, "at"> | undefined = result && { result, ...(note && { note }) };
   const from = detectSender();
   if (!from.host || !from.id) throw new Error("Only the receiving session can acknowledge this message.");
-  const reserved = key && reserveEvent({ ...key, host: from.host, to: from.id }, true).outcome;
-  const o = reserved && !work ? reserved : markHandled(reserved?.messageId ?? rest[0], from.host, from.id, work);
+  const reserved = key && reserveEvent({ ...key, host: from.host, to: from.id }, true, from.claudePid).outcome;
+  const o = reserved && !work ? reserved : markHandled(reserved?.messageId ?? rest[0], from.host, from.id, work, from.claudePid);
   const removed = await withdraw(o);
   const detail = removed ? "Removed the handled message from the queue." : "Handling recorded. No queued copy was removed.";
   console.log(flags["--json"] ? JSON.stringify({ messageId: o.messageId, handledAt: o.handledAt, ...(o.work && { work: o.work }), removed, detail }) : detail);

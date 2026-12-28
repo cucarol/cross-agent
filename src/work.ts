@@ -1,4 +1,4 @@
-import { receiptFacts } from "./receipt-facts.ts";
+import { claudeSummary, receiptFacts } from "./receipt-facts.ts";
 import { outcome } from "./receipts.ts";
 import { database, outcomeKeepMs } from "./store.ts";
 import type { Sender } from "./types.ts";
@@ -21,7 +21,7 @@ function requests(sender: string): Request[] {
 function describe(o: Observed) {
   const { messageId, host, to, work, progress } = o;
   return {
-    messageId, host, to, sentAt: progress?.sentAt, receipt: receiptFacts(o), work,
+    messageId, host, to, sentAt: progress?.sentAt, receipt: receiptFacts(o), work, claude: o.claude,
     reviewReplacement: progress?.reviewReplacement,
   };
 }
@@ -107,7 +107,9 @@ export async function showWork(s: Sender, args: string[]) {
     const { delivery, turn, handling, work } = row.receipt;
     const note = row.work?.note ? " · " + row.work.note : "";
     const check = row.reviewReplacement ? " · verify correction " + row.reviewReplacement : "";
-    console.log(`${row.host} ${row.to} · ${row.messageId} · delivery ${delivery}, turn ${turn}, handling ${handling}, work ${work}${note}${check}`);
+    const summary = claudeSummary(row.claude);
+    const settings = summary ? " · " + summary : "";
+    console.log(`${row.host} ${row.to} · ${row.messageId} · delivery ${delivery}, turn ${turn}, handling ${handling}, work ${work}${note}${check}${settings}`);
   }
   return seconds && view.waiting && !view.changes.size ? 3 : 0;
 }

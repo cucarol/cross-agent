@@ -6,11 +6,11 @@ import { homedir } from "node:os";
 import { delimiter, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { agentEnv } from "./agent-env.ts";
-import { advanceThroughCompleteLines, type TranscriptCursor } from "./answers.ts";
+import { advanceThroughCompleteLines, answerFromEntry, type ClaudeOwner, type Receipt, type TranscriptCursor } from "./answers.ts";
 import { desktopSessions, type DesktopSessions } from "./claude-desktop.ts";
 import { sessionList } from "./session-list.ts";
 import type { TurnTimes } from "./turn-result.ts";
-import { takeTurn } from "./turns.ts";
+import { claudeRunArgs, claudeRunObserver, readClaudeForegroundOptions, resolveClaudeRunOptions, type ClaudeRunOptions } from "./claude-settings.ts";
 import { type Outgoing, Refused, type SendResult, type Session, UnconfirmedDelivery } from "./types.ts";
 import { replaceFile, type Step } from "./store.ts";
 
@@ -34,17 +34,14 @@ function claudeHomes(): string[] {
   });
 }
 
-type Record = {
-  pid: number;
+type Record = ClaudeOwner & {
   sessionId: string;
   cwd: string;
   name?: string;
   status?: string;
   statusUpdatedAt?: number;
   updatedAt?: number;
-  startedAt?: number;
   messagingSocketPath?: string;
-  configDir: string;
 };
 
 function alive(pid: number): boolean {
@@ -78,8 +75,16 @@ export function readRecords(): Record[] {
   return liveRecords().filter((r) => r.messagingSocketPath);
 }
 
-export function readRecord(sessionId: string): Record | undefined {
-  return readRecords().find((r) => r.sessionId === sessionId);
+function sameOwner(r: Record, owner: ClaudeOwner) {
+  return r.pid === owner.pid && samePath(r.configDir) === samePath(owner.configDir) &&
+    (owner.procStart === undefined || r.procStart === owner.procStart) &&
+    (owner.startedAt === undefined || r.startedAt === owner.startedAt);
+}
+
+export function readRecord(sessionId: string, owner?: ClaudeOwner): Record | undefined {
+  const records = liveRecords().filter((r) => r.sessionId === sessionId && (!owner || sameOwner(r, owner)));
+  const [only] = records;
+  return records.length === 1 && only.messagingSocketPath ? only : undefined;
 }
 
 type TranscriptInfo = { title?: string; cwd?: string; permissionMode?: string };
@@ -231,18 +236,36 @@ function stoppedSession(t: Transcript, desktop: DesktopSessions, archived: boole
     ...(archived !== undefined && { archived }),
     ...(deleted && { deleted: true }),
     lastActive: new Date(t.mtime).toISOString(),
-    native: { transcript: t.file, configDir: t.configDir, ...info },
+    native: { transcript: t.file, configDir: t.configDir, ...info, desktop: !t.copied ? desktop.settings.get(t.sessionId) : undefined },
+    ...(t.copied && { claude: { route: "ambiguous" as const, writers: [] } }),
   };
+}
+
+function runningSessions(all: Transcript[], desktop: DesktopSessions, running = liveRecords()): Session[] {
+  const groups = Map.groupBy(running, (r) => r.sessionId);
+  return Array.from(groups.values(), (records) => {
+    const [first] = records;
+    const t = all.find((t) => t.sessionId === first.sessionId);
+    const ambiguous = t?.copied || (t && samePath(t.configDir) !== samePath(first.configDir)) ||
+      records.some((r) => samePath(r.configDir) !== samePath(first.configDir));
+    if (records.length === 1 && !ambiguous) return runningSession(first, all, desktop);
+    const writers = records.map(({ pid, entrypoint, status }) => ({ pid, entrypoint, status }));
+    const latest = records.reduce((a, b) => (a.statusUpdatedAt ?? a.startedAt ?? 0) > (b.statusUpdatedAt ?? b.startedAt ?? 0) ? a : b);
+    const session = runningSession(latest, all, desktop);
+    session.claude = { route: ambiguous ? "ambiguous" : "overlap", writers };
+    session.native = {};
+    session.state = records.some((r) => r.status === "busy") ? "busy" : "alive";
+    return session;
+  });
 }
 
 // Running sessions, then the `limit` most recently active stopped ones.
 export function listClaude(limit: number, inFolder: (f: string) => boolean, includeArchived = false): Session[] {
-  const running = liveRecords();
   const all = transcripts();
   const desktop = desktopSessions();
-  const out = running.filter((r) => inFolder(r.cwd)).map((r) => runningSession(r, all, desktop))
-    .filter((s) => includeArchived || !s.archived);
-  const ids = new Set(running.map((r) => r.sessionId));
+  const running = runningSessions(all, desktop);
+  const out = running.filter((s) => inFolder(s.folder) && (includeArchived || !s.archived));
+  const ids = new Set(running.map((s) => s.id));
   const stopped = sessionList(limit, includeArchived);
   for (const t of all) {
     if (stopped.full) break;
@@ -258,17 +281,13 @@ export function listClaude(limit: number, inFolder: (f: string) => boolean, incl
 
 // Every match, archived ones too, so a prefix never comes to mean another session once one is archived.
 export function findClaude(prefix: string): Session[] {
-  const all = transcripts();
-  const running = liveRecords();
-  const ids = new Set(running.map((r) => r.sessionId));
-  const live = running.filter((r) => r.sessionId.startsWith(prefix));
-  const stopped = all.filter((t) => t.sessionId.startsWith(prefix) && !ids.has(t.sessionId));
-  if (!live.length && !stopped.length) return [];
+  const all = transcripts().filter((t) => t.sessionId.startsWith(prefix));
+  const running = liveRecords().filter((r) => r.sessionId.startsWith(prefix));
+  if (!all.length && !running.length) return [];
   const desktop = desktopSessions();
-  return [
-    ...live.map((r) => runningSession(r, all, desktop)),
-    ...stopped.map((t) => stoppedSession(t, desktop, archiveFlag(t, desktop))),
-  ];
+  const live = runningSessions(all, desktop, running);
+  const ids = new Set(live.map(s => s.id));
+  return live.concat(all.filter(t => !ids.has(t.sessionId)).map(t => stoppedSession(t, desktop, archiveFlag(t, desktop))));
 }
 
 // The key file is named after the sha256 of the inbox path as Claude Code canonicalises it, which
@@ -307,9 +326,28 @@ function udsAddress(socket: string): string {
   );
 }
 
-export async function sendClaude(o: Outgoing): Promise<SendResult> {
-  const r = readRecord(o.to.id);
-  if (!r) throw new Refused(`Claude Code session ${o.to.id} has no inbox right now, so the message was not delivered. Run: cross-agent list`, "no-inbox");
+function overlap(id: string) {
+  return new Refused(`Multiple Claude processes have session ${id} open. Nothing was sent. Wait for one writer and check its context before continuing.`, "claude-overlap");
+}
+
+export function checkClaudeRoute(to: Session): void {
+  if (to.claude?.route === "ambiguous")
+    throw new Refused("This Claude session id belongs to multiple profiles. No profile was selected.", "ambiguous-session");
+  if (to.claude?.route === "overlap") throw overlap(to.id);
+}
+
+function checkInbox(to: Session): Record {
+  const records = liveRecords().filter((r) => r.sessionId === to.id);
+  if (records.length > 1) throw overlap(to.id);
+  const [r] = records;
+  const expected = to.native as Record;
+  if (!r?.messagingSocketPath || !sameOwner(r, expected) || r.messagingSocketPath !== expected.messagingSocketPath)
+    throw new Refused(`Claude Code session ${to.id} has no matching inbox right now. Nothing was sent. Check cross-agent list.`, "no-inbox");
+  return r;
+}
+
+export async function sendClaude(o: Outgoing, bind: (inbox: TranscriptCursor) => void): Promise<SendResult> {
+  const r = checkInbox(o.to);
   const line = JSON.stringify({
     msgV: 1,
     msg_id: o.msgId,
@@ -320,10 +358,12 @@ export async function sendClaude(o: Outgoing): Promise<SendResult> {
   });
   // Windows closes a connection whose first line is not the auth line; macOS and Linux take one with or without it.
   const token = peerToken(r);
-  if (!token && process.platform === "win32") throw new Error(`Claude Code session ${o.to.id} has no inbox key, so the message was not delivered.`);
+  if (!token && process.platform === "win32") throw new Refused(`Claude Code session ${o.to.id} has no inbox key, so the message was not delivered.`, "no-inbox");
   const payload = (token ? JSON.stringify({ type: "auth", token }) + "\n" : "") + line + "\n";
   const transcript = transcriptFile(r);
-  const inbox = { file: transcript, offset: fileSize(transcript) };
+  const { pid, configDir, startedAt, procStart, entrypoint } = r;
+  const inbox: TranscriptCursor = { file: transcript, offset: fileSize(transcript), owner: { pid, configDir, startedAt, procStart, entrypoint } };
+  bind(inbox);
   await new Promise<void>((resolve, reject) => {
     const sock = connect({ path: r.messagingSocketPath! });
     let submitted = false;
@@ -337,6 +377,14 @@ export async function sendClaude(o: Outgoing): Promise<SendResult> {
       fail(e);
     });
     sock.on("connect", () => {
+      try {
+        checkInbox(o.to);
+      } catch (e) {
+        clearTimeout(timer);
+        sock.destroy();
+        reject(e);
+        return;
+      }
       submitted = true;
       sock.end(payload, () => {
         clearTimeout(timer);
@@ -394,29 +442,44 @@ const fileSize = (f: string) => (existsSync(f) ? statSync(f).size : 0);
 
 type Seen = { state: "delivered"; turn: TurnTimes } | { state: "held" | "similar" };
 
+function claudeEntry(line: string) {
+  try {
+    const entry = JSON.parse(line);
+    if (entry && !entry.isSidechain) return entry;
+  } catch {
+    // Older and partially written transcripts may contain unreadable lines.
+  }
+}
+
+function peerEntry(entry: any, id: string) {
+  const queued = entry.type === "attachment" && entry.attachment?.type === "queued_command";
+  const origin = queued ? entry.attachment.origin : entry.origin;
+  return { queued, matches: origin?.kind === "peer" && origin.msg_id === id };
+}
+
+function receiptAnchor(entry: any): TranscriptCursor["anchor"] {
+  if (typeof entry.uuid !== "string" || !entry.uuid) return;
+  const entrypoint = typeof entry.entrypoint === "string" ? entry.entrypoint : undefined;
+  return { uuid: entry.uuid, entrypoint };
+}
+
 // Busy sessions record a peer input as a queued_command attachment when Claude takes it.
 // The earlier enqueue preview has no peer id and cannot confirm delivery.
-// The cursor stops right after the entry found, where claudeTurn goes on reading.
+// The cursor stops right after the entry found and remembers its place in the turn's UUID chain.
 export function claudeReceipt(cursor: TranscriptCursor, id: string, preview?: { name: string; first: string }): Seen | undefined {
   try {
     return advanceThroughCompleteLines<Seen>(cursor, (line) => {
       if (!line.includes(id) && !(preview && line.includes("Held peer message"))) return;
-      let entry;
-      try {
-        entry = JSON.parse(line);
-      } catch {
-        return;
-      }
-      if (entry?.isSidechain) return;
-      const queued = entry?.type === "attachment" && entry.attachment?.type === "queued_command";
-      const origin = queued ? entry.attachment.origin : entry?.origin;
-      const matches = origin?.kind === "peer" && origin.msg_id === id;
-      if ((entry?.type === "user" || queued) && matches) {
+      const entry = claudeEntry(line);
+      if (!entry || otherEntrypoint(entry, cursor.owner?.entrypoint)) return;
+      const { queued, matches } = peerEntry(entry, id);
+      if ((entry.type === "user" || queued) && matches) {
+        cursor.anchor = receiptAnchor(entry);
         const at = typeof entry.timestamp === "string" ? entry.timestamp : undefined;
         // A message that opens a turn is its first entry. One taken on the way joins a turn already running.
         return { state: "delivered", turn: { ...(entry.promptId && { id: entry.promptId }), ...(at && { ...(!queued && { startedAt: at }), enteredAt: at }) } };
       }
-      if (entry?.type === "system" && typeof entry.content === "string" && entry.content.startsWith("Held peer message")) {
+      if (entry.type === "system" && typeof entry.content === "string" && entry.content.startsWith("Held peer message")) {
         if (matches && !entry.content.includes("finishes starting up")) return { state: "held" };
         if (preview && !entry.origin?.msg_id && similarPreview(entry.content, preview.name, preview.first)) return { state: "similar" };
       }
@@ -430,41 +493,116 @@ export function claudeReceipt(cursor: TranscriptCursor, id: string, preview?: { 
 const interrupted = /^\[Request interrupted by user(?: for tool use)?\]$/;
 const turnEntry = /"stop_reason"|"origin"|"stop_hook_summary"|"turn_duration"|\[Request interrupted by user/;
 
+function otherEntrypoint(entry: { entrypoint?: string }, expected: string | undefined): boolean {
+  return !!(expected && entry.entrypoint && entry.entrypoint !== expected);
+}
+
+// Some inboxes log only the answer. Its key can identify a reply, but cannot settle a turn.
+export function answerWithoutInput(sessionId: string, owner: ClaudeOwner | undefined, receipt: Receipt): string | undefined {
+  const writers = liveRecords().filter((r) => r.sessionId === sessionId);
+  if (!owner || writers.length !== 1 || !sameOwner(writers[0], owner)) return;
+  return advanceThroughCompleteLines({ ...receipt }, (line) => {
+    if (!line.includes(receipt.key)) return;
+    const entry = claudeEntry(line);
+    if (entry?.type !== "assistant" || entry.parentUuid || entry.logicalParentUuid || entry.isApiErrorMessage ||
+        entry.message?.model === "<synthetic>" || otherEntrypoint(entry, owner.entrypoint) ||
+        (entry.sessionId && entry.sessionId !== sessionId)) return;
+    return answerFromEntry(entry, receipt.key);
+  });
+}
+
+function anchorBeforeCursor(cursor: TranscriptCursor, id: string): TranscriptCursor["anchor"] {
+  if (cursor.offset < 2) return;
+  let fd: number;
+  try {
+    fd = openSync(cursor.file, "r");
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return;
+    throw error;
+  }
+  try {
+    let end = cursor.offset;
+    const chunks: Buffer[] = [];
+    while (end > 0) {
+      const start = Math.max(0, end - 65536);
+      const data = Buffer.allocUnsafe(end - start);
+      if (readSync(fd, data, 0, data.length, start) !== data.length) return;
+      const first = end === cursor.offset;
+      if (first && data.at(-1) !== 10) return;
+      const newline = data.lastIndexOf(10, data.length - (first ? 2 : 1));
+      chunks.push(data.subarray(newline + 1, first ? data.length - 1 : data.length));
+      if (newline >= 0 || start === 0) {
+        const entry = claudeEntry(Buffer.concat(chunks.reverse()).toString("utf8"));
+        if (!entry) return;
+        const { matches, queued } = peerEntry(entry, id);
+        if (matches && (queued || entry.type === "user")) return receiptAnchor(entry);
+        return;
+      }
+      end = start;
+    }
+  } finally {
+    closeSync(fd);
+  }
+}
+
 // What became of the turn that took a message, read from the entry after the message on. A closing reply
 // ends a turn unless a Stop hook sends Claude on, so the end counts once a later entry or an idle session
 // confirms it. A turn that stopped with no such record is lost, never finished.
-export function claudeTurn(entered: TranscriptCursor, sessionId: string, turn: TurnTimes): TurnTimes {
+export function claudeTurn(
+  entered: TranscriptCursor, sessionId: string, turn: TurnTimes, messageId?: string, observe?: (record: unknown) => void,
+): TurnTimes {
+  const anchor = entered.anchor ?? (messageId ? anchorBeforeCursor(entered, messageId) : undefined);
+  const entrypoint = anchor?.entrypoint ?? entered.owner?.entrypoint;
+  const enteredAt = Date.parse(turn.enteredAt ?? "");
+  const records = liveRecords().filter((record) => record.sessionId === sessionId);
+  const owner = entered.owner;
+  const loneRecord = records.length === 1 ? records[0] : undefined;
+  const soleMatchingWriter = loneRecord && !otherEntrypoint(loneRecord, entrypoint) &&
+    !(loneRecord.startedAt !== undefined && loneRecord.startedAt > enteredAt) ? loneRecord : undefined;
+  const live = owner
+    ? records.find((r) => sameOwner(r, owner))
+    : soleMatchingWriter;
+  const canUseStatus = !!owner || !!live || records.length === 0;
+  const sameEntrypoint = entrypoint ? records.filter((r) => r.entrypoint === entrypoint) : [];
+  const ambiguousWriter = (!anchor && records.some((r) => r !== live)) ||
+    (owner ? sameEntrypoint.some((r) => r !== live) : sameEntrypoint.length > 1);
+
   let last: TurnTimes | undefined;
   let worked = false;
-  const closed = advanceThroughCompleteLines<TurnTimes>({ ...entered }, (line) => {
-    if (!turnEntry.test(line)) return;
-    let e;
-    try {
-      e = JSON.parse(line);
-    } catch {
-      return;
+  const branch = anchor?.uuid ? new Set([anchor.uuid]) : undefined;
+  const closed = ambiguousWriter ? undefined : advanceThroughCompleteLines<TurnTimes>({ ...entered }, (line) => {
+    if (branch && !line.includes('"parentUuid"') && !line.includes('"logicalParentUuid"')) return;
+    const relevant = turnEntry.test(line);
+    if (!branch && !relevant && !(observe && line.includes('"assistant"'))) return;
+    const e = claudeEntry(line);
+    if (!e || (e.sessionId && e.sessionId !== sessionId) || otherEntrypoint(e, entrypoint) || (typeof e.timestamp === "string" && Date.parse(e.timestamp) < enteredAt)) return;
+    if (branch) {
+      if (!branch.has(e.parentUuid ?? e.logicalParentUuid) || typeof e.uuid !== "string" || branch.has(e.uuid)) return;
+      branch.add(e.uuid);
     }
-    if (e?.isSidechain) return;
-    const at = typeof e?.timestamp === "string" ? { endedAt: e.timestamp } : { endedAt: new Date().toISOString() };
-    if (e?.type === "assistant") {
+    if (e.type === "assistant" && e.message?.model === "<synthetic>" && !e.isApiErrorMessage) return;
+    if (e.type === "assistant" && !e.isApiErrorMessage) observe?.(e);
+    if (!relevant) return;
+    const at = typeof e.timestamp === "string" ? { endedAt: e.timestamp } : { endedAt: new Date().toISOString() };
+    if (e.type === "assistant") {
       const stop = e.message?.stop_reason;
       worked = true;
       last = e.isApiErrorMessage ? { ...at, aborted: true } : stop && stop !== "tool_use" && stop !== "pause_turn" ? at : undefined;
-    } else if (e?.type === "user") {
+    } else if (e.type === "user") {
       // Prompts taken together share one turn. After any work, a new prompt means the turn is over.
       if (e.origin?.kind) return last ?? (worked ? { lost: true } : undefined);
       const content = e.message?.content;
       const text = typeof content === "string" ? content : content?.length === 1 ? content[0]?.text : undefined;
       if (typeof text === "string" && interrupted.test(text)) return { ...at, aborted: true };
-    } else if (e?.type === "system" && last) {
+    } else if (e.type === "system" && last) {
       if (e.subtype === "turn_duration" || (e.subtype === "stop_hook_summary" && (e.preventedContinuation || !e.hookErrors?.length))) return last;
     }
   });
   if (closed) return { ...turn, ...closed };
-  const live = liveRecords().find((r) => r.sessionId === sessionId);
+  if (!canUseStatus) return turn;
   if (last && live?.status !== "busy") return { ...turn, ...last };
   // The host marks a session idle again when its turn is over.
-  const over = !live || (live.status === "idle" && !!turn.enteredAt && (live.statusUpdatedAt ?? 0) > Date.parse(turn.enteredAt));
+  const over = !live || (live.status === "idle" && (live.statusUpdatedAt ?? 0) > enteredAt);
   return over ? { ...turn, lost: true } : turn;
 }
 
@@ -527,51 +665,66 @@ export function claudeEntrypoint(transcript: string): string | undefined {
   }
 }
 
-export type ClaudeJob = { sessionId: string; text: string; cwd: string; configDir: string; permissionMode?: string; returnAnswer?: boolean };
-
-// Runs detached from the sender: the message becomes the session's next turn, in its own folder
-// and with its last permission mode, as `codex exec resume` does for a Codex thread.
-export async function deliverClaudeHeadless(job: ClaudeJob, status: (s: Step) => void, log: (s: string) => void, permit: () => boolean): Promise<string | undefined> {
+export async function deliverClaudeHeadless(
+  to: Session, text: string, options: ClaudeRunOptions, status: (s: Step) => void, log: (s: string) => void,
+): Promise<string | undefined> {
   const exe = claudeExe();
   if (!exe) throw new Error("the Claude CLI is not installed");
-  const mode =
-    job.permissionMode === "bypassPermissions" ? ["--dangerously-skip-permissions"] : job.permissionMode ? ["--permission-mode", job.permissionMode] : [];
-  const release = await takeTurn(job.sessionId, () =>
-    status({ state: "waiting", detail: "an earlier message to this session is still running; this one runs right after it" }),
-  );
-  try {
-    if (!permit()) return;
-    const child = spawn(exe, ["-p", "--resume", job.sessionId, "--output-format", "stream-json", "--verbose", ...mode], {
-      cwd: job.cwd,
-      windowsHide: true,
-      stdio: ["pipe", "pipe", "pipe"],
-      env: headlessEnv(job.configDir),
+  const native = to.native as { configDir: string; permissionMode?: string; transcript: string; desktop?: ClaudeRunOptions };
+  const mode = native.permissionMode === "bypassPermissions" ? ["--dangerously-skip-permissions"]
+    : native.permissionMode ? ["--permission-mode", native.permissionMode] : [];
+  const foreground = readClaudeForegroundOptions(native.transcript, to.id);
+  const requested = resolveClaudeRunOptions(options, foreground, native.desktop);
+  const observer = claudeRunObserver(native.transcript, fileSize(native.transcript), to.id);
+  const env = headlessEnv(native.configDir);
+  delete env.CLAUDE_CODE_EFFORT_LEVEL;
+  delete env.ANTHROPIC_MODEL;
+  if (liveRecords().some(r => r.sessionId === to.id))
+    throw new Refused("Claude opened during the handoff. No background process was started.", "claude-opened");
+  const child = spawn(exe, ["-p", "--resume", to.id, "--output-format", "stream-json", "--verbose", ...mode, ...claudeRunArgs(requested)], {
+    cwd: to.folder, windowsHide: true, stdio: ["pipe", "pipe", "pipe"], env,
+  });
+  const run = { route: "resume" as const, entrypoint: "sdk-cli", pid: child.pid, requested };
+  status({ state: "pending", detail: "Waiting for Claude to begin the requested turn outside Desktop.", claude: run });
+  child.stdin.on("error", () => {});
+  child.stdin.end(text);
+  let err = "";
+  let result: { result?: string; is_error?: boolean } | undefined;
+  let started = false;
+  let effective: ClaudeRunOptions | undefined;
+  function report(observed?: ClaudeRunOptions) {
+    if (started && (!observed || (observed.model === effective?.model && observed.effort === effective?.effort))) return;
+    started = true;
+    effective = observed;
+    status({
+      state: "started", detail: "Claude is running outside Desktop. Wait for this turn to finish before opening the session there.",
+      claude: { ...run, effective },
     });
-    child.stdin.on("error", () => {}); // The host may close input as it refuses the run.
-    child.stdin.end(job.text);
-    let err = "";
-    let result: { result?: string; is_error?: boolean } | undefined;
-    child.stderr.on("data", (d) => (err += d));
-    createInterface({ input: child.stdout }).on("line", (line) => {
-      if (line.includes('"type":"system"')) status({ state: "started", detail: "the session was not running; it runs the message now, headless" });
-      if (!line.includes('"result"')) return;
-      try {
-        const event = JSON.parse(line);
-        if (event.type === "result") result = event;
-      } catch {
-        /* Non-JSON diagnostics are not answers. */
-      }
-    });
-    // close follows the last line of stdout, even for a large final answer.
-    const code: number = await new Promise((resolve, reject) => {
-      child.on("error", reject);
-      child.on("close", (code) => resolve(code ?? 1));
-    });
-    log(`claude -p --resume exited ${code}`);
-    if (code === 0 && !result?.is_error) return job.returnAnswer && typeof result?.result === "string" ? result.result.trim() || undefined : undefined;
-    const why = result?.result || err.trim().split("\n").pop();
-    throw new Error(why || `claude -p --resume exited ${code}`);
-  } finally {
-    release();
   }
+  child.stderr.on("data", (d) => (err += d));
+  createInterface({ input: child.stdout }).on("line", (line) => {
+    let event;
+    try {
+      event = JSON.parse(line);
+    } catch {
+      return;
+    }
+    if (!event || (event.session_id && event.session_id !== to.id)) return;
+    if (event.type === "assistant") {
+      const observed = observer.observe(event);
+      if (observed) report(observed);
+    }
+    if (event.type === "result") result = event;
+  });
+  const code = await new Promise<number>((resolve, reject) => {
+    child.on("error", reject);
+    child.on("close", (code) => resolve(code ?? 1));
+  });
+  log(`claude -p --resume exited ${code}`);
+  const final = observer.flush();
+  if (final) report(final);
+  if (!result)
+    throw new UnconfirmedDelivery("The Claude process closed without a result for this session. Do not resend.");
+  if (code === 0 && !result.is_error) return typeof result.result === "string" ? result.result.trim() || undefined : undefined;
+  throw new Error(result.result || err.trim().split("\n").pop() || `claude -p --resume exited ${code}`);
 }

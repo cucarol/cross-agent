@@ -59,7 +59,7 @@ function claudeSender(pid?: number): Sender | undefined {
     (pid !== undefined && records.find((x) => x.pid === pid)) ||
     records.find((x) => x.messagingSocketPath === process.env.CLAUDE_CODE_MESSAGING_SOCKET);
   if (!r) return undefined;
-  return { id: r.sessionId, host: "claude-code", name: r.name || "Claude Code session", claudeSocket: r.messagingSocketPath, bypass: () => claudeBypasses(r) };
+  return { id: r.sessionId, host: "claude-code", name: r.name || "Claude Code session", claudePid: r.pid, claudeSocket: r.messagingSocketPath, bypass: () => claudeBypasses(r) };
 }
 
 function codexSender(): Sender | undefined {

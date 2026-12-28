@@ -1,6 +1,7 @@
 import { readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { parseClaudeEffort, parseClaudeModel, type ClaudeRunOptions } from "./claude-settings.ts";
 
 const names = (dir: string): string[] => {
   try {
@@ -24,13 +25,18 @@ function dataFolders(): string[] {
   ];
 }
 
-export type DesktopSessions = { archived: Map<string, boolean>; deletedAt: Map<string, number> };
+export type DesktopSessions = {
+  archived: Map<string, boolean>;
+  deletedAt: Map<string, number>;
+  settings: Map<string, ClaudeRunOptions | undefined>;
+};
 
 // The Desktop file name is a different id from cliSessionId. When records
 // disagree, neither a name nor a transcript date can settle the archive flag.
 export function desktopSessions(): DesktopSessions {
   const seen = new Map<string, Set<boolean>>();
   const deletedAt = new Map<string, number>();
+  const settings: DesktopSessions["settings"] = new Map();
   for (const data of dataFolders()) {
     const root = join(data, "claude-code-sessions");
     for (const account of names(root)) {
@@ -55,6 +61,10 @@ export function desktopSessions(): DesktopSessions {
             continue;
           }
           if (typeof r?.cliSessionId !== "string" || typeof r.isArchived !== "boolean") continue;
+          settings.set(r.cliSessionId, settings.has(r.cliSessionId) ? undefined : {
+            model: parseClaudeModel(r.model),
+            effort: parseClaudeEffort(r.effort),
+          });
           seen.set(r.cliSessionId, (seen.get(r.cliSessionId) ?? new Set()).add(r.isArchived));
         }
       }
@@ -65,5 +75,5 @@ export function desktopSessions(): DesktopSessions {
     deletedAt.delete(id);
     if (values.size === 1) archived.set(id, values.has(true));
   }
-  return { archived, deletedAt };
+  return { archived, deletedAt, settings };
 }

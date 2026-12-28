@@ -39,7 +39,8 @@ Each object in the `--json` output has these fields:
 | `state` | `busy`, `idle`, `stopped`, `alive`, or `gone`. The next table describes each value. |
 | `archived` | `true` or `false` when known. An absent field means unknown. |
 | `lastActive` | The time of the session's last activity, in ISO 8601. |
-| `native` | The host's own fields for the session, unchanged. |
+| `native` | Host details. No inbox is selected when more than one process has the same conversation open. |
+| `claude` | On a conflict, `route` is `overlap` for concurrent writers or `ambiguous` for multiple profiles. `writers` lists the live processes. |
 
 The `state` field has these values:
 
@@ -53,7 +54,7 @@ The `state` field has these values:
 
 ## send
 
-`cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply | --work | --wait <seconds> [--with-history]] [--id <uuid> | --event <key>] [--supersedes <message id>] [--json] <text>`
+`cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply | --work | --wait <seconds> [--with-history]] [--id <uuid> | --event <key>] [--supersedes <message id>] [--desktop | [--model <model>] [--effort <level>]] [--json] <text>`
 
 `send` addresses one session. Ordinary messages appear in the conversation.
 
@@ -66,6 +67,9 @@ The `state` field has these values:
 | `--as <name>` | Sends as a program called `<name>`, with no session. |
 | `--reply <line>` | Ends the message with `<line>` in place of the default reply line. |
 | `--no-reply` | Ends the message with no reply line. |
+| `--desktop` | Send only to a single open Claude Desktop inbox. No background session starts. |
+| `--model <model>` | Request this model for a stopped Claude session. |
+| `--effort <level>` | Request `low`, `medium`, `high`, `xhigh`, or `max` for a stopped Claude session. The model and account determine which levels are available. |
 | `--work` | Ask for a [work report](#work) in a visible conversation. Requires a sending session. Incompatible with `--as`, `--event`, `--reply`, `--no-reply` and `--wait`. |
 | `--wait <seconds>` | Ask Claude Code, Codex or Antigravity for a direct answer. Use a non-negative whole number, with 0 for later collection. |
 | `--with-history` | Include the original Codex chat when an agent asks a question with `--wait`. Incompatible with `--as`. |
@@ -94,6 +98,23 @@ Without `--wait`, `send` finishes within 90 seconds, its checks included. For a 
 | 3 | `unknown` | The host may have accepted the message. No second copy is sent. |
 
 With code 3, check `cross-agent status` later. Avoid resending messages with an uncertain outcome.
+
+To reach an open Claude Desktop conversation without waking a stopped session, use the first command. To choose settings for a stopped session, use the second.
+
+```text
+cross-agent send <id> --desktop --json "Review this build."
+cross-agent send <id> --model opus --effort xhigh --json "Review this build."
+```
+
+| Refusal reason | What to check |
+|---|---|
+| `claude-overlap` | Multiple processes have the same conversation open. Wait for one writer, then check which work that conversation can see. |
+| `ambiguous-session` | The id matches different sessions or profiles. Verify the recipient before sending. |
+| `claude-desktop-required` | The conversation has no active Desktop receiver. |
+| `claude-live-settings` | The session is already running. Set the model and effort there. |
+| `claude-opened` | A process opened the session during the final launch check. Check the current receiver. |
+
+These refusals occur before delivery. A refused send retains the full `to` and `host` when cross-agent resolved a unique receiver. An unresolved id alone cannot establish the host. A confirmed refusal keeps its failed receipt and releases the program event key. Only a new explicit send can try that event again.
 
 Claude Code applies the receiving session's settings. A busy session may initially give `unknown`. Check the same message id with `cross-agent status`. A matching receipt can arrive later. A notice that only previews similar words cannot identify the message.
 
@@ -277,7 +298,9 @@ A `held` message already waits for approval. A direct answer may later appear. S
 
 For a queued Codex message, `status` checks the host queue and the particular turn associated with the message id. If the item disappears with no matching turn, the result is `unknown`. A later check can resolve it. An answer can arrive before the turn ends.
 
-For a running Claude Code session, `status` can confirm a late receipt by its message id. For an Antigravity hook, the message is `queued` while it waits in the inbox. After pickup, the hook has no read receipt, so `status` returns `unknown` unless it can confirm an answer or handling. These checks run on demand.
+For a running Claude Code session, `status` can confirm a late receipt by its message id. Claude receipts identify the route in `claude.route` as `inbox` or `resume`. For a resume, `claude.requested` shows each requested value and its source. `claude.effective` shows the latest model and effort observed on the receiving turn. Missing fields mean unknown. See [how Claude resumes](delivery.md#how-claude-resumes).
+
+For an Antigravity hook, the message is `queued` while it waits in the inbox. After pickup, the hook has no read receipt, so `status` returns `unknown` unless it can confirm an answer or handling. These checks run on demand.
 
 An interrupted sender or runner gives `failed` before handoff and `unknown` during an unconfirmed handoff. A confirmed queue entry remains trackable after the runner exits. A storage error can leave `status` behind. Sending with `--event`, `--id` or `--wait` requires a writable local record.
 

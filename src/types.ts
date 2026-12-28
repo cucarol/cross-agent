@@ -3,6 +3,11 @@ import type { TurnTimes } from "./turn-result.ts";
 
 export type Host = "claude-code" | "codex" | "agy";
 
+export type ClaudeRoute = {
+  route: "overlap" | "ambiguous";
+  writers: { pid: number; entrypoint?: string; status?: string }[];
+};
+
 export type Session = {
   id: string;
   host: Host;
@@ -12,6 +17,7 @@ export type Session = {
   archived?: boolean;
   deleted?: true;
   lastActive: string | null;
+  claude?: ClaudeRoute;
   native: { [field: string]: unknown };
 };
 
@@ -20,6 +26,7 @@ export type Sender = {
   host?: Host;
   name: string;
   claudeSocket?: string;
+  claudePid?: number;
   // Whether the session is known to run without permission prompts. Only a message to Claude Code asks.
   bypass?: () => boolean;
 };

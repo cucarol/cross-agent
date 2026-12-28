@@ -66,7 +66,13 @@ writeFileSync(inboxKey, JSON.stringify({ peerToken: "fixture SDK token" }));
 writeFileSync(record, JSON.stringify({ pid, sessionId, cwd: folder, kind: "interactive", entrypoint: "sdk-cli", status: "busy", startedAt: Date.now(), statusUpdatedAt: Date.now(), messagingSocketPath: inbox }));
 write(transcript, { sessionId, cwd: folder, type: "assistant", entrypoint: "sdk-cli", message: { stop_reason: "tool_use" }, timestamp: new Date().toISOString() });
 emit({ type: "system", subtype: "init", session_id: sessionId, model: "startup-model", effort: "max" });
+if (text.includes("init only")) process.exit(0);
 emit({ type: "assistant", session_id: sessionId, uuid: randomUUID(), timestamp: new Date().toISOString(), perTurnEffort: "high", message: { model: "claude-opus-5-6" } });
+if (text.includes("partial work")) process.exit(1);
+if (text.includes("interrupted work")) {
+  emit({ type: "result", session_id: sessionId, is_error: true, result: "stopped after working" });
+  process.exit(1);
+}
 const deadline = Date.now() + 20_000;
 while (first && !existsSync(join(folder, "finish-sdk")) && Date.now() < deadline) await sleep(30);
 const answer = first ? "first answer" : "second from SDK";
@@ -207,8 +213,6 @@ test("a queued Claude resume moves to Desktop without rerunning the first send",
     const [first, second] = await Promise.all(callers);
     const [firstFinal, secondFinal] = await Promise.all([status(firstId), status(secondId)]);
 
-    // Check the actual deliveries before the display assertions, so a failing run
-    // identifies whether another headless writer took the message.
     assert.deepEqual(launches().map(({ text }) => text.includes("first note") ? "first" : "second"), ["first"], JSON.stringify({ second, secondFinal, overlap }));
     assert.equal(foreground.got.length, 1);
     const [{ auth, request }] = foreground.got;
@@ -238,6 +242,71 @@ test("a queued Claude resume moves to Desktop without rerunning the first send",
     writeFileSync(join(folder, "finish-sdk"), "");
     await Promise.allSettled(callers);
     await foreground?.close();
+    rmSync(folder, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
+  }
+});
+
+test("a send made during a managed resume waits for its own turn instead of entering a temporary inbox", async () => {
+  const { folder, sessionId, blocker, run, launches } = scenario();
+  const id = randomUUID();
+  const status = async (key) => (await run("status", key, "--json")).result;
+  rmSync(blocker);
+  const first = run("send", sessionId, "--id", id, "--as", "fixture", "--wait", "20", "--json", "first note");
+  try {
+    await until(async () => (await status(id).catch(() => null))?.state === "started", "the first resume");
+    const next = await run("send", sessionId, "--as", "fixture", "--event", "second", "--json", "second note");
+    assert.equal(next.result.state, "waiting");
+    const again = await run("send", sessionId, "--as", "fixture", "--event", "second", "--json", "duplicate");
+    assert.equal(again.result.messageId, next.result.messageId);
+    assert.equal(again.result.reused, true);
+    writeFileSync(join(folder, "finish-sdk"), "");
+    assert.equal((await first).result.answer, "first answer");
+    await until(async () => (await status(next.result.messageId)).state === "done", "the second resume");
+    assert.equal(launches().length, 2);
+    assert.match(launches()[1].text, /second note/);
+    assert.equal(existsSync(join(folder, "sdk-inbox.jsonl")), false);
+  } finally {
+    writeFileSync(join(folder, "finish-sdk"), "");
+    await first;
+    rmSync(folder, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
+  }
+});
+
+test("an explicit Claude error after work began is an aborted turn, not a failed delivery", async () => {
+  const { folder, sessionId, blocker, run } = scenario();
+  try {
+    rmSync(blocker);
+    const { result } = await run("send", sessionId, "--as", "fixture", "--wait", "8", "--json", "interrupted work");
+    assert.equal(result.state, "aborted");
+    assert.equal(result.receipt.delivery, "confirmed");
+    assert.equal(result.receipt.turn, "aborted");
+    assert.equal(result.receipt.work, "unreported");
+  } finally {
+    rmSync(folder, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
+  }
+});
+
+test("a Claude process without a result cannot confirm delivery by starting or disprove it by dying", async () => {
+  const { folder, sessionId, blocker, run, launches } = scenario();
+  try {
+    rmSync(blocker);
+    for (const [text, expected] of [["init only", "unknown"], ["partial work", "confirmed"]]) {
+      const attempt = () => run("send", sessionId, "--as", "fixture", "--event", text, "--json", text);
+      const first = await attempt();
+      const final = await until(async () => {
+        const { result } = await run("status", first.result.messageId, "--json");
+        return !["started", "pending"].includes(result.state) && result;
+      }, text);
+      assert.equal(final.state, "unknown");
+      assert.equal(final.receipt.delivery, expected);
+      assert.equal(final.receipt.turn, "unknown");
+      assert.equal(final.receipt.work, "unreported");
+      const retry = await attempt();
+      assert.equal(retry.result.messageId, first.result.messageId);
+      assert.equal(retry.result.reused, true);
+    }
+    assert.equal(launches().length, 2);
+  } finally {
     rmSync(folder, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
   }
 });

@@ -153,10 +153,16 @@ test("one Claude conversation, two writers: refuse both inboxes and keep the exa
     assert.deepEqual(rows[0].claude.writers.map(w => w.entrypoint).sort(), ["claude-desktop", "sdk-cli"]);
     assert.match((await run(["list"])).stdout, /overlap/);
     assert.equal((await send(id.slice(0, 12))).reason, "claude-overlap");
+    const event = async () => JSON.parse((await run(["send", id, "--json", "--as", "test", "--event", "one", "one task"])).stdout);
+    const blocked = await event();
+    assert.equal(blocked.reason, "claude-overlap");
     assert.equal(got.length, 0);
     rmSync(other);
-    const delivered = await send(id);
+    const delivered = await event();
     assert.equal(delivered.state, "delivered");
+    assert.notEqual(delivered.messageId, blocked.messageId);
+    assert.equal((await event()).messageId, delivered.messageId);
+    assert.equal(JSON.parse((await run(["status", blocked.messageId, "--json"])).stdout).reason, "claude-overlap");
     assert.deepEqual(got.map(pair => pair[1].msg_id), [delivered.messageId]);
   } finally {
     server.close();
@@ -863,7 +869,9 @@ test("send --json names the message, and status reads how it went", async () => 
     assert.match(out.detail, /idle/);
     const s = await run(["status", out.messageId, "--json"]);
     assert.equal(s.code, 0, s.stderr);
-    const { receipt, turn, ...saved } = JSON.parse(s.stdout);
+    const { receipt, turn, claude, ...saved } = JSON.parse(s.stdout);
+    assert.deepEqual(claude, { route: "inbox", pid: process.pid });
+    assert.deepEqual(out.claude, claude);
     assert.deepEqual({ ...saved, at: undefined }, { messageId: out.messageId, to: sessionId, host: "claude-code", state: "delivered", detail: out.detail, at: undefined });
     assert.deepEqual(receipt, { delivery: "confirmed", turn: "unknown", handling: "none", work: "unreported" });
     assert.equal(turn?.endedAt, undefined);
@@ -968,6 +976,57 @@ test("status confirms a busy Claude peer by id, never from a quote, a queue prev
     assert.equal(got.length, 1);
   } finally {
     server.close();
+    cleanup();
+  }
+});
+
+test("a second writer cannot answer, acknowledge, or supply effective settings for a Claude task", async () => {
+  const id = randomUUID(), socket = pipeName("cc-owner"), second = pipeName("cc-other");
+  const file = claudeLog(id), sessions = join(home, ".claude", "sessions");
+  const record = (pid, entrypoint, messagingSocketPath) => writeFileSync(join(sessions, pid + ".json"),
+    JSON.stringify({ pid, entrypoint, sessionId: id, messagingSocketPath, cwd: home, status: "busy" }));
+  const append = (event) => appendFileSync(file, JSON.stringify({ sessionId: id, isSidechain: false, timestamp: new Date().toISOString(), ...event }) + "\n");
+  const cleanup = writeClaudeRecord(id, socket);
+  record(process.pid, "sdk-cli", socket);
+  mkdirSync(join(file, ".."), { recursive: true });
+  const writersAtReceipt = [];
+  const { server } = await pipeServer(socket, 2, (_, [, message]) => {
+    const db = new DatabaseSync(join(home, ".cross-agent", "ledger.sqlite"), { readOnly: true });
+    try {
+      const incoming = JSON.parse(db.prepare("SELECT data FROM messages WHERE id=?").get(message.msg_id).data);
+      writersAtReceipt.push([incoming.claude?.pid, incoming.claudeInbox?.owner?.pid]);
+    } finally {
+      db.close();
+    }
+    const question = message.message.content;
+    const uuid = randomUUID();
+    append({ type: "user", uuid, entrypoint: "sdk-cli", origin: { kind: "peer", msg_id: message.msg_id } });
+    const say = (entrypoint, effort, text) => append({
+      type: "assistant", entrypoint, uuid: randomUUID(), parentUuid: uuid, effort, perTurnEffort: effort,
+      message: { role: "assistant", model: "claude-example", stop_reason: "tool_use", content: [{ type: "text", text }] },
+    });
+    say("claude-desktop", "xhigh", question.includes("observe me") ? marked(question, "wrong") : "foreign");
+    say("sdk-cli", "medium", question.includes("observe me") ? marked(question, "right") : "received");
+  });
+  try {
+    const answer = JSON.parse((await run(["send", id, "--as", "tester", "--wait", "5", "--json", "observe me"])).stdout);
+    assert.equal(answer.answer, "right");
+    assert.deepEqual(answer.claude.effective, { model: "claude-example", effort: "medium" });
+    const sent = JSON.parse((await run(["send", id, "--as", "tester", "--event", "assignment", "--json", "go"])).stdout);
+    assert.deepEqual(writersAtReceipt, [[process.pid, process.pid], [process.pid, process.pid]]);
+    record(process.ppid, "claude-desktop", second);
+    const ack = (pipe, ...args) => run(["ack", ...args, "--json"], { env: { CLAUDE_CODE_MESSAGING_SOCKET: pipe } });
+    assert.equal((await ack(second, sent.messageId)).code, 1);
+    assert.equal((await ack(second, "--as", "tester", "--event", "assignment")).code, 1);
+    const pending = JSON.parse((await run(["status", sent.messageId, "--json"])).stdout);
+    assert.equal(pending.handledAt, undefined);
+    assert.equal(pending.claude.effective.effort, "medium");
+    const plain = await run(["status", sent.messageId]);
+    assert.match(plain.stdout, /effective.*medium/);
+    assert.equal((await ack(socket, sent.messageId)).code, 0);
+  } finally {
+    server.close();
+    rmSync(join(sessions, process.ppid + ".json"), { force: true });
     cleanup();
   }
 });

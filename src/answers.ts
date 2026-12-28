@@ -3,7 +3,13 @@ import { closeSync, openSync, readSync, statSync } from "node:fs";
 
 // A running session can merge several incoming messages into one turn. Only take the
 // text it explicitly addressed to this request. The cursor begins before delivery.
-export type TranscriptCursor = { file: string; offset: number };
+export type ClaudeOwner = { pid: number; configDir: string; startedAt?: number; procStart?: string; entrypoint?: string };
+export type TranscriptCursor = {
+  file: string;
+  offset: number;
+  owner?: ClaudeOwner;
+  anchor?: { uuid?: string; entrypoint?: string };
+};
 export type Receipt = TranscriptCursor & { key: string };
 
 export function receipt(file: string): Receipt {
@@ -23,7 +29,7 @@ function markedText(text: string, key: string): string | undefined {
   if (end >= 0) return text.slice(i + start.length, end).trim() || undefined;
 }
 
-function answerIn(line: string, key: string): string | undefined {
+function answerIn(line: string, { key }: Receipt): string | undefined {
   const start = `<answer-${key}>`;
   if (!line.includes(start)) return;
   let entry;
@@ -32,6 +38,10 @@ function answerIn(line: string, key: string): string | undefined {
   } catch {
     return;
   }
+  return answerFromEntry(entry, key);
+}
+
+export function answerFromEntry(entry: any, key: string): string | undefined {
   if (entry.type === "PLANNER_RESPONSE" && entry.source === "MODEL" && entry.status === "DONE" && typeof entry.content === "string")
     return markedText(entry.content, key);
   const message =
@@ -49,7 +59,7 @@ function answerIn(line: string, key: string): string | undefined {
 }
 
 export function readAnswer(r: Receipt): string | undefined {
-  return advanceThroughCompleteLines(r, (line) => answerIn(line, r.key));
+  return advanceThroughCompleteLines(r, (line) => answerIn(line, r));
 }
 
 export function advanceThroughCompleteLines<T>(r: TranscriptCursor, match: (line: string) => T | undefined): T | undefined {

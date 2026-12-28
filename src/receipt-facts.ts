@@ -61,3 +61,14 @@ export function receiptFacts(o: Known): ReceiptFacts {
     work: o.work?.result ?? "unreported",
   };
 }
+
+export function claudeSummary(info: Step["claude"]): string | undefined {
+  if (!info || (info.route === "inbox" && !info.effective)) return;
+  const { requested, effective } = info;
+  const route = info.route === "resume" ? "Claude background resume" : `Claude inbox (${info.entrypoint ?? "live"})`;
+  return [
+    route,
+    requested && `requested ${requested.model?.value ?? "host model"} / ${requested.effort?.value ?? "host effort"}`,
+    `effective ${effective?.model ?? "unknown"} / ${effective?.effort ?? "unknown"}`,
+  ].filter(Boolean).join(", ");
+}

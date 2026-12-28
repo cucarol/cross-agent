@@ -16,6 +16,14 @@ A peer entry with the matching message id confirms that Claude recorded the mess
 
 The Claude desktop app stops an idle session's process after a while. A stopped session has no inbox, so cross-agent runs the message as the session's next turn with `claude -p --resume`. The turn runs in the session's folder, with its last permission mode, and under the account whose folder holds the session. This route needs the Claude CLI, logged in to that account. If the CLI is missing or isn't logged in, `send` says so in one line and delivers nothing. The turn runs without a window. The Claude desktop app doesn't show the turn while it runs. The app signs in on its own, so its account may have no CLI login. For a stopped session of the app, `send` then says to open the session in the app and send again.
 
+## How Claude resumes
+
+Wait for the background turn to finish before you open the conversation in Desktop. [Claude Code can omit messages when two processes resume one session](https://code.claude.com/docs/en/sessions). Cross-agent cannot combine those histories or stop Desktop from opening. Use [`send --desktop`](commands.md#send) when a message must stay in Desktop.
+
+Cross-agent lists the conversation once and refuses new deliveries while two processes have it open. Messages sent during a cross-agent background run wait their turn. The runner checks the recipient again before launch. If one inbox has taken over, the runner delivers the original message there once. The inbox cannot apply model or effort overrides. The runner reports a refusal if it cannot honor the requested route or settings.
+
+For a stopped session, explicit options take priority. Next come the unique Desktop record for that session and then recent foreground replies. Claude chooses any remaining defaults. The [host can limit effort](https://code.claude.com/docs/en/model-config#effort-level). Cross-agent reports the model and effort it observes separately from the request.
+
 ## Codex answers agent questions separately
 
 For `send --wait` without `--as`, cross-agent starts an ephemeral thread through the Codex app server in the selected working directory. With `--with-history` it forks the selected thread into memory instead. The fork sees the available history at that moment. There is no automatic second request, transcript tagging, queue insertion or desktop wake. The host must confirm a separate, ephemeral, read-only thread before the question is submitted. The runner returns final text from the matching completed turn. The sender can retrieve the answer from the local message record even after a timeout.
@@ -46,9 +54,9 @@ cross-agent's own headless runs into one thread go one at a time, in the order y
 
 A headless run with `claude -p --resume`, `codex exec resume`, or `agy -p --conversation` can take a while to start. cross-agent hands each one to a runner, a process that runs apart from `send`. Ordinary `send` waits for the runner's first step, up to 90 seconds after `send` started. If the turn hasn't started by then, `send` exits with code 3 and the runner goes on. `send` starts the record under the message id before it checks the session. The runner then records each step and how the run ended, and `cross-agent status` reads that record for 7 days.
 
-## A resumed turn has what config files give it
+## Tools and permissions on resume
 
-A turn that cross-agent starts with `claude -p --resume` or `codex exec resume` loads the session's settings from files: the project's `.mcp.json` and Claude settings, or Codex's `config.toml`. The flags that started the session are not recorded, so the resumed turn runs without them. That covers MCP servers given with `--mcp-config` or `-c mcp_servers…`, and tools allowed with `--allowedTools`. A session that must keep a server or a permission when a message wakes it gets them from those files.
+Claude and Codex load tools and permissions from the project's `.mcp.json` and Claude settings, or from Codex's `config.toml`. Cross-agent does not replay startup flags such as `--mcp-config`, `-c mcp_servers…`, or `--allowedTools`. Put settings that must survive a resume in those files.
 
 ## Antigravity takes the message where the conversation runs
 

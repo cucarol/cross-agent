@@ -9,6 +9,10 @@ cross-agent send <id> [--file <path>]... "<text>"
 
 To read the text from standard input, give `-` as the text.
 
+When the user wants an existing Claude Desktop window, use `send <id> --desktop --json`. This cannot start a background turn. If `claude-overlap` appears, wait for one writer and verify its context before sending. Never pick a process by its idle state.
+
+Only a stopped Claude session accepts `--model` and `--effort` on `send`. If the user asks for Extra, request `--effort xhigh`. Check `status <message-id> --json` for `claude.effective`. A requested setting alone cannot establish what ran.
+
 `send` prints one line that says how the session takes the message. If `send` refuses the message, the line says why, and nothing was sent.
 
 Keep the message id. On exit 3, check `cross-agent status <message-id> --json` later. A message marked `held` already waits for user approval. A result of `unknown` can mean the host took the message before the connection broke. Do not resend in any of these cases. An `aborted` turn was stopped.

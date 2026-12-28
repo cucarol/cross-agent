@@ -104,6 +104,21 @@ test("other writers' errors, closing replies and interruptions never settle this
   assert.deepEqual(claudeTurn(s.cursor, s.id, seen.turn), { ...seen.turn, endedAt: at(6) });
 });
 
+test("a tool result and an attachment can be siblings on the receiving branch", () => {
+  const s = fixture(child.pid, { sameConfig: true });
+  s.receive();
+  const seen = claudeReceipt(s.cursor, s.messageId);
+  s.write(
+    assistant("call", "received", sdk, 1, "tool_use"),
+    row("extra", "call", sdk, 2, { type: "attachment" }),
+    user("result", "call", sdk, 3, "done"),
+    assistant("other", "call", desktop, 2, "stop_sequence", { message: { model: "<synthetic>", stop_reason: "stop_sequence" } }),
+    assistant("final", "result", sdk, 5, "end_turn"),
+  );
+  s.removeSdk();
+  assert.deepEqual(claudeTurn(s.cursor, s.id, seen.turn), { ...seen.turn, endedAt: at(5) });
+});
+
 test("live writers with indistinguishable entrypoints cannot lend each other terminal records", () => {
   const s = fixture(child.pid, { sameConfig: true });
   s.receive();
@@ -113,6 +128,43 @@ test("live writers with indistinguishable entrypoints cannot lend each other ter
   assert.deepEqual(claudeTurn(s.cursor, s.id, seen.turn), seen.turn);
   s.removeSdk();
   assert.deepEqual(claudeTurn(s.cursor, s.id, seen.turn), { ...seen.turn, lost: true });
+});
+
+test("a tagged answer without a recorded input requires a unique writer and no conflicting parent", () => {
+  const s = fixture(child.pid, { sameConfig: true });
+  const receipt = { file: s.file, offset: s.cursor.offset, key: randomUUID() };
+  store.claimOutcome(s.messageId, {
+    to: s.id, host: "claude-code", state: "unknown", direct: true, receipt, claudeInbox: s.cursor,
+  });
+  const say = (text) => ({ type: "assistant", message: { role: "assistant", content: [{ type: "text", text: `<answer-${receipt.key}>${text}</answer-${receipt.key}>` }] } });
+  s.write(row("other", "old-prompt", sdk, 1, say("rival")));
+  assert.equal(outcome(s.messageId).answer, undefined);
+  s.write(say("unattributed"));
+  assert.equal(outcome(s.messageId).answer, undefined);
+  s.removeSdk();
+  assert.equal(outcome(s.messageId).answer, undefined);
+});
+
+test("an answer must descend from the matching input even after a competing writer exits", () => {
+  const s = fixture(child.pid, { sameConfig: true, queued: false });
+  const receipt = { file: s.file, offset: s.cursor.offset, key: randomUUID() };
+  s.receive();
+  const { turn } = claudeReceipt(s.cursor, s.messageId);
+  store.claimOutcome(s.messageId, {
+    to: s.id, host: "claude-code", state: "delivered", direct: true, receipt,
+    claudeInbox: s.cursor, progress: { turn },
+  });
+  const answer = (parent, text) => assistant(text, parent, sdk, 5, "tool_use", {
+    message: { role: "assistant", content: [{ type: "text", text: `<answer-${receipt.key}>${text}</answer-${receipt.key}>` }] },
+  });
+  s.markDesktop("busy", sdk);
+  s.write(user("rival", "old-prompt", sdk, 4, "competing branch"), answer("rival", "wrong"));
+  assert.equal(outcome(s.messageId, { ...receipt }).answer, undefined);
+  s.markDesktop("idle", desktop);
+  assert.equal(outcome(s.messageId).answer, undefined);
+  s.write(answer("received", "right"));
+  assert.equal(outcome(s.messageId, { ...receipt }).answer, "right");
+  assert.equal(outcome(s.messageId).answer, "right");
 });
 
 test("a pinned idle receipt waits for its own interruption and ignores a PID replacement", () => {
@@ -138,7 +190,7 @@ test("a saved unbound receipt can recover its exact branch without borrowing a r
   s.receive();
   const seen = claudeReceipt(s.cursor, s.messageId);
   const legacyCursor = { file: s.file, offset: s.cursor.offset };
-  store.claimOutcome(s.messageId, { state: "delivered", host: "claude", to: s.id, claudeInbox: legacyCursor, progress: { turn: seen.turn } });
+  store.claimOutcome(s.messageId, { state: "delivered", host: "claude-code", to: s.id, claudeInbox: legacyCursor, progress: { turn: seen.turn } });
   s.write(assistant("foreign-error", "received", desktop, 7, "stop_sequence", { isApiErrorMessage: true }));
   assert.deepEqual(outcome(s.messageId).progress.turn, seen.turn);
   s.write(
@@ -150,7 +202,7 @@ test("a saved unbound receipt can recover its exact branch without borrowing a r
 
 test("a late receipt saves the bound anchor and entered turn together", () => {
   const s = fixture(child.pid);
-  store.claimOutcome(s.messageId, { state: "unknown", host: "claude", to: s.id, claudeInbox: s.cursor });
+  store.claimOutcome(s.messageId, { state: "unknown", host: "claude-code", to: s.id, claudeInbox: s.cursor });
   assert.equal(outcome(s.messageId).state, "unknown");
   s.receive();
   const receipt = outcome(s.messageId);

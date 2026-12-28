@@ -1,6 +1,7 @@
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { DatabaseSync } from "node:sqlite";
+import type { ClaudeRunOptions, ClaudeRunPlan } from "./claude-settings.ts";
 import { homedir } from "node:os";
 import { basename, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -55,6 +56,13 @@ export type Progress = {
   supersededBy?: string;
 };
 export type Step = {
+  claude?: {
+    route: "resume" | "inbox";
+    pid?: number;
+    entrypoint?: string;
+    requested?: ClaudeRunPlan;
+    effective?: ClaudeRunOptions;
+  };
   progress?: Progress;
   state: OutcomeState;
   detail?: string;
@@ -197,12 +205,13 @@ function address(o: Partial<Address>): string | null {
 }
 
 function save(o: Outcome): Outcome {
+  const refused = o.state === "failed" && o.reason && !o.progress?.turn && !o.handledAt;
   database()
     .prepare(
       `INSERT INTO messages (id, address, updated, data) VALUES (?, ?, ?, ?)
-    ON CONFLICT(id) DO UPDATE SET updated=excluded.updated, data=excluded.data`,
+    ON CONFLICT(id) DO UPDATE SET address=excluded.address, updated=excluded.updated, data=excluded.data`,
     )
-    .run(o.messageId, address(o), Date.now(), JSON.stringify(o));
+    .run(o.messageId, refused ? null : address(o), Date.now(), JSON.stringify(o));
   return o;
 }
 
@@ -282,12 +291,13 @@ export function wasReplaced(id: string): boolean {
 }
 
 // Either side can arrive first. A receipt and a send use the same recipient-scoped address.
-export function reserveEvent(a: Address, handled: boolean): { created: boolean; outcome: Outcome } {
+export function reserveEvent(a: Address, handled: boolean, claudePid?: number): { created: boolean; outcome: Outcome } {
   return change((db) => {
     const row = db.prepare("SELECT data FROM messages WHERE address=?").get(address(a));
     const now = new Date().toISOString();
     if (row) {
       let o: Outcome = JSON.parse(String(row.data));
+      if (handled) checkWriter(o, claudePid);
       if (handled && !o.handledAt) o = save({ ...o, handledAt: now, at: now });
       return { created: false, outcome: o };
     }
@@ -301,11 +311,18 @@ export function reserveEvent(a: Address, handled: boolean): { created: boolean; 
   });
 }
 
+function checkWriter(o: Outcome, claudePid?: number): void {
+  const owner = o.claude?.pid;
+  if (owner && owner !== claudePid && alive(owner))
+    throw new Error("Another Claude process received this message and is still running.");
+}
+
 // The first acknowledgement keeps its time. A later report replaces the earlier one, as work moves on.
-export function markHandled(id: string, host: Host, to: string, work?: Omit<Work, "at">): Outcome {
+export function markHandled(id: string, host: Host, to: string, work?: Omit<Work, "at">, claudePid?: number): Outcome {
   return change(() => {
     const o = stored(id);
     if (!o || o.host !== host || o.to !== to) throw new Error("Only the receiving session can acknowledge this message.");
+    checkWriter(o, claudePid);
     if (o.direct || o.receipt) throw new Error("This message needs a direct answer. Follow its reply instructions.");
     if (o.state === "failed" || o.state === "held") throw new Error("This message has not reached the recipient.");
     if (o.handledAt && (!work || (work.result === o.work?.result && work.note === o.work.note))) return o;
@@ -347,6 +364,8 @@ export function recordOutcome(id: string, step: Initial): Outcome {
     const progress = prev?.progress || step.progress ? { ...prev?.progress, ...step.progress } : undefined;
     const next: Outcome = {
       ...step,
+      claude: step.claude ?? prev?.claude,
+      dispatching: step.state === "pending" ? prev?.dispatching : undefined,
       progress,
       origin: prev?.origin ?? step.origin,
       noticeTurn: prev?.noticeTurn,
@@ -362,6 +381,7 @@ export function recordOutcome(id: string, step: Initial): Outcome {
     };
     if (!step.answer && prev?.receipt && !step.receipt) next.receipt = prev.receipt;
     if (step.state === "unknown" && prev?.queue) next.queue = prev.queue;
+    if (step.state === "unknown") next.claudeInbox ??= prev?.claudeInbox;
     // A correction only takes effect after the host has accepted this exact
     // message. It never removes, rewrites or acknowledges the earlier ticket.
     if (progress?.supersedes && accepted(next.state) && !accepted(prev?.state)) {
@@ -376,11 +396,13 @@ export function recordOutcome(id: string, step: Initial): Outcome {
 
 // What the host shows about the turn that took this message. It changes neither the state nor a receipt,
 // so it can still be added once an answer has settled both. The cursor stays until the turn is over.
-export function recordTurn(id: string, turn: TurnTimes, claudeInbox?: TranscriptCursor): Outcome {
+export function recordTurn(id: string, turn: TurnTimes, claudeInbox?: TranscriptCursor, effective?: ClaudeRunOptions): Outcome {
   return change(() => {
     const o = stored(id);
     if (!o) throw new Error("No record for this message.");
-    return save({ ...o, claudeInbox, progress: { ...o.progress, turn }, at: new Date().toISOString() });
+    if (o.progress?.turn?.endedAt) return o;
+    const claude = effective && o.claude ? { ...o.claude, effective } : o.claude;
+    return save({ ...o, claude, claudeInbox, progress: { ...o.progress, turn }, at: new Date().toISOString() });
   });
 }
 
