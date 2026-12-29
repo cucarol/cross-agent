@@ -7,15 +7,20 @@ Run `node "<this skill's directory>/../../bin/cross-agent.mjs" <command> <argume
 
 ## Inspect this computer
 
-Run `cross-agent setup --json`. Summarize the models each agent offers on this computer. Group identical menus and name the Claude profiles. A listed model does not guarantee access or quota. Keep missing hosts and unreadable menus distinct.
+Run `cross-agent setup --json`. Show a compact table in the person's language:
+
+| Agent or profile | Available families | New session | Subagent |
+| --- | --- | --- | --- |
+
+Use the live menus for the first two columns and `preferences` for the last two. List Claude profiles together when their menus and preferences match. Show versions and effort levels on request. Distinguish missing hosts from unreadable menus. A listing does not guarantee access or quota.
 
 ## Remember model preferences
 
-Show the current `preferences` if present. Stop for an inspection. During setup, ask once what the person likes to use, unless they already told you. They can name several models, distinguish profiles, leave effort open or skip preferences.
+Keep “at least” and “only” visible in the cells they qualify. A blank cell means unrestricted. Never copy a session preference into a blank subagent cell. Show any conditions such as asking first below the table. For inspection, stop here.
 
-Keep their words in the original language. Save only what they want remembered about choosing models. Preserve unrelated preferences when editing. Give the complete note to `cross-agent setup --prefer - --json` on standard input, then show the saved text. Use `setup --clear-preference` only when asked to forget it all.
+During setup, ask once about preferences unless already given. Save their words in the original language in a table of agents or profiles, new sessions and subagents, with conditions underneath. Omit the live catalog. Preserve unrelated choices and ordinary preferences without turning them into limits. Pass the complete note to `cross-agent setup --prefer - --json` on standard input and show the saved text. Use `setup --clear-preference` only when asked to forget it all.
 
-A menu change never rewrites the note. If a named model is missing from a working menu, point it out. A one-time request applies to that task alone.
+A menu change never rewrites the note. If a named model is missing from a working menu, point it out. Keep task instructions and role settings out of the saved table unless the person explicitly wants a lasting preference.
 
 ## Install or update
 

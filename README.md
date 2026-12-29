@@ -50,7 +50,7 @@ The plugin gives Antigravity both skills and lets an open agy terminal conversat
 
 Ask “Which agents and models can I use here?” [Setup](docs/commands.md#setup) shows one row per host and Claude profile, with the installed plugin version and the models that host lists. It checks the machine each time. You can ask to install or update the plugin in the hosts you choose.
 
-Describe your preferences in your own words, for example “I like Astra and Sol. Use Opus for Claude and pick the effort yourself.” Setup keeps that note on this computer. The agent can read it next to the current menu when starting new work. Your choice for a single task takes priority and leaves the note alone. Existing conversations keep their settings.
+The setup skill shows the available model families alongside your preferences for new sessions and subagents. Leave a cell blank for no restriction. “Astra at least Medium” allows High too. “Only Astra Medium for this review” fixes both choices for that review alone. You can also name several models or simply say what you prefer. Setup saves your words locally and checks the model list again next time. Task and role settings stay with their task or role. Existing conversations keep their settings.
 
 ### Put cross-agent on your PATH
 

@@ -4,7 +4,15 @@ For an existing conversation use [messages](messages.md). For a host's own subag
 
 ## Choose a host
 
-For a new conversation, run `cross-agent models <host> --json`. Check today's menu. The optional `preferences` text is the person's guidance on model choice alone. Honor their choice for this task first. Otherwise choose what fits, leaving any setting that already fits to the host. If a requested model or effort is unavailable, say so before substituting another. Use `setup` only for changes the person wants remembered.
+Run `cross-agent models <host> --json` for a new conversation. Use today's menu and the person's `preferences` for model selection only. Check any approval conditions first.
+
+Use the person's choice for this task, then the assigned role's requirements, then saved preferences for anything still open. Keep each restriction within its scope. Use the new session column for an independent conversation, even when another agent starts it. Only a native subagent uses the subagent column.
+
+- A blank cell leaves the choice open. Keep settings that already fit.
+- “At least” permits higher effort within the named model family. Do not rank different families or treat a model switch as an effort increase.
+- “Only” allows just the named choices. If only the model is specified, effort stays open.
+
+If the host cannot meet a requirement, ask before using a different setting. Use `setup` only for changes the person wants remembered.
 
 For Claude, Extra is `--effort xhigh`.
 

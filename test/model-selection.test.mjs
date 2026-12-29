@@ -42,7 +42,14 @@ test("one verbatim preference note is visible with fresh menus but never becomes
   const { setupCommand } = await import("../src/setup.ts");
   const { modelsCommand } = await import("../src/models.ts");
   const file = join(home, ".cross-agent", "model-preferences.md");
-  const words = "Astra 和 Sol 都可以。\nClaude 用 Opus，cuca1 也可以用 Sonnet。";
+  const words = [
+    "| 平台 | 新建主会话 | 子 Agent |",
+    "| --- | --- | --- |",
+    "| Codex | 至少 Astra Medium | |",
+    "| Claude | 限定 Opus High | Sonnet 或 Opus |",
+    "",
+    "新开指定模型前先问我。",
+  ].join("\n");
   const save = (args, input) => spawnSync(process.execPath, [bin, "setup", "--json", ...args],
     { windowsHide: true, encoding: "utf8", input, timeout: 15000 });
   const saved = save(["--prefer", "-"], words);
