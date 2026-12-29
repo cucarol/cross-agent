@@ -29,16 +29,19 @@ const env = {
   PATH: programs, HOME: home, USERPROFILE: home, APPDATA: join(home, "AppData", "Roaming"), LOCALAPPDATA: join(home, "AppData", "Local"),
   XDG_CONFIG_HOME: join(home, ".config"), CODEX_HOME: codexHome, TEMP: home, TMP: home, FAKE_LOG: logFile, FAKE_PROJECT: project,
   ...(windows && { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR }),
+  ANTHROPIC_API_KEY: "SECRET", OPENAI_API_KEY: "SECRET", GEMINI_API_KEY: "SECRET", CLAUDE_CODE_USER_EMAIL: "SECRET",
 };
 
 const logging = `import { appendFileSync } from "node:fs";
 const args = process.argv.slice(2);
-const log = (row) => appendFileSync(process.env.FAKE_LOG, JSON.stringify(row) + "\\n");
+const secrets = Object.keys(process.env).filter((k) => process.env[k] === "SECRET");
+const log = (row) => appendFileSync(process.env.FAKE_LOG, JSON.stringify({ ...row, secrets }) + "\\n");
 `;
 const claude = logging + `import { join } from "node:path";
 if (args[0] === "auth") {
   log({ did: "login" });
-  console.log(JSON.stringify({ loggedIn: true }));
+  // The second profile has no login of its own.
+  console.log(JSON.stringify({ loggedIn: !process.env.CLAUDE_CONFIG_DIR || secrets.includes("ANTHROPIC_API_KEY") }));
 } else {
   const id = args[args.indexOf("--resume") + 1];
   log({ did: "resume", id });
@@ -50,7 +53,8 @@ if (args[0] === "auth") {
 const codex = `const { appendFileSync } = require("node:fs");
 const { DatabaseSync } = require("node:sqlite");
 const args = process.argv.slice(2);
-const log = (row) => appendFileSync(process.env.FAKE_LOG, JSON.stringify(row) + "\\n");
+const secrets = Object.keys(process.env).filter((k) => process.env[k] === "SECRET");
+const log = (row) => appendFileSync(process.env.FAKE_LOG, JSON.stringify({ ...row, secrets }) + "\\n");
 const send = (reply) => console.log(JSON.stringify(reply));
 if (args[0] === "exec") {
   log({ did: "exec", id: args.at(-2) });
@@ -190,7 +194,7 @@ test("a stopped Claude conversation runs in the background only if its user left
       assert.deepEqual([sent.state, sent.reason, sent.to], ["failed", reason, id]);
       assert.equal(sent.receipt.delivery, "failed");
       assert.match(sent.detail, /Nothing was sent or started\./);
-      assert.match(sent.detail, /then send again\.$/);
+      assert.match(sent.detail, reason === "desktop-app" ? new RegExp(`handback ${id} --open, then send again\\.$`) : /then send again\.$/);
       assert.deepEqual([seen.surface, seen.deliveryHint], [surface, "blocked"]);
     });
   }
@@ -244,7 +248,7 @@ test("a background process holding a Desktop conversation takes no message, and 
     for (const managed of [false, true]) {
       if (managed) writeFileSync(join(turns, `000000000000001-${process.pid}`), "");
       const { code, out } = await run(["send", id, "--as", "tester", "hello"]);
-      assert.deepEqual([code, out.state, out.reason], [1, "failed", "claude-background"]);
+      assert.deepEqual([code, out.state, out.reason], [1, "failed", "desktop-app"]);
     }
     const seen = (await run(["list"])).out.find((s) => s.id === id);
     assert.deepEqual([seen.surface, seen.deliveryHint], ["gui", "blocked"]);
@@ -347,4 +351,19 @@ test("a private question is answered whatever the thread's origin, with nothing 
     const { code, out } = await run(["send", id, "--wait", "20", "Which one?"], { CODEX_THREAD_ID: thread("cli", "codex-tui") });
     assert.deepEqual([code, out.answer, did(id)], [0, "privately", []], JSON.stringify(out));
   }
+});
+
+test("a conversation in another profile answers with that profile's own login, never the caller's", async () => {
+  const id = randomUUID(), folder = join(home, ".claude-two", "projects", "p");
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(folder, id + ".jsonl"), JSON.stringify({ sessionId: id, ...row("cli") }) + "\n");
+  const { code, out } = await run(["send", id, "--as", "tester", "hello"]);
+  assert.deepEqual([code, out.reason, did(id)], [1, "claude-signed-out", []], JSON.stringify(out));
+});
+
+test("no program was given another host's credentials or the caller's account", () => {
+  const own = { login: "ANTHROPIC_API_KEY", resume: "ANTHROPIC_API_KEY", exec: "OPENAI_API_KEY", queue: "OPENAI_API_KEY", private: "OPENAI_API_KEY", wake: "OPENAI_API_KEY" };
+  const rows = readFileSync(logFile, "utf8").trim().split("\n").map((l) => JSON.parse(l));
+  assert.deepEqual(new Set(rows.map((r) => r.did)), new Set(Object.keys(own).filter((k) => k !== "wake" || appCanRun)));
+  for (const r of rows) assert.ok(r.secrets.every((k) => k === own[r.did]), JSON.stringify(r));
 });

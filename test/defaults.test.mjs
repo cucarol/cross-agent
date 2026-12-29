@@ -6,32 +6,39 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, beforeEach, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { fakeProgram } from "./fake-program.mjs";
 
 // A made-up home, set before cross-agent looks for one.
 const home = realpathSync(mkdtempSync(join(tmpdir(), "ca defaults ")));
 after(() => rmSync(home, { recursive: true, force: true }));
+for (const k of Object.keys(process.env)) if (/^(ANTHROPIC|CLAUDE|CODEX|OPENAI|GEMINI)_/i.test(k)) delete process.env[k];
 Object.assign(process.env, { HOME: home, USERPROFILE: home });
+for (const folder of [".claude", ".claude-two"]) mkdirSync(join(home, folder, "projects"), { recursive: true });
 const { defaultsCommand } = await import("../src/defaults.ts");
 const saved = join(home, ".cross-agent", "defaults");
 beforeEach(() => rmSync(saved, { recursive: true, force: true }));
 
 const menus = {
   codex: [{ id: "big", efforts: ["low", "high"], catalogDefault: true }, { id: "small", efforts: [] }],
-  "claude-code": [{ id: "opus", resolvesTo: "claude-opus-9", efforts: ["high", "max"] }],
+  "claude-code default": [{ id: "opus", resolvesTo: "claude-opus-9", efforts: ["high", "max"] }],
+  "claude-code two": [{ id: "haiku", efforts: ["low"] }],
   agy: [{ id: "gem" }],
 };
-async function defaults(args, list = async (host) => ({ host, source: "x", state: "listed", models: menus[host], limits: [] })) {
+const seat = (host, profile) => [host, profile].filter(Boolean).join(" ");
+async function defaults(args, list = async (host, { profile }) => ({ host, source: "x", state: "listed", models: menus[seat(host, profile)], limits: [] })) {
   const out = [], print = console.log, error = console.error;
   console.log = console.error = (s) => out.push(s);
   try { return { code: await defaultsCommand(args, list), out: out.join("\n") }; } finally { Object.assign(console, { log: print, error }); }
 }
-const show = async () => JSON.parse((await defaults(["--json"], () => assert.fail("asked a host"))).out).defaults;
+const show = async () => Object.fromEntries(JSON.parse((await defaults(["--json"], () => assert.fail("asked a host"))).out).defaults
+  .map(({ host, profile, ...choice }) => [seat(host, profile), choice]));
+const claude = (profile, ...args) => ["claude-code", "--profile", profile, ...args];
 
 test("a choice is saved only when the host lists it, and one host's choice leaves the others alone", async () => {
   assert.equal((await defaults(["codex", "--model", "big", "--effort", "high"])).code, 0);
-  assert.equal((await defaults(["claude-code", "--model", "claude-opus-9", "--effort", "max"])).code, 0);
+  assert.equal((await defaults(claude("default", "--model", "claude-opus-9", "--effort", "max"))).code, 0);
   assert.equal((await defaults(["agy", "--model", "gem"])).code, 0);
-  const all = { codex: { model: "big", effort: "high" }, "claude-code": { model: "claude-opus-9", effort: "max" }, agy: { model: "gem" } };
+  const all = { codex: { model: "big", effort: "high" }, "claude-code default": { model: "claude-opus-9", effort: "max" }, "claude-code two": {}, agy: { model: "gem" } };
   assert.deepEqual(await show(), all);
   for (const args of [["codex", "--model", "gone"], ["codex", "--model", "small", "--effort", "high"], ["codex", "--effort", "ultra"], ["agy", "--model", "gem", "--effort", "high"]]) {
     const { code, out } = await defaults(args);
@@ -49,12 +56,22 @@ test("a new choice replaces the whole earlier one, and clearing gives the host i
   await defaults(["codex", "--model", "exact-1", "--effort", "ultra", "--unlisted"], () => assert.fail("asked a host"));
   assert.deepEqual((await show()).codex, { model: "exact-1", effort: "ultra" });
   for (let i = 0; i < 2; i++) assert.equal((await defaults(["codex", "--clear"])).code, 0);
-  assert.deepEqual(await show(), { codex: {}, "claude-code": {}, agy: {} });
+  assert.deepEqual(await show(), { codex: {}, "claude-code default": {}, "claude-code two": {}, agy: {} });
+});
+
+test("each Claude profile has its own choice, checked against its own menu", async () => {
+  assert.equal((await defaults(claude("default", "--model", "opus"))).code, 0);
+  const refused = await defaults(claude("two", "--model", "opus"));
+  assert.deepEqual([refused.code, refused.out], [1, "Claude Code (two) does not list the model opus. Nothing was saved."]);
+  assert.equal((await defaults(claude("two", "--model", "haiku", "--effort", "low"))).code, 0);
+  assert.equal((await defaults(claude("default", "--clear"))).code, 0);
+  assert.deepEqual(await show(), { codex: {}, "claude-code default": {}, "claude-code two": { model: "haiku", effort: "low" }, agy: {} });
 });
 
 test("unclear requests change nothing", async () => {
   for (const args of [["codex"], ["other", "--model", "big"], ["--model", "big"], ["--clear"], ["codex", "--clear", "--model", "big"], ["codex", "--clear", "--unlisted"],
-    ["codex", "--model", "Big Model"], ["claude-code", "--effort", "ultra", "--unlisted"], ["codex", "--model"], ["codex", "--what"]])
+    ["codex", "--model", "Big Model"], claude("default", "--effort", "ultra", "--unlisted"), ["claude-code", "--model", "opus"], ["claude-code", "--clear"],
+    claude("gone", "--model", "opus"), ["codex", "--profile", "default", "--model", "big"], ["--profile", "default"], ["codex", "--model"], ["codex", "--what"]])
     assert.equal((await defaults(args)).code, 2, args.join(" "));
   assert.ok(!existsSync(saved));
 });
@@ -76,6 +93,45 @@ function start(args, id = randomUUID()) {
   return { code: r.status, launches: argv.length, answer: JSON.parse(r.stdout),
     model: argv[0]?.includes("--model") ? after("--model") : undefined, effort: argv[0]?.includes("-c") ? /"(.*)"/.exec(after("-c"))[1] : undefined };
 }
+
+const programs = join(home, "programs"), claudeLog = join(home, "claude-launched");
+let built = false;
+function startClaude(args = [], env = {}) {
+  if (!built) {
+    mkdirSync(programs, { recursive: true });
+    fakeProgram(programs, "claude", `import { writeFileSync } from "node:fs";
+      const args = process.argv.slice(2), after = (flag) => args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined, session_id = "${randomUUID()}";
+      writeFileSync(${JSON.stringify(claudeLog)}, JSON.stringify({ model: after("--model"), effort: after("--effort"), folder: process.env.CLAUDE_CONFIG_DIR, key: process.env.ANTHROPIC_API_KEY }));
+      for (const e of [{ type: "system", subtype: "init" }, { type: "result", subtype: "success", result: "ok" }]) console.log(JSON.stringify({ session_id, ...e }));`);
+    built = true;
+  }
+  rmSync(claudeLog, { force: true });
+  const r = spawnSync(process.execPath, [bin, "start", "claude-code", "--folder", home, "--via", "cli", "--wait", "15", "--json", ...args, "hello"],
+    { encoding: "utf8", windowsHide: true, timeout: 30_000, env: { ...process.env, APPDATA: home, PATH: programs, ...env } });
+  assert.equal(r.status, 0, r.stdout + r.stderr);
+  return JSON.parse(readFileSync(claudeLog, "utf8"));
+}
+
+test("a Claude start takes the choice and the sign-in of the profile it runs in, and never another's", async () => {
+  await defaults(claude("default", "--model", "opus", "--effort", "max"));
+  await defaults(claude("two", "--model", "haiku"));
+  const two = join(home, ".claude-two"), key = { ANTHROPIC_API_KEY: "SECRET" };
+  for (const [args, env, seen] of [
+    [[], {}, { model: "opus", effort: "max" }],
+    [["--profile", "two"], key, { model: "haiku", folder: two }],
+    [["--profile", "default"], { ...key, CLAUDE_CONFIG_DIR: two }, { model: "opus", effort: "max" }],
+    // The caller works in the second profile.
+    [[], { CLAUDE_CONFIG_DIR: two }, { model: "haiku", folder: two }],
+    [["--profile", "two", "--model", "exact"], {}, { model: "exact", folder: two }],
+    [["--profile", "two", "--effort", "low"], {}, { model: "haiku", effort: "low", folder: two }],
+    // A key signs in here, so neither profile's choice is for this account.
+    [[], key, { key: "SECRET" }],
+  ]) assert.deepEqual(startClaude(args, env), seen, JSON.stringify([args, env]));
+  writeFileSync(join(saved, "claude-code.default.json"), "{");
+  assert.equal(startClaude(["--profile", "two"]).model, "haiku");
+  await defaults(claude("two", "--clear"));
+  assert.deepEqual(startClaude(["--profile", "two"]), { folder: two });
+});
 
 test("start uses the saved choice, a flag wins, and the receipt says which was saved", async () => {
   const none = start([]);

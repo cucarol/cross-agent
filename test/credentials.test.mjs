@@ -21,6 +21,7 @@ for (const [folder, used] of [[".claude", 10], [".claude-two", 20]]) {
 }
 const { listModels, modelsCommand } = await import("../src/models.ts");
 const { quotaCommand, readQuota } = await import("../src/quota.ts");
+const { parseStart, planStart } = await import("../src/start.ts");
 
 // Stands in for each host and signs in as the real one does: Claude Code 2.1.348 and codex-cli 0.177.3 were
 // asked offline with made-up credentials. It logs what it was asked and which secrets reached it.
@@ -97,6 +98,9 @@ test("without a chosen profile the caller's own sign-in still answers, and the r
   environment();
   const { answer } = await ask("quota", "claude-code");
   assert.deepEqual([answer.profile, left(answer), "credential" in answer], ["default", 90, false]);
+  environment({ CLAUDE_CONFIG_DIR: join(home, ".claude-two") });
+  const { answer: inherited } = await ask("quota", "claude-code");
+  assert.deepEqual([inherited.profile, left(inherited)], ["two", 80]);
   environment({ CODEX_ACCESS_TOKEN: "SECRET" });
   for (const kind of ["quota", "models"]) assert.equal((await ask(kind, "codex")).answer.credential, "CODEX_ACCESS_TOKEN");
 });
@@ -107,13 +111,21 @@ test("each host is started with its own credentials and none that belong to anot
     "claude-code": ["ANTHROPIC_API_KEY", "ANTHROPIC_FOUNDRY_API_KEY", "CLAUDE_CODE_OAUTH_TOKEN"],
     agy: ["GEMINI_API_KEY", "GOOGLE_API_KEY"],
   };
-  environment(Object.fromEntries([...Object.values(own).flat(), "CLAUDE_CODE_MESSAGING_TOKEN", "AWS_SECRET_ACCESS_KEY"].map((k) => [k, "SECRET"])));
+  const programs = join(home, "programs");
+  mkdirSync(programs, { recursive: true });
+  for (const name of ["claude", "agy"]) writeFileSync(join(programs, process.platform === "win32" ? name + ".exe" : name), "");
+  // The last three are the calling session's own.
+  environment({ PATH: programs, ...Object.fromEntries([...Object.values(own).flat(), "AWS_SECRET_ACCESS_KEY", "CLAUDE_CODE_MESSAGING_TOKEN", "CLAUDE_CODE_USER_EMAIL", "ANTIGRAVITY_CSRF_TOKEN"].map((k) => [k, "SECRET"])) });
+  const plan = (host, ...args) => {
+    const { env } = planStart(parseStart([host, "--folder", home, "--via", "cli", ...args, "hello"]));
+    return Object.keys(env).filter((k) => env[k] === "SECRET").sort();
+  };
   for (const [host, names] of Object.entries(own)) {
-    for (const kind of ["quota", "models"]) {
-      const { started } = await ask(kind, host);
-      assert.deepEqual(started.secrets.filter((k) => k !== "CLAUDE_CODE_MESSAGING_TOKEN" || host !== "claude-code").sort(), ["AWS_SECRET_ACCESS_KEY", ...names].sort());
-    }
+    const expected = ["AWS_SECRET_ACCESS_KEY", ...names].sort();
+    for (const kind of ["quota", "models"]) assert.deepEqual((await ask(kind, host)).started.secrets.sort(), expected, `${host} ${kind}`);
+    assert.deepEqual(plan(host), expected, host + " start");
   }
+  for (const profile of ["default", "two"]) assert.deepEqual(plan("claude-code", "--profile", profile), ["AWS_SECRET_ACCESS_KEY"]);
 });
 
 test("the printed answer names the sign-in too", async () => {

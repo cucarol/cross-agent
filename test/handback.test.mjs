@@ -2,11 +2,12 @@ import assert from "node:assert/strict";
 import { after, test } from "node:test";
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
-import { appendFileSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { DatabaseSync } from "node:sqlite";
+import { fakeProgram } from "./fake-program.mjs";
 
 const home = mkdtempSync(join(tmpdir(), "ca-handoff-"));
 process.env.USERPROFILE = process.env.HOME = home;
@@ -97,9 +98,7 @@ test("a quiet thread without an end record or with a newer start is not ready", 
 test("desktop launch targets the existing id and preserves the Claude profile and project", () => {
   const c = claude();
   c.native.configDir = join(home,".claude-second");
-  const launch = desktopLaunch(c,"win32",()=>"claude.exe");
-  assert.equal(launch.exe,"claude.exe");
-  assert.deepEqual(launch.args,["--desktop","--resume",c.id]);
+  const launch = desktopLaunch(c,process.platform,()=>"claude");
   assert.equal(launch.options.env.CLAUDE_CONFIG_DIR,c.native.configDir);
   assert.equal(launch.options.cwd,home);
   const s = codex();
@@ -108,6 +107,35 @@ test("desktop launch targets the existing id and preserves the Claude profile an
   assert.deepEqual(desktopLaunch(s,"darwin").args,[url]);
   assert.throws(()=>desktopLaunch({...s,id:"bad"}));
   assert.throws(()=>desktopLaunch({...s,host:"agy"}));
+});
+
+test("Claude opens the session from a terminal nobody sees, in its profile and with that profile's own login", () => {
+  const programs = join(home,"it's a folder"), log = join(home,"opened.json");
+  mkdirSync(programs);
+  // As Claude Code 2.1.354 does, it opens Desktop only when a person could be typing.
+  fakeProgram(programs,"claude",`import { writeFileSync } from "node:fs";
+    if (!process.stdin.isTTY || !process.stdout.isTTY) process.exit(1);
+    const e = process.env;
+    writeFileSync(e.FAKE_LOG,JSON.stringify({args:process.argv.slice(2),cwd:process.cwd(),profile:e.CLAUDE_CONFIG_DIR,key:e.ANTHROPIC_API_KEY,other:e.OPENAI_API_KEY}));`);
+  const c = claude();
+  c.native.configDir = join(home,".claude-second");
+  Object.assign(process.env,{FAKE_LOG:log,ANTHROPIC_API_KEY:"SECRET",OPENAI_API_KEY:"SECRET"});
+  try {
+    const {exe,args,options} = desktopLaunch(c,process.platform,()=>join(programs,process.platform === "win32" ? "claude.exe" : "claude"));
+    assert.equal(spawnSync(exe,args,options).status,0);
+  } finally { for (const k of ["FAKE_LOG","ANTHROPIC_API_KEY","OPENAI_API_KEY"]) delete process.env[k]; }
+  const seen = JSON.parse(readFileSync(log,"utf8"));
+  assert.equal(realpathSync.native(seen.cwd),realpathSync.native(home));
+  assert.deepEqual({...seen,cwd:undefined},{args:["--desktop","--resume",c.id],cwd:undefined,profile:c.native.configDir});
+});
+
+test("a Desktop session goes back to its own window after an interrupted turn, and a terminal one still has to finish", async () => {
+  const s = claude();
+  appendFileSync(s.native.transcript,line({type:"user",sessionId:s.id,message:{content:"[Request interrupted by user]"}}));
+  s.native.interface = "claude-desktop";
+  assert.equal((await handback(s.id,"gui",false,()=>s,never)).state,"ready");
+  s.native.interface = "cli";
+  assert.equal((await handback(s.id,"gui",false,()=>s,never)).reason,"unfinished");
 });
 
 test("preview and manual routes never open a client or create a conversation", async () => {
