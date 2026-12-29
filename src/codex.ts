@@ -5,7 +5,7 @@ import { DatabaseSync } from "node:sqlite";
 import { createInterface } from "node:readline";
 import { codexCommand, queueCall, UnsupportedQueue, askCodex } from "./codex-server.ts";
 import { agentEnv } from "./agent-env.ts";
-import { busyAt, digest } from "./turn-result.ts";
+import { activityAt, busyAt, digest } from "./turn-result.ts";
 import { CodexQueue, codexHome, plainPath, queuedText } from "./codex-queue.ts";
 import { takeTurn } from "./turns.ts";
 import { type Session, UnconfirmedDelivery } from "./types.ts";
@@ -43,22 +43,24 @@ function displayName(r: Row): string | null {
 }
 
 // Busy means the rollout's last turn event is a start with no end after it.
-export function rolloutState(rolloutPath: string): "busy" | "idle" | "gone" {
+export function rolloutState(rolloutPath: string): "busy" | "idle" | "waiting" | "gone" {
   const file = plainPath(rolloutPath);
   if (!existsSync(file)) return "gone";
-  return busyAt(file, statSync(file).size) ? "busy" : "idle";
+  return activityAt(file, statSync(file).size) ?? "idle";
 }
 
 const columns = "*";
 const notNative = new Set(["title", "first_user_message", "preview"]);
 
 function toSession(r: Row): Session {
+  const state = rolloutState(r.rollout_path);
   return {
     id: r.id,
     host: "codex",
     name: displayName(r),
     folder: plainPath(r.cwd),
-    state: rolloutState(r.rollout_path),
+    state,
+    ...(state === "waiting" && { attention: "input" }),
     archived: !!r.archived,
     lastActive: new Date(r.updated_at_ms ?? r.updated_at * 1000).toISOString(),
     native: Object.fromEntries(Object.entries(r).filter(([k]) => !notNative.has(k))),

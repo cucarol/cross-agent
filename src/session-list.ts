@@ -1,5 +1,17 @@
 import type { Session } from "./types.ts";
 
+export function deliveryHint(s: Session): string {
+  if (s.archived || s.deleted || s.state === "gone" || s.claude) return "blocked";
+  if (s.host === "claude-code") {
+    if (s.state === "stopped") return "resume";
+    if (s.native.entrypoint === "sdk-cli") return "check";
+    return s.native.messagingSocketPath ? "inbox" : "blocked";
+  }
+  if (s.host === "codex" && (s.state === "busy" || s.state === "waiting")) return "queue";
+  if (s.host === "agy" && s.native.store === "cli" && s.state === "idle") return "resume";
+  return "check";
+}
+
 // Where the host last saw this session. Never use this as a lease on its live receiver.
 export function surface(s: Session): "gui" | "cli" | "unknown" {
   const n = s.native;

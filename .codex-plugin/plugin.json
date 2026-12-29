@@ -1,6 +1,6 @@
 {
   "name": "cross-agent",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "description": "Find local models, start new CLI sessions and collaborate across Claude Code, Codex and Antigravity.",
   "author": {
     "name": "cucarol"
@@ -10,7 +10,7 @@
   "interface": {
     "displayName": "cross-agent",
     "shortDescription": "Start a session or talk to agents already at work.",
-    "longDescription": "Check which models your local tools list. Start a background session, message an existing one or bring several into a conversation. Continue in their own apps.",
+    "longDescription": "Check models, quotas and sessions waiting for you. Start a background conversation, return it to a desktop app where supported or bring several agents into a discussion.",
     "developerName": "cucarol",
     "category": "Productivity",
     "capabilities": [
@@ -18,7 +18,7 @@
       "Write"
     ],
     "defaultPrompt": [
-      "Show which models and sessions are available here.",
+      "Who needs my input, and how much quota is left?",
       "Send this to the other session.",
       "Discuss this with Claude and Gemini in our existing project chats."
     ]

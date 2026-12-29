@@ -1,6 +1,6 @@
 {
   "name": "cross-agent",
-  "version": "0.14.0",
+  "version": "0.15.0",
   "description": "Find local models, start new CLI sessions and collaborate across Claude Code, Codex and Antigravity.",
   "author": {
     "name": "cucarol"

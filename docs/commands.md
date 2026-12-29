@@ -10,6 +10,35 @@ Read the installed hosts' model menus without sending a prompt. Omit the host to
 
 JSON includes the query time and a result per host. Each result names its source and state. Claude's `profiles` lists local profile names, including profiles whose sign-in status is unknown. A listed model has an `id`, with a display name, alias target, effort levels and defaults when reported. An omitted field means unknown. The host can list models it will refuse to run. Exit 0 means all installed hosts answered and at least one was installed. Exit 1 means no host was found or an installed host could not list models. Invalid arguments exit 2.
 
+## quota
+
+`cross-agent quota [codex|claude-code|agy] [--profile <Claude profile>] [--json]`
+
+Queries the installed CLIs once without sending a prompt. With no host it queries all three and uses the current Claude profile. Use `quota claude-code --profile default` or a named profile for a separate check. The desktop app may use another account. Extra usage, credits and spending limits are outside this reading.
+
+JSON gives the query time `at` and one entry per host in `hosts`. Each entry names its source and state. For `read`, look at `windows`, their optional `appliesTo`, `remainingPercent` and `resetsAt`, and the host's `limits`. Times in JSON are UTC. The plain view uses local time. A past reset suppresses the old percentage. `asOf` dates the host's figures when available. Claude can return cached figures. Only an explicit signal from the host sets `blocked`.
+
+Exit 0 means at least one CLI is installed and each installed CLI returned `read` or `no-limits`. Exit 1 means one did not answer, was signed out or failed, or none was installed. Check the other hosts' results too. Invalid arguments exit 2.
+
+## handback
+
+`cross-agent handback <full session id> [--via gui|cli] [--open] [--json]`
+
+Checks the original conversation without sending a prompt. The default is a desktop preview. Add `--open` to request the existing Codex thread or resume the finished Claude session in Desktop. Use `--via cli` without `--open` for a command to run in the original project and profile. Antigravity's terminal and app histories are separate.
+
+An open request takes the same exclusive turn as background work or returns immediately. It never schedules a delayed window or removes queued messages. A running writer, an ambiguous session, a pending Codex queue or a missing end record can prevent handback.
+
+| State | Meaning | Exit |
+|---|---|---|
+| `ready` | The check passed. No window opened. | 0 |
+| `requested` | The app received an open request. The visible chat is unverified. | 0 |
+| `attached` | A live Claude Desktop record matches the session and profile. | 0 |
+| `blocked` | The check failed. See `detail` and `reason`. | 1 |
+| `manual` | Use the original app or the supplied terminal command. | 3 |
+| `unknown` | Check the original client before taking another action. | 3 |
+
+Invalid arguments exit 2. A handback says nothing about the quality or success of the work.
+
 ## start
 
 ```text
@@ -27,7 +56,7 @@ The CLI never substitutes a background task for a desktop chat. Use a native new
 
 ## list
 
-`cross-agent list [--folder <path>] [--via gui|cli|unknown] [--all] [--include-archived] [--json]`
+`cross-agent list [--folder <path>] [--via gui|cli|unknown] [--needs-you] [--all] [--include-archived] [--json]`
 
 `--via` filters before counting results. The `surface` field reports the recorded interface, not whether a window is open or a session can receive a message. Claude reports the live or last recorded entry point, Codex the thread's origin, and Antigravity its conversation store. Inconclusive records are `unknown`.
 
@@ -50,6 +79,7 @@ Claude Desktop and the Claude Code CLI or Agent SDK keep separate archive marks.
 |---|---|
 | `--folder <path>` | Matches the folder or a descendant. For an Antigravity session with multiple local roots, returns the session once with its first matching root. Sessions without a known folder appear only in unfiltered lists. |
 | `--all` | Raises each limit of 15 to 500. |
+| `--needs-you` | Keeps confirmed waits among the listed, unarchived sessions. Use `--all` to look further back. |
 | `--include-archived` | Adds up to 15 archives per host, or 500 with `--all`, without displacing current sessions. The plain list marks them `[archived]`. |
 | `--json` | Prints a JSON array with one object for each session. |
 
@@ -61,7 +91,9 @@ Each object in the `--json` output has these fields:
 | `host` | `claude-code`, `codex`, or `agy`. |
 | `name` | The host's title for the session, or `null` when it has none. The plain listing prints `(untitled)` for it. |
 | `folder` | The session's working folder. |
-| `state` | `busy`, `idle`, `stopped`, `alive`, or `gone`. The next table describes each value. |
+| `state` | See the state table below. |
+| `attention` | `input`, `approval`, `sandbox`, `dialog`, `worker` or `unspecified`. A null means no confirmed wait. |
+| `deliveryHint` | Likely route at listing time. `inbox`, `queue`, `resume`, `blocked` or `check` for an inconclusive record. Only a send receipt reports actual delivery. |
 | `archived` | `true` or `false` when known. An absent field means unknown. |
 | `lastActive` | The time of the session's last activity, in ISO 8601. |
 | `native` | Host details. No inbox is selected when more than one process has the same conversation open. |
@@ -72,6 +104,7 @@ The `state` field has these values:
 | State | Meaning |
 |---|---|
 | `busy` | The session is in a turn. An Antigravity app conversation shows `busy` only while the app runs. |
+| `waiting` | A single live Claude process reports a wait, or the tail of a running Codex turn contains an unanswered blocking input call. Asynchronous questions, other Codex prompts and Antigravity prompts can be absent. |
 | `idle` | The session is between turns. A Codex thread or an agy terminal conversation that no program has open is `idle` too. |
 | `stopped` | The Claude Code session's process is not running. `send` runs the message headless with the Claude CLI, which must be logged in to the session's account. |
 | `alive` | The session's process runs, but its state is unknown. An agy terminal conversation that a terminal has open is `alive`. |

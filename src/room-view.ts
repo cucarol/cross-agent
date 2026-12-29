@@ -77,7 +77,7 @@ export function focusReport(me: Member, focus: Focus | undefined, resolve?: Deli
 }
 
 const lookupText = { archived: "archived, cannot receive", missing: "not found", unclear: "could not be checked", unchecked: "not checked" } as const;
-const stateText = { busy: "busy", idle: "idle", alive: "open", stopped: "not running", gone: "history missing" } as const;
+const stateText = { busy: "busy", waiting: "needs you", idle: "idle", alive: "open", stopped: "not running", gone: "history missing" } as const;
 
 export function printFocus(view: ReturnType<typeof focusReport>): void {
   if (!view) {

@@ -56,6 +56,7 @@ type Record = ClaudeOwner & {
   cwd: string;
   name?: string;
   status?: string;
+  waitingFor?: string;
   statusUpdatedAt?: number;
   updatedAt?: number;
   messagingSocketPath?: string;
@@ -233,6 +234,17 @@ function archiveFlag(t: Transcript | undefined, desktop: DesktopSessions, live =
   return app === false ? false : undefined;
 }
 
+function waitingFor(reason: unknown): Session["attention"] {
+  switch (reason) {
+    case "permission prompt": return "approval";
+    case "input needed": return "input";
+    case "sandbox request": return "sandbox";
+    case "dialog open": return "dialog";
+    case "worker request": return "worker";
+    default: return "unspecified";
+  }
+}
+
 function runningSession(r: Record, all: Transcript[], desktop: DesktopSessions): Session {
   const t = all.find(x => x.sessionId === r.sessionId && samePath(x.configDir) === samePath(r.configDir));
   const archived = archiveFlag(t, desktop, true);
@@ -242,7 +254,8 @@ function runningSession(r: Record, all: Transcript[], desktop: DesktopSessions):
     host: "claude-code",
     name: r.name || (t && transcriptInfo(t.file).title) || null,
     folder: r.cwd,
-    state: !r.messagingSocketPath ? "alive" : r.status === "idle" || r.status === "busy" ? r.status : "alive",
+    state: r.status === "waiting" ? "waiting" : r.status === "idle" || r.status === "busy" ? r.status : "alive",
+    ...(r.status === "waiting" && { attention: waitingFor(r.waitingFor) }),
     ...(archived !== undefined && { archived }),
     lastActive: time ? new Date(time).toISOString() : null,
     native: r,
@@ -280,6 +293,7 @@ function runningSessions(all: Transcript[], desktop: DesktopSessions, running = 
     const latest = records.reduce((a, b) => (a.statusUpdatedAt ?? a.startedAt ?? 0) > (b.statusUpdatedAt ?? b.startedAt ?? 0) ? a : b);
     const session = runningSession(latest, all, desktop);
     session.claude = { route: ambiguous ? "ambiguous" : "overlap", writers };
+    delete session.attention;
     session.native = {};
     session.state = records.some((r) => r.status === "busy") ? "busy" : "alive";
     return session;

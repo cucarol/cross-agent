@@ -57,6 +57,10 @@ export class CodexQueue {
     this.threadId = threadId;
   }
 
+  get pending(): boolean {
+    return this.index.byItem.size > 0;
+  }
+
   private get index() {
     if (this.#index) return this.#index;
     const byItem = new Map<string, QueueItem>();

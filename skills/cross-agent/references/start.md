@@ -8,6 +8,18 @@ Run `cross-agent models [codex|claude-code|agy] --json` when choosing a model or
 
 For Claude Code, `profiles` names local configuration folders. It does not show which accounts are signed in. Use the same `--profile <name>` for the lookup and the start. Omit it to inherit the current profile. `default` selects the normal profile.
 
+## Check what needs attention
+
+Use `list --needs-you --all --json` for confirmed waits. Say which session needs what. No match means no wait was confirmed. Some hosts do not expose every prompt. Never approve a request on the user's behalf from this list.
+
+Use `quota [host] --json` on request. For two Claude profiles, ask separately with `quota claude-code --profile default --json` and `--profile <name>`. Give the remaining percentage and local reset time for each relevant window. Name the CLI profile and any stale or missing figures. Desktop sign-ins can differ. Do not infer an account is blocked from a percentage.
+
+## Continue the same conversation
+
+Check `handback <full session id> --json` first. Only use `--open` when the user asks to open that conversation in Desktop and the check returns `ready`. Use `--via cli` to get the terminal command instead. Keep the original project and profile.
+
+`requested` only confirms the open request. For `manual` give the suggested route. For `blocked` or `unknown` explain the reason. Do not retry, send a prompt or create a substitute conversation.
+
 ## A chat the user wants to see
 
 Check `list --via gui --folder <folder> --json` for a requested existing conversation. Interface records alone cannot confirm a window is open. For a **new** visible chat use the native action when available.

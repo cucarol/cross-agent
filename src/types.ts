@@ -13,7 +13,8 @@ export type Session = {
   host: Host;
   name: string | null;
   folder: string;
-  state: "busy" | "idle" | "stopped" | "alive" | "gone";
+  state: "busy" | "idle" | "stopped" | "alive" | "gone" | "waiting";
+  attention?: "approval" | "input" | "sandbox" | "dialog" | "worker" | "unspecified";
   archived?: boolean;
   deleted?: true;
   lastActive: string | null;

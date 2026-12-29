@@ -24,19 +24,45 @@ const closeTurn = Buffer.from('"type":"event_msg","payload":{"type":"task_comple
 const abortTurn = Buffer.from('"type":"event_msg","payload":{"type":"turn_aborted"');
 
 export function busyAt(file: string, end: number): boolean {
+  const state = activityAt(file, end);
+  return state === "busy" || state === "waiting";
+}
+
+// Only a blocking question without its own result counts. Async prompts let the agent continue.
+function unanswered(block: Buffer): boolean {
+  if (!block.includes('"request_user_input"') || block.at(-1) !== 10) return false;
+  const answered = new Set<string>();
+  for (const line of block.toString("utf8").split("\n").reverse()) {
+    if (!line) continue;
+    let e;
+    try { e = JSON.parse(line); } catch { return false; }
+    const p = e?.payload;
+    if (e?.type === "event_msg" && p?.type === "task_started") break;
+    if (e?.type !== "response_item" || typeof p?.call_id !== "string" || !p.call_id) continue;
+    if (p.type === "function_call_output") answered.add(p.call_id);
+    if (p.type === "function_call" && p.name === "request_user_input" && !answered.has(p.call_id)) return true;
+  }
+  return false;
+}
+
+export function activityAt(file: string, end: number): "busy" | "idle" | "waiting" | undefined {
   const fd = openSync(file, "r");
   try {
+    let question = false;
+    const size = end;
     const block = Buffer.allocUnsafe(Math.min(end, 256 * 1024));
     while (end > 0) {
       const start = Math.max(0, end - block.length);
       const buffer = block.subarray(0, readSync(fd, block, 0, end - start, start));
       const lastStart = buffer.lastIndexOf(openTurn);
       const lastEnd = Math.max(buffer.lastIndexOf(closeTurn), buffer.lastIndexOf(abortTurn));
-      if (lastStart !== lastEnd) return lastStart > lastEnd;
+      if (lastEnd > lastStart) return "idle";
+      if (size === end) question = unanswered(buffer);
+      if (lastStart > lastEnd) return question ? "waiting" : "busy";
       if (!start) break;
       end = start + closeTurn.length - 1;
     }
-    return false;
+    return undefined;
   } finally {
     closeSync(fd);
   }

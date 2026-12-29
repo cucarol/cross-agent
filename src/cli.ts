@@ -16,8 +16,10 @@ import { roomCommand, roomUsage } from "./room-command.ts";
 import type { Delivery } from "./rooms.ts";
 import { detectSender } from "./sender.ts";
 import { modelsCommand, modelsUsage } from "./models.ts";
+import { quotaCommand, quotaUsage } from "./quota.ts";
+import { handbackCommand, handbackUsage } from "./handback.ts";
 import { startCommand, startRunner, startUsage } from "./start.ts";
-import { surface } from "./session-list.ts";
+import { deliveryHint, surface } from "./session-list.ts";
 import { collected, requester, showWork } from "./work.ts";
 import { beginHandoff, reserveEvent, claimOutcome, copyAttachments, messageDir, readOutcome, recordOutcome, removeMessage, type Queued, type Step, storeRoot, sweep, writeJson } from "./store.ts";
 import { type Outgoing, Refused, type SendResult, type Sender, type Session, UnconfirmedDelivery } from "./types.ts";
@@ -26,12 +28,17 @@ const usage = `cross-agent: start or reach an Agent session on this machine.
 
 ${modelsUsage}
 
+${quotaUsage}
+
 ${startUsage}
 
-  cross-agent list [--folder <path>] [--via gui|cli|unknown] [--all] [--include-archived] [--json]
+${handbackUsage}
+
+  cross-agent list [--folder <path>] [--via gui|cli|unknown] [--needs-you] [--all] [--include-archived] [--json]
       Running Claude Code sessions, then recent stopped ones, Codex threads and Antigravity conversations:
       id, host, last known interface, state, last active, name, folder.
       --folder keeps the sessions working in that folder or below it.
+      --needs-you shows only waits with evidence. An empty list cannot rule out other prompts.
       --include-archived counts archives separately. Restore them in the host before sending.
 
   cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply | --work | --wait <seconds> [--with-history]] [--id <uuid> | --event <key>] [--supersedes <message id>] [--desktop | [--model <model>] [--effort <level>]] [--json] <text>
@@ -84,13 +91,13 @@ const hostLabel = { "claude-code": "Claude Code", codex: "Codex", agy: "Antigrav
 const binPath = fileURLToPath(new URL("../bin/cross-agent.mjs", import.meta.url));
 const command = `node "${binPath.replaceAll("\\", "/")}"`;
 
-function parse(args: string[], own: string[] = []) {
+function parse(args: string[], own: string[] = [], switches: string[] = []) {
   const flags: Record<string, string[]> = {};
   const rest: string[] = [];
   for (let i = 0; i < args.length; i++) {
     const a = args[i];
     if (a === "--") { rest.push(...args.slice(i + 1)); break; }
-    if (["--all", "--json", "--no-reply", "--with-history", "--include-archived", "--work", "--desktop"].includes(a)) (flags[a] ??= []).push("1");
+    if (["--all", "--json", "--no-reply", "--with-history", "--include-archived", "--work", "--desktop"].includes(a) || switches.includes(a)) (flags[a] ??= []).push("1");
     else if (own.some((k) => a.startsWith(k + "="))) {
       const n = a.indexOf("=");
       (flags[a.slice(0, n)] ??= []).push(a.slice(n + 1));
@@ -716,7 +723,7 @@ async function claudeWatch(dir: string): Promise<number> {
 }
 
 async function list(args: string[]): Promise<number> {
-  const { flags } = parse(args, ["--via"]);
+  const { flags } = parse(args, ["--via"], ["--needs-you"]);
   const via = flags["--via"]?.[0];
   if (via !== undefined && (flags["--via"].length !== 1 || !["gui", "cli", "unknown"].includes(via)))
     throw new Error("--via takes gui, cli or unknown.");
@@ -748,16 +755,19 @@ async function list(args: string[]): Promise<number> {
     const sessionKey = useCanonical ? canonicalSession : session.lexical;
     return sessionKey === rootKey || sessionKey.startsWith(rootKey + sep);
   };
+  const needsYou = !!flags["--needs-you"];
   const limit = flags["--all"] ? 500 : 15;
   const include = !!flags["--include-archived"];
   const sessions = [...listClaude(limit, inFolder, include, via), ...listCodex(limit, inFolder, include, via), ...(await listAgy(limit, inFolder, include, via))]
-    .map(s => ({ ...s, surface: surface(s) }));
+    .filter(s => !needsYou || (s.attention && !s.archived))
+    .map(s => ({ ...s, surface: surface(s), attention: s.attention ?? null, deliveryHint: deliveryHint(s) }));
   if (flags["--json"]) {
     console.log(JSON.stringify(sessions, null, 2));
     return 0;
   }
+  if (needsYou && !sessions.length) console.log("No confirmed waits in this list. Some hosts do not report them.");
   for (const s of sessions)
-    console.log(`${s.id}  ${s.host.padEnd(11)}  ${s.surface.padEnd(7)}  ${s.state.padEnd(5)}${s.archived ? "  [archived]" : ""}${s.claude ? "  [" + s.claude.route + " · no delivery]" : ""}  ${(s.lastActive ?? "-").slice(0, 16)}  ${s.name ?? "(untitled)"}  [${s.folder}]`);
+    console.log(`${s.id}  ${s.host.padEnd(11)}  ${s.surface.padEnd(7)}  ${s.state.padEnd(5)}${s.attention ? " [" + s.attention + "]" : ""}${s.archived ? "  [archived]" : ""}${s.claude ? "  [" + s.claude.route + " · no delivery]" : ""}  ${(s.lastActive ?? "-").slice(0, 16)}  ${s.name ?? "(untitled)"}  [${s.folder}]`);
   return 0;
 }
 
@@ -774,6 +784,8 @@ export async function main(argv: string[]): Promise<number> {
   try {
     if (cmd === "_start") return await startRunner(args[0]);
     if (cmd === "models") return await modelsCommand(args);
+    if (cmd === "quota") return await quotaCommand(args);
+    if (cmd === "handback") return await handbackCommand(args, resolveTarget);
     if (cmd === "_codex-run") return await codexRun(args[0]);
     if (cmd === "_claude-run") return await claudeRun(args[0]);
     if (cmd === "_claude-watch") return await claudeWatch(args[0]);

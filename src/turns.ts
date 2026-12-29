@@ -16,22 +16,30 @@ export function hasTurn(sessionId: string): boolean {
   }
 }
 
-// cross-agent's headless runs into one session go one at a time, in the order they were sent:
-// two runs at once would write one conversation together, and a Codex run takes whatever is
-// queued for its thread as it ends, then exits without answering it.
-export async function takeTurn(sessionId: string, onWait: () => void): Promise<() => void> {
+export function tryTakeTurn(sessionId: string): (() => void) | undefined {
+  return joinLine(sessionId, false)?.release;
+}
+
+function joinLine(sessionId: string, wait: boolean) {
   const dir = tickets(sessionId);
   mkdirSync(dir, { recursive: true });
   const mine = change(() => {
     let order = Date.now();
     for (const name of readdirSync(dir)) {
-      if (ticketName.test(name)) order = Math.max(order, Number(name.slice(0, 15)) + 1);
+      if (!ticketName.test(name)) continue;
+      if (!wait && alive(+name.split("-")[1])) return;
+      order = Math.max(order, Number(name.slice(0, 15)) + 1);
     }
     const ticket = `${order.toString().padStart(15, "0")}-${process.pid}`;
     writeFileSync(join(dir, ticket), "", { flag: "wx" });
     return ticket;
   });
-  const release = () => rmSync(join(dir, mine), { force: true });
+  if (mine) return { dir, mine, release: () => rmSync(join(dir, mine), { force: true }) };
+}
+
+// Headless runs share one writer. A handback must take the same turn or return immediately.
+export async function takeTurn(sessionId: string, onWait: () => void): Promise<() => void> {
+  const { dir, mine, release } = joinLine(sessionId, true)!;
   let waited = false;
   for (;;) {
     let ahead = false;

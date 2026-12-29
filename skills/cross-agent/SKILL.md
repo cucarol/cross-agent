@@ -1,6 +1,6 @@
 ---
 name: cross-agent
-description: Find local models and effort levels, start a new session or reach an existing Claude Code, Codex or Antigravity (Gemini) session. Use for another host or profile, a handoff, a question or reply, Mesh recipient changes or group discussions (本机模型、新开会话、拉上 Claude 和 Gemini、一起聊). Also use for follow-ups, corrections, pauses and late replies even without naming cross-agent.
+description: Check model choices, remaining quota, reset times or which sessions need input. Start, contact or reopen a Claude Code, Codex or Antigravity (Gemini) session. Use for handoffs, questions, replies and Mesh discussions (本机模型、额度、谁在等我、接回桌面、新开会话、拉上 Claude 和 Gemini、一起聊). Also use for follow-ups, corrections, pauses and late replies even without naming cross-agent.
 ---
 
 Run `node "<this skill's directory>/../../bin/cross-agent.mjs" <command> <arguments>`. The guides below abbreviate that path as `cross-agent`.
@@ -11,7 +11,7 @@ Use `list --folder <project> --json` to find existing sessions in that folder an
 
 Read only the guide for the task at hand.
 
-- [Models and new sessions](references/start.md) covers local choices, profiles, native desktop chats, background tasks and checking the first answer.
+- [Models and sessions](references/start.md) covers limits and resets, waits for input, returning to a desktop chat, profiles and starting work.
 - [One session](references/messages.md) covers handoffs, private questions, replies, queue reminders, corrections, receipts and acknowledgements.
 - [Group discussion](references/rooms.md) covers Mesh, switching groups, questions in the selected chats, follow-ups, comparing answers, late replies and pausing. Check the audience before sharing a reply.
 

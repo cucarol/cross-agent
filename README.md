@@ -54,6 +54,8 @@ Try “Which models does Claude Code list on this machine?” or “Start a new 
 
 The plugin asks the installed tools for their model menus on demand. A listing does not guarantee access or remaining quota. A background start uses the chosen host's CLI and returns a receipt you can check while the task runs. It does not open a window. For a visible new chat, use the desktop app's own action. [Models and sessions](docs/commands.md#models) covers the differences.
 
+Ask “Which chats are waiting for me?” or “How much quota do my two Claude profiles have left?” Cross-agent checks on demand. To pick up finished work, ask to open the same conversation in Desktop. It [checks the handback](docs/commands.md#handback) before requesting a window.
+
 ## Share what you type with Mesh
 
 In a local Claude Code window with the plugin loaded, ask Claude to set up a named group. For example, “Make a Mesh group called Studio with the Codex and Gemini sessions on this project.” This chooses the conversations without sending a question.

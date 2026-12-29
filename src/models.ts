@@ -29,25 +29,25 @@ export type HostModels = { host: Host; source: string; profiles?: string[]; prof
       limits: string[];
     }
   // unsupported: this version of the host has no such list. no-answer: it did not give one this time.
-  | { state: "not-installed" | "unsupported" | "no-answer" | "failed"; detail: string }
+  | { state: Unanswered["state"]; detail: string }
 );
 
 type Listed = Pick<Extract<HostModels, { state: "listed" }>, "signedIn" | "models">;
 type Launch = [command: string, args: string[]];
-type Options = { timeoutMs?: number; launch?: Launch; profile?: string };
+export type Options = { timeoutMs?: number; launch?: Launch; profile?: string };
 
 // Details never repeat the host's own words, which can hold private paths or an account.
-class Unlisted extends Error {
-  state: Exclude<HostModels["state"], "listed">;
-  constructor(state: Unlisted["state"], detail: string) {
+export class Unanswered extends Error {
+  state: "not-installed" | "unsupported" | "no-answer" | "failed";
+  constructor(state: Unanswered["state"], detail: string) {
     super(detail);
     this.state = state;
   }
 }
 
-const text = (v: unknown) => (typeof v === "string" && v.replace(/[\s\p{Cc}]+/gu, " ").trim()) || undefined;
+export const text = (v: unknown) => (typeof v === "string" && v.replace(/[\s\p{Cc}]+/gu, " ").trim()) || undefined;
 const isId = (v: unknown): v is string => typeof v === "string" && /^[^\s\p{Cc}]+$/u.test(v);
-const unclear = () => new Unlisted("no-answer", "The answer was not in a form cross-agent understands.");
+export const unclear = () => new Unanswered("no-answer", "The answer was not in a form cross-agent understands.");
 
 function rows(v: unknown, read: (row: any) => Model | undefined): Model[] {
   if (!Array.isArray(v)) throw unclear();
@@ -56,10 +56,10 @@ function rows(v: unknown, read: (row: any) => Model | undefined): Model[] {
   return models;
 }
 
-type Running = {
+export type Running = {
   child: ChildProcessWithoutNullStreams;
   // Why the host stopped without an answer.
-  stopped: () => Promise<Unlisted>;
+  stopped: () => Promise<Unanswered>;
   exit: Promise<number | null>;
 };
 
@@ -73,14 +73,14 @@ async function withHost<T>([command, args]: Launch, env: NodeJS.ProcessEnv, time
   const stopped = async () => {
     const code = await exit;
     return /unknown (option|command)|unexpected argument|unrecognized subcommand/i.test(err)
-      ? new Unlisted("unsupported", "This version of the host does not offer a model list.")
-      : new Unlisted("no-answer", `The host exited without an answer${code === null ? "" : ` (code ${code})`}.`);
+      ? refused(true)
+      : new Unanswered("no-answer", `The host exited without an answer${code === null ? "" : ` (code ${code})`}.`);
   };
   let timer: NodeJS.Timeout | undefined;
   const cut = new Promise<never>((_, reject) => {
     child.on("error", (e: NodeJS.ErrnoException) =>
-      reject(e.code === "ENOENT" ? new Unlisted("not-installed", "The host's command line is not installed.") : new Unlisted("failed", `The host could not be started (${e.code ?? "unknown error"}).`)));
-    timer = setTimeout(() => reject(new Unlisted("no-answer", `The host did not answer within ${Math.round(timeoutMs / 1000)} seconds.`)), timeoutMs);
+      reject(e.code === "ENOENT" ? new Unanswered("not-installed", "The host's command line is not installed.") : new Unanswered("failed", `The host could not be started (${e.code ?? "unknown error"}).`)));
+    timer = setTimeout(() => reject(new Unanswered("no-answer", `The host did not answer within ${Math.round(timeoutMs / 1000)} seconds.`)), timeoutMs);
   });
   let answered = false;
   try {
@@ -117,12 +117,13 @@ function asker({ child, stopped }: Running) {
 }
 
 const refused = (unsupported: boolean) =>
-  unsupported ? new Unlisted("unsupported", "This version of the host does not offer a model list.") : new Unlisted("failed", "The host refused to list its models.");
+  unsupported ? new Unanswered("unsupported", "This version of the host cannot answer this.") : new Unanswered("failed", "The host answered with an error.");
 
-async function askCodex(running: Running): Promise<Listed> {
+// Codex's app-server after its greeting, with what it says about the sign-in.
+export async function openCodex(running: Running) {
   const ask = asker(running);
   let id = 0;
-  const call = async (method: string, params: object) => {
+  const call = async (method: string, params?: object) => {
     const mine = ++id;
     const { error, result } = await ask({ id: mine, method, params }, (m) => m.id === mine && !m.method);
     // Codex names an unknown method as an unknown variant of its request type.
@@ -136,6 +137,11 @@ async function askCodex(running: Running): Promise<Listed> {
     throw e;
   });
   const signedIn = who?.account ? true : who?.account === null && who.requiresOpenaiAuth === true ? false : undefined;
+  return { call, signedIn, accountType: who?.account?.type as unknown };
+}
+
+async function askCodex(running: Running): Promise<Listed> {
+  const { call, signedIn } = await openCodex(running);
   const models: Model[] = [];
   const seen = new Set<string>();
   for (let cursor: string | undefined; ; ) {
@@ -157,18 +163,25 @@ async function askCodex(running: Running): Promise<Listed> {
   }
 }
 
-// The Agent SDK's first request. The CLI answers it before any prompt, so no model runs.
+// The Agent SDK's control requests. The CLI answers them before any prompt, so no model runs.
+export async function openClaude(running: Running) {
+  const ask = asker(running);
+  const call = async (request: { subtype: string; [option: string]: unknown }) => {
+    const request_id = "cross-agent-" + request.subtype;
+    const { response } = await ask({ type: "control_request", request_id, request }, (m) => m.type === "control_response" && m.response?.request_id === request_id);
+    if (response.subtype !== "success") throw refused(response.error_code === "unsupported_request" || /^unsupported control request/i.test(response.error));
+    return response.response ?? {};
+  };
+  const { models, account } = await call({ subtype: "initialize" });
+  const signedIn = account?.email || account?.subscriptionType ? true : account?.tokenSource === "none" && account.apiProvider === "firstParty" ? false : undefined;
+  return { call, signedIn, models };
+}
+
 async function askClaude(running: Running): Promise<Listed> {
-  const request_id = "models";
-  const { response } = await asker(running)(
-    { type: "control_request", request_id, request: { subtype: "initialize" } },
-    (m) => m.type === "control_response" && m.response?.request_id === request_id,
-  );
-  if (response.subtype !== "success") throw refused(response.error_code === "unsupported_request" || /^unsupported control request/i.test(response.error));
-  const { models, account } = response.response ?? {};
+  const { models, signedIn } = await openClaude(running);
   if (models === undefined) throw refused(true);
   return {
-    signedIn: account?.email || account?.subscriptionType ? true : account?.tokenSource === "none" && account.apiProvider === "firstParty" ? false : undefined,
+    signedIn,
     models: rows(models, (r) => isId(r.value) ? {
       id: r.value, name: text(r.displayName),
       ...(isId(r.resolvedModel) && r.resolvedModel !== r.value && { resolvesTo: r.resolvedModel }),
@@ -178,13 +191,18 @@ async function askClaude(running: Running): Promise<Listed> {
   };
 }
 
-// `agy models` prints one id, a tab and a name on each line.
-async function askAgy({ child, stopped, exit }: Running): Promise<Listed> {
+// A command that prints its answer and exits.
+export async function printed({ child, stopped, exit }: Running): Promise<string> {
   child.stdin.end();
   let out = "";
   child.stdout.setEncoding("utf8").on("data", (d) => (out += d));
   if (await exit) throw await stopped();
-  const models = out.split(/\r?\n/).flatMap((line) => {
+  return out;
+}
+
+// `agy models` prints one id, a tab and a name on each line.
+async function askAgy(running: Running): Promise<Listed> {
+  const models = (await printed(running)).split(/\r?\n/).flatMap((line) => {
     const [, id, name] = /^(\S+)\t(.*)$/.exec(line) ?? [];
     return isId(id) ? [{ id, name: text(name) }] : [];
   });
@@ -193,51 +211,54 @@ async function askAgy({ child, stopped, exit }: Running): Promise<Listed> {
 }
 
 const menu = "This is the host's own menu. It does not show that a model will run, or how much quota is left.";
-const hosts: Record<Host, { label: string; source: string; limits: string[]; launch: () => Launch | undefined; ask: (host: Running) => Promise<Listed> }> = {
+export const hostLabels: Record<Host, string> = { codex: "Codex", "claude-code": "Claude Code", agy: "Antigravity" };
+
+// How each host's command line is started for questions. agy takes the question as its command.
+function launchFor(host: Host, agyArgs: string[]): Launch | undefined {
+  if (host === "codex") return codexCommand(["app-server", "--listen", "stdio://", "--disable", "plugins", "--disable", "apps"]);
+  const exe = host === "agy" ? agyExe() : claudeExe();
+  if (!exe) return;
+  return [exe, host === "agy" ? agyArgs : ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--safe-mode", "--strict-mcp-config", "--no-session-persistence"]];
+}
+
+// Asks the installed host itself, without a prompt. Throws Unanswered when it gives no answer.
+export async function askHost<T>(host: Host, agyArgs: string[], ask: (host: Running) => Promise<T>, { timeoutMs = 30_000, launch, profile }: Options) {
+  const command = launch ?? launchFor(host, agyArgs);
+  if (!command) throw new Unanswered("not-installed", "The host's command line is not installed.");
+  const env = host === "claude-code" ? headlessEnv(profileHome(profile)) : agentEnv();
+  const choice = host === "claude-code" ? { profiles: localProfiles().map(p => p.name), profile: profile ?? (process.env.CLAUDE_CONFIG_DIR ? undefined : "default") } : {};
+  return { ...choice, ...(await withHost(command, env, timeoutMs, ask)) };
+}
+
+const hosts: Record<Host, { source: string; limits: string[]; ask: (host: Running) => Promise<Listed> }> = {
   codex: {
-    label: "Codex",
     source: "codex app-server model/list",
     limits: [menu, "Codex settings can choose another model or effort than the catalog's default."],
-    launch: () => codexCommand(["app-server", "--listen", "stdio://", "--disable", "plugins", "--disable", "apps"]),
     ask: askCodex,
   },
   "claude-code": {
-    label: "Claude Code",
     source: "claude stream-json initialize",
     limits: [
       menu,
       "The list depends on the CLI's version. A full model name it leaves out can still work.",
       "It covers the config folder cross-agent runs with. Another Claude account can differ.",
     ],
-    launch: () => {
-      const exe = claudeExe();
-      return exe ? [exe, ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--safe-mode", "--strict-mcp-config", "--no-session-persistence"]] : undefined;
-    },
     ask: askClaude,
   },
   agy: {
-    label: "Antigravity",
     source: "agy models",
     limits: [menu, "agy does not say which effort levels a model takes, or whether anyone is signed in."],
-    launch: () => {
-      const exe = agyExe();
-      return exe ? [exe, ["models"]] : undefined;
-    },
     ask: askAgy,
   },
 };
 
-// Asks the installed host itself, without a prompt. Never throws for a host that gives no list.
-export async function listModels(host: Host, { timeoutMs = 30_000, launch, profile }: Options = {}): Promise<HostModels> {
-  const { source, limits, launch: installed, ask } = hosts[host];
+// Never throws for a host that gives no list.
+export async function listModels(host: Host, options: Options = {}): Promise<HostModels> {
+  const { source, limits, ask } = hosts[host];
   try {
-    const command = launch ?? installed();
-    if (!command) throw new Unlisted("not-installed", "The host's command line is not installed.");
-    const env = host === "claude-code" ? headlessEnv(profileHome(profile)) : agentEnv();
-    const choice = host === "claude-code" ? { profiles: localProfiles().map(p => p.name), profile: profile ?? (process.env.CLAUDE_CONFIG_DIR ? undefined : "default") } : {};
-    return { host, source, state: "listed", ...choice, ...(await withHost(command, env, timeoutMs, ask)), limits };
+    return { host, source, state: "listed", ...(await askHost(host, ["models"], ask, options)), limits };
   } catch (e) {
-    if (!(e instanceof Unlisted)) throw e;
+    if (!(e instanceof Unanswered)) throw e;
     return { host, source, state: e.state, detail: e.message };
   }
 }
@@ -247,7 +268,7 @@ export const modelsUsage = `  cross-agent models [codex|claude-code|agy] [--prof
       Exits 0 when every installed host gave its list, 1 when one did not or none is installed, 2 for wrong usage.`;
 
 function print(r: HostModels) {
-  const { label } = hosts[r.host];
+  const label = hostLabels[r.host];
   if (r.state !== "listed") return console.log(`${label} · ${r.state} · ${r.detail}`);
   const signedIn = r.signedIn === undefined ? "sign-in unknown" : r.signedIn ? "signed in" : "not signed in";
   console.log(`${label} · ${r.models.length} listed · ${signedIn} · from ${r.source}`);
@@ -262,21 +283,29 @@ function print(r: HostModels) {
   for (const limit of r.limits) console.log("  " + limit);
 }
 
-export async function modelsCommand(args: string[], list: typeof listModels = listModels): Promise<number> {
-  if (args.length === 1 && args[0] === "--help") { console.log(modelsUsage); return 0; }
+// "[host] [--profile <Claude profile>] [--json]", or the exit code when there is nothing to ask.
+export function readHostArgs(args: string[], usage: string): { asked: Host[]; profile?: string; json: boolean } | number {
+  if (args.length === 1 && args[0] === "--help") { console.log(usage); return 0; }
   const names = args.filter((a) => a !== "--json");
   const json = names.length < args.length;
   const index = names.indexOf("--profile");
   const profile = index < 0 ? undefined : names.splice(index, 2)[1];
   if (args.filter(a => a === "--json").length > 1 || names.length > 1 || (names.length && !Object.hasOwn(hosts, names[0])) ||
       (index >= 0 && (!profile || names[0] !== "claude-code"))) {
-    console.error(modelsUsage);
+    console.error(usage);
     return 2;
   }
   if (profile) {
     try { profileHome(profile); } catch { console.error("Choose an existing Claude profile, or default."); return 2; }
   }
-  const results = await Promise.all((names.length ? names : Object.keys(hosts)).map((host) => list(host as Host, { profile })));
+  return { asked: (names.length ? names : Object.keys(hosts)) as Host[], profile, json };
+}
+
+export async function modelsCommand(args: string[], list: typeof listModels = listModels): Promise<number> {
+  const read = readHostArgs(args, modelsUsage);
+  if (typeof read === "number") return read;
+  const { asked, profile, json } = read;
+  const results = await Promise.all(asked.map((host) => list(host, { profile })));
   if (json) console.log(JSON.stringify({ at: new Date().toISOString(), hosts: results }));
   else results.forEach(print);
   const installed = results.filter((r) => r.state !== "not-installed");
