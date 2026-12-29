@@ -1,10 +1,11 @@
 import { spawn } from "node:child_process";
-import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { instruction } from "./answers.ts";
 import { agentEnv } from "./agent-env.ts";
+import { locked } from "./file-lock.ts";
 import { takeTurn } from "./turns.ts";
 import { type Outgoing, type SendResult, type Session, UnconfirmedDelivery } from "./types.ts";
 import { replaceFile, type Step } from "./store.ts";
@@ -75,24 +76,8 @@ function foldersOf(id: string, meta: Meta | undefined, last: Record<string, stri
   return folders.length ? folders : [last[id] ?? ""];
 }
 
-// While an agy terminal has a conversation open it locks presence/<id>.lock. On Windows reading
-// the locked file fails with EBUSY; a lock file left by a closed conversation reads as empty.
-function held(id: string): boolean {
-  let fd: number;
-  try {
-    fd = openSync(join(stores.cli, "presence", `${id}.lock`), "r");
-  } catch {
-    return false;
-  }
-  try {
-    readSync(fd, Buffer.alloc(1), 0, 1, 0);
-    return false;
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === "EBUSY" || (e as NodeJS.ErrnoException).code === "EAGAIN";
-  } finally {
-    closeSync(fd);
-  }
-}
+// While an agy terminal has a conversation open it locks presence/<id>.lock.
+const held = (id: string) => locked(join(stores.cli, "presence", `${id}.lock`));
 
 type Hub = { address: string; csrf: string };
 

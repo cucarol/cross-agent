@@ -2,6 +2,18 @@
 
 Each host lets a message in at a different place, so cross-agent takes a different route into each one. This page explains each route and the reasons behind it.
 
+## A conversation stays where its user works in it
+
+A message continues a conversation in the interface its user last chose. cross-agent reads that from the host's own records and never moves a conversation between a window and the background. If the records don't settle it, or the right interface isn't open, `send` says what to open and delivers nothing.
+
+| Host | What shows the interface | Without that interface |
+|---|---|---|
+| Claude Code | A running process that isn't a background run. Otherwise the last transcript entry from a client other than `claude -p` or the Agent SDK, or a later look at the conversation in Claude Desktop. A conversation with background entries only belongs to the background. | A stopped terminal or background conversation runs with the Claude CLI. Any other is refused. |
+| Codex | The program that has the thread open, on Windows. Otherwise the thread's origin, which Codex records once. It doesn't show that a user moved on to another interface. | A terminal or `codex exec` thread runs headless. A desktop thread is refused while the app is closed, and a thread of unknown origin is refused. |
+| Antigravity | The store that holds the conversation. | The terminal and the app never take each other's conversations. |
+
+The list, a send, a runner whose turn has come and a group question all use this rule. A background run is not a choice of interface, even when it wrote the latest entries.
+
 ## A notification belongs to one recipient
 
 The local SQLite database at `~/.cross-agent/ledger.sqlite` keeps message outcomes for seven days. For program events a unique key combines host, full recipient id, program and event. A send or an acknowledgement can reserve that key first. Storage transactions finish before host calls. A sender checks for a receipt after any wait and again when a queue ticket arrives. A receiver can remove a matching queued copy without interrupting a running conversation.
@@ -14,13 +26,17 @@ cross-agent sends the original name and message to the running session's inbox. 
 
 A peer entry with the matching message id confirms that Claude recorded the message. Busy sessions can record it as a queued command attachment. This receipt alone says nothing about whether Claude acted on it. A hold notice with that id gives `held`. A queue entry or preview with the same words could belong to another send. If the session gives no matching evidence within three seconds, `send` reports `unknown`. Check the same id with `status` to pick up a later receipt or answer. Sending again risks a duplicate.
 
-The Claude desktop app stops an idle session's process after a while. A stopped session has no inbox, so cross-agent runs the message as the session's next turn with `claude -p --resume`. The turn runs in the session's folder, with its last permission mode, and under the account whose folder holds the session. This route needs the Claude CLI, logged in to that account. If the CLI is missing or isn't logged in, `send` says so in one line and delivers nothing. The turn runs without a window. The Claude desktop app doesn't show the turn while it runs. The app signs in on its own, so its account may have no CLI login. For a stopped session of the app, `send` then says to open the session in the app and send again.
+The Claude desktop app stops an idle session's process after a while. A stopped session has no inbox. For a session of the app, `send` says to open it there and send again. A background turn would not show in the app, and the app could then continue without knowing about it.
+
+For a stopped session from a terminal or the background, cross-agent runs the message as its next turn with `claude -p --resume`. The turn runs in the session's folder, with its last permission mode, and under the account whose folder holds the session. This route needs the Claude CLI, logged in to that account. If the CLI is missing or isn't logged in, `send` says so in one line and delivers nothing.
+
+A background run can have a session of the app open, for example one that an earlier version started. `send` refuses that session until the run ends.
 
 ## How Claude resumes
 
 Wait for the background turn to finish before you open the conversation in Desktop. [Claude Code can omit messages when two processes resume one session](https://code.claude.com/docs/en/sessions). Cross-agent cannot combine those histories or stop Desktop from opening. Use [`send --desktop`](commands.md#send) when a message must stay in Desktop.
 
-Cross-agent lists the conversation once and refuses new deliveries while two processes have it open. Messages sent during a cross-agent background run wait their turn. The runner checks the recipient again before launch. If one inbox has taken over, the runner delivers the original message there once. The inbox cannot apply model or effort overrides. The runner reports a refusal if it cannot honor the requested route or settings.
+Cross-agent lists the conversation once and refuses new deliveries while two processes have it open. Messages sent during a cross-agent background run wait their turn. The runner checks the recipient again before launch. If one inbox has taken over, the runner delivers the original message there once. The inbox cannot apply model or effort overrides. The runner reports a refusal if it cannot honor the requested route or settings. If the user moved the conversation to Desktop and closed it, the runner delivers nothing and says so.
 
 For a stopped session, explicit options take priority. Next come the unique Desktop record for that session and then recent foreground replies. Claude chooses any remaining defaults. The [host can limit effort](https://code.claude.com/docs/en/model-config#effort-level). Cross-agent reports the model and effort it observes separately from the request.
 
@@ -34,9 +50,11 @@ The consultation uses the target's provider and model. On OpenAI, a thread with 
 
 Ordinary sends and program messages (`--as`) use the original conversation. For a program asking with `--wait`, the headless runner reads its own JSON output. A program receives a queued answer only when the question is the only user message in its turn and the id and submitted text both match. Neither needs markers in the chat.
 
-Codex lets one program at a time write a thread. While Codex desktop runs, cross-agent puts the message in Codex's queue with `thread/queue/add` and opens `codex://threads/wake/<thread id>`. The app then loads the thread if it hasn't yet and runs its queued messages in order after the active turn finishes. cross-agent finds the app by its app-server process, which names the Codex home it serves. This route was checked on Windows only.
+Codex lets one program at a time write a thread. For a thread from Codex desktop, cross-agent puts the message in Codex's queue with `thread/queue/add` and opens `codex://threads/wake/<thread id>`. The app then loads the thread if it hasn't yet and runs its queued messages in order after the active turn finishes. cross-agent finds the app by its app-server process, which names the Codex home it serves. This route was checked on Windows only. While the app is closed, `send` asks for it to be opened and delivers nothing.
 
-Without the app, cross-agent runs the message as the thread's next turn with `codex exec resume`. Pictures go along as images. The turn uses the thread's own sandbox and approval settings. If another program holds the thread, Codex refuses the headless run, and cross-agent puts the message in the queue instead. The program that holds the thread runs the message as the thread's next turn. It runs the message at once if the thread is idle, or after the current turn if the thread is busy. Ordinary queued notes from agent sessions include the send time and an inbox check for this specific id. Queued pictures travel as file paths.
+For a thread from a terminal or `codex exec`, cross-agent runs the message as the thread's next turn with `codex exec resume`, whether the app is open or not. Pictures go along as images. The turn uses the thread's own sandbox and approval settings. If another program holds the thread, Codex refuses the headless run, and cross-agent puts the message in the queue instead. It doesn't ask the app to load the thread.
+
+A program that has a thread open locks `thread-writer-locks/<thread id>.lock` in the Codex home. On Windows cross-agent can see that lock, so a desktop thread that a terminal has open, or an open thread of unknown origin, also gets its message through the queue. On other systems the lock doesn't show, and those threads are refused. The program that holds the thread runs the message as the thread's next turn. It runs the message at once if the thread is idle, or after the current turn if the thread is busy. Ordinary queued notes from agent sessions include the send time and an inbox check for this specific id. Queued pictures travel as file paths.
 
 The queue request carries the cross-agent message id as `clientUserMessageId`. Codex can keep this id when a person edits a queued message. Cross-agent records a digest of the text it sends. It checks both the id and text when recovering a lost queue response and when matching a turn in the transcript. For an older ticket without a digest, it uses the saved original if available. If it cannot verify the question, it reports `unknown` and withholds the answer. Older hosts that reject the queue method can use `codex queue`. Without a client id, a departed queue entry alone leaves the outcome unknown.
 

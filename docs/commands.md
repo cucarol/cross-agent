@@ -58,7 +58,7 @@ The CLI never substitutes a background task for a desktop chat. Use a native new
 
 `cross-agent list [--folder <path>] [--via gui|cli|unknown] [--needs-you] [--all] [--include-archived] [--json]`
 
-`--via` filters before counting results. The `surface` field reports the recorded interface, not whether a window is open or a session can receive a message. Claude reports the live or last recorded entry point, Codex the thread's origin, and Antigravity its conversation store. Inconclusive records are `unknown`.
+`--via` filters before counting results. The `surface` field reports the recorded interface, not whether a window is open or a session can receive a message. Claude reports where its user last worked, whatever ran in the background since. Codex reports the thread's origin, and Antigravity its conversation store. Inconclusive records are `unknown`.
 
 `list` prints the recent sessions of each host, one line each, with the id, host, interface, state, last activity, name, and working folder. It prints them in this order:
 
@@ -67,7 +67,7 @@ The CLI never substitutes a background task for a desktop chat. Use a native new
 3. The 15 most recently active Codex threads.
 4. The 15 most recently active Antigravity conversations, from the agy terminal and the Antigravity app together.
 
-Claude Code sessions come from every Claude account on the computer: `~/.claude`, the folder in `CLAUDE_CONFIG_DIR`, and each `~/.claude-<name>` folder. A stopped session's `native.configDir` names its account's folder. `send` runs a message to a stopped session with the Claude CLI, logged in to that account. The Claude desktop app signs in on its own, so its account may have no CLI login. A stopped session of the app then takes a message only after you open the session in the app.
+Claude Code sessions come from every Claude account on the computer: `~/.claude`, the folder in `CLAUDE_CONFIG_DIR`, and each `~/.claude-<name>` folder. A stopped session's `native.configDir` names its account's folder. `send` runs a message to a stopped terminal or background session with the Claude CLI, logged in to that account. A stopped session of the Claude desktop app takes a message only after you open it in the app.
 
 An Antigravity conversation's `native.store` is `cli` for a conversation of the agy terminal and `app` for a conversation of the Antigravity app.
 
@@ -106,7 +106,7 @@ The `state` field has these values:
 | `busy` | The session is in a turn. An Antigravity app conversation shows `busy` only while the app runs. |
 | `waiting` | A single live Claude process reports a wait, or the tail of a running Codex turn contains an unanswered blocking input call. Asynchronous questions, other Codex prompts and Antigravity prompts can be absent. |
 | `idle` | The session is between turns. A Codex thread or an agy terminal conversation that no program has open is `idle` too. |
-| `stopped` | The Claude Code session's process is not running. `send` runs the message headless with the Claude CLI, which must be logged in to the session's account. |
+| `stopped` | The Claude Code session's process is not running. `send` runs the message headless with the Claude CLI, logged in to the session's account, if `surface` is `cli`. Otherwise open the session first. |
 | `alive` | The session's process runs, but its state is unknown. An agy terminal conversation that a terminal has open is `alive`. |
 | `gone` | The Codex thread's files are missing. |
 
@@ -126,8 +126,8 @@ The `state` field has these values:
 | `--reply <line>` | Ends the message with `<line>` in place of the default reply line. |
 | `--no-reply` | Ends the message with no reply line. |
 | `--desktop` | Send only to a single open Claude Desktop inbox. No background session starts. |
-| `--model <model>` | Request this model for a stopped Claude session. |
-| `--effort <level>` | Request `low`, `medium`, `high`, `xhigh`, or `max` for a stopped Claude session. The model and account determine which levels are available. |
+| `--model <model>` | Request this model for a stopped Claude session whose `surface` is `cli`. |
+| `--effort <level>` | Request `low`, `medium`, `high`, `xhigh`, or `max` for such a session. The model and account determine which levels are available. |
 | `--work` | Ask for a [work report](#work) in a visible conversation. Requires a sending session. Incompatible with `--as`, `--event`, `--reply`, `--no-reply` and `--wait`. |
 | `--wait <seconds>` | Ask Claude Code, Codex or Antigravity for a direct answer. Use a non-negative whole number, with 0 for later collection. |
 | `--with-history` | Include the original Codex chat when an agent asks a question with `--wait`. Incompatible with `--as`. |
@@ -197,7 +197,9 @@ A receiver that finished the work before delivery can [acknowledge that key](#in
 | `claude-missing` | The Claude Code session is stopped and the Claude CLI is not installed. |
 | `claude-no-answer` | The Claude Code session is stopped and `claude auth status` did not answer in time. |
 | `claude-signed-out` | The Claude Code session is stopped and the Claude CLI is not logged in to its account. |
-| `desktop-app` | The Claude Code session is stopped, belongs to the Claude desktop app, and its account has no Claude CLI login. Open the session in the app, then send again. |
+| `desktop-app` | The conversation belongs to Claude Desktop and is not running there, or to Codex Desktop, which is closed. Open it there, then send again. |
+| `interface-unknown` | The host's records do not place the conversation in Desktop, a terminal or the background. Open it where you use it, then send again. |
+| `claude-background` | A background run has a Claude session open that belongs to Desktop or another client. Wait for the run to end, open the session there, then send again. |
 
 ## work
 

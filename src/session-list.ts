@@ -1,9 +1,12 @@
-import type { Session } from "./types.ts";
+import { background, claudeReach } from "./claude-route.ts";
+import { Refused, type Session } from "./types.ts";
 
 export function deliveryHint(s: Session): string {
   if (s.archived || s.deleted || s.state === "gone" || s.claude) return "blocked";
   if (s.host === "claude-code") {
-    if (s.state === "stopped") return "resume";
+    const reach = claudeReach(s);
+    if (reach instanceof Refused) return "blocked";
+    if (reach === "resume") return reach;
     if (s.native.entrypoint === "sdk-cli") return "check";
     return s.native.messagingSocketPath ? "inbox" : "blocked";
   }
@@ -12,16 +15,15 @@ export function deliveryHint(s: Session): string {
   return "check";
 }
 
-// Where the host last saw this session. Never use this as a lease on its live receiver.
+// Where this session's user works in it, as far as the host's records show. Never use this as a lease on its live receiver.
 export function surface(s: Session): "gui" | "cli" | "unknown" {
   const n = s.native;
   switch (s.host) {
     case "agy": return n.store === "app" ? "gui" : n.store === "cli" ? "cli" : "unknown";
     case "claude-code": {
       if (s.claude) return "unknown";
-      const entry = s.state === "stopped" ? n.lastEntrypoint : n.entrypoint;
-      if (entry === "claude-desktop") return "gui";
-      if (entry === "cli" || entry === "sdk-cli") return "cli";
+      if (n.interface === "claude-desktop") return "gui";
+      if (n.interface === "cli" || background(n.interface)) return "cli";
       return "unknown";
     }
     case "codex":

@@ -343,7 +343,7 @@ test("lists a stopped Claude Code session kept under another Claude account", as
 
 test("a stopped Claude Code session without the Claude CLI is not delivered to", async () => {
   const sessionId = randomUUID();
-  writeTranscript("A-project", sessionId, [{ type: "user", sessionId, cwd: home, message: { role: "user", content: "hi" } }]);
+  writeTranscript("A-project", sessionId, [{ type: "user", sessionId, cwd: home, entrypoint: "cli", message: { role: "user", content: "hi" } }]);
   const emptyBin = join(home, "empty-bin");
   mkdirSync(emptyBin, { recursive: true });
   const r = await run(["send", sessionId, "--as", "tester", "hi"], { env: { PATH: emptyBin, APPDATA: home } });
@@ -1005,7 +1005,7 @@ test("a second writer cannot answer, acknowledge, or supply effective settings f
       type: "assistant", entrypoint, uuid: randomUUID(), parentUuid: uuid, effort, perTurnEffort: effort,
       message: { role: "assistant", model: "claude-example", stop_reason: "tool_use", content: [{ type: "text", text }] },
     });
-    say("claude-desktop", "xhigh", question.includes("observe me") ? marked(question, "wrong") : "foreign");
+    say("cli", "xhigh", question.includes("observe me") ? marked(question, "wrong") : "foreign");
     say("sdk-cli", "medium", question.includes("observe me") ? marked(question, "right") : "received");
   });
   try {
@@ -1014,7 +1014,7 @@ test("a second writer cannot answer, acknowledge, or supply effective settings f
     assert.deepEqual(answer.claude.effective, { model: "claude-example", effort: "medium" });
     const sent = JSON.parse((await run(["send", id, "--as", "tester", "--event", "assignment", "--json", "go"])).stdout);
     assert.deepEqual(writersAtReceipt, [[process.pid, process.pid], [process.pid, process.pid]]);
-    record(process.ppid, "claude-desktop", second);
+    record(process.ppid, "cli", second);
     const ack = (pipe, ...args) => run(["ack", ...args, "--json"], { env: { CLAUDE_CODE_MESSAGING_SOCKET: pipe } });
     assert.equal((await ack(second, sent.messageId)).code, 1);
     assert.equal((await ack(second, "--as", "tester", "--event", "assignment")).code, 1);
@@ -2208,9 +2208,7 @@ test("a stopped session the CLI cannot run is refused with a reason, and one fro
   const a = JSON.parse(fromApp.stdout);
   assert.equal(a.state, "failed");
   assert.equal(a.reason, "desktop-app");
-  assert.match(a.detail, /belongs to the Claude desktop app/);
-  assert.ok(a.detail.includes(join(home, ".claude")), a.detail);
-  assert.match(a.detail, /Open the session in the app, then send again/);
+  assert.match(a.detail, /belongs to Claude Desktop .* open it in Claude Desktop, then send again/);
 
   const fromCli = JSON.parse((await run(["send", cli, "--as", "tester", "--json", "hello"], { env, cwd: dir })).stdout);
   assert.equal(fromCli.reason, "claude-signed-out");
@@ -2218,15 +2216,16 @@ test("a stopped session the CLI cannot run is refused with a reason, and one fro
 
   const text = await run(["send", desktop, "--as", "tester", "hello"], { env, cwd: dir });
   assert.equal(text.code, 1);
-  assert.match(text.stderr, /belongs to the Claude desktop app/);
+  assert.match(text.stderr, /belongs to Claude Desktop/);
 });
 
 test("the record is pending from the start of send, and reads failed if send dies before handing off", async () => {
   const sessionId = randomUUID();
-  writeTranscript("A-project", sessionId, [{ type: "user", sessionId, cwd: home, message: { role: "user", content: "hi" } }]);
+  writeTranscript("A-project", sessionId, [{ type: "user", sessionId, cwd: home, entrypoint: "cli", message: { role: "user", content: "hi" } }]);
   const { dir, env } = hangingClaude();
   const msgId = randomUUID();
   const sender = spawn(process.execPath, [bin, "send", sessionId, "--as", "tester", "--id", msgId, "hello"], { cwd: dir, env: testEnv(env), windowsHide: true, stdio: "ignore" });
+  const exited = new Promise((r) => sender.once("exit", r));
   try {
     const until = Date.now() + 15_000;
     let seen;
@@ -2243,7 +2242,7 @@ test("the record is pending from the start of send, and reads failed if send die
     assert.equal(live.pid, undefined);
   } finally {
     sender.kill();
-    await new Promise((r) => sender.once("exit", r));
+    await exited;
   }
   const dead = JSON.parse((await run(["status", msgId, "--json"])).stdout);
   assert.equal(dead.state, "failed");
@@ -2536,7 +2535,7 @@ test("a slow Claude login check does not hold up a live room member", async () =
     fs.writeFileSync("observed", String(fs.existsSync("other-sent")));
     console.log(JSON.stringify({ loggedIn: false }));`;
   writeFileSync(join(dir, cli), (cli === "auth" ? "" : "#!/usr/bin/env node\n") + auth);
-  writeTranscript("Room", offline, [{ type: "user", sessionId: offline, cwd: dir, message: { role: "user", content: "hi" } }]);
+  writeTranscript("Room", offline, [{ type: "user", sessionId: offline, cwd: dir, entrypoint: "cli", message: { role: "user", content: "hi" } }]);
   writeAgyConversation("antigravity", online, { title: "Live app" });
   const h = await agyHub({ [online]: "RUN_STATE_IDLE" });
   const timer = setInterval(() => {

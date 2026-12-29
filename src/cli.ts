@@ -5,7 +5,8 @@ import { basename, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type AgyJob, agyTranscript, deliverAgyHeadless, findAgy, listAgy, noteAgyShell, sendAgy } from "./agy.ts";
 import { instruction, receipt, type Receipt } from "./answers.ts";
-import { checkClaudeRoute, claudeTranscript, claudeEntrypoint, claudeExe, claudeLogin, deliverClaudeHeadless, findClaude, listClaude, readRecord, sendClaude } from "./claude.ts";
+import { checkClaudeRoute, claudeTranscript, claudeExe, claudeLogin, deliverClaudeHeadless, findClaude, listClaude, readRecord, sendClaude } from "./claude.ts";
+import { claudeReach } from "./claude-route.ts";
 import { parseClaudeEffort, parseClaudeModel, type ClaudeRunOptions } from "./claude-settings.ts";
 import { hasTurn, takeTurn } from "./turns.ts";
 import { type CodexJob, deliverCodex, findThreads, listCodex } from "./codex.ts";
@@ -50,7 +51,7 @@ ${handbackUsage}
       --wait asks Claude Code, Codex or Antigravity for a direct answer. Wait up to that many seconds (0 to collect later).
       --work asks for a result in the original session. Track these assignments with cross-agent work.
       --desktop requires a single open Claude Desktop inbox. It never resumes a session.
-      --model <name> and --effort <low|medium|high|xhigh|max> apply only to a stopped Claude session.
+      --model <name> and --effort <low|medium|high|xhigh|max> apply only to a stopped Claude session with interface cli.
       Without them, a resume uses the session's Desktop choices or recent foreground settings when known.
       Codex answers agent questions in a temporary read-only project session. --with-history includes the target chat.
       Program sends (--as) remain visible in the receiving chat.
@@ -444,6 +445,8 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
     throw new Refused("--with-history requires a Codex thread. Nothing was sent.", "wait-unsupported");
   const from: Sender = flags["--as"] ? { name: flags["--as"][0] || "cross-agent", bypass: () => !!detectSender().bypass?.() } : sender ?? detectSender(flags["--from-name"]?.[0]);
   if (from.id === to.id) throw new Error("That is this session; pick another one.");
+  const reach = to.host === "claude-code" ? claudeReach(to) : undefined;
+  if (reach instanceof Refused) throw reach;
   const origin = to.host === "codex" && !flags["--wait"] && from.id && from.host ? from.host + ":" + from.id : undefined;
   const supersedes = flags["--supersedes"]?.[0];
   if (supersedes) {
@@ -456,10 +459,9 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
   const progress = (to.host === "codex" && !flags["--wait"]) || flags["--work"] ? { sentAt, supersedes } : undefined;
   note(msgId, { state: "pending", detail: "send is checking the session", to: to.id, host: to.host, pid: process.pid, sender: true, origin, progress });
   // A temporary inbox can close after accepting bytes but before Claude takes another prompt.
-  const stoppedClaude = to.host === "claude-code" && "transcript" in to.native;
-  const headless = stoppedClaude || (to.host === "claude-code" && to.native.entrypoint === "sdk-cli" && hasTurn(to.id));
+  const headless = reach === "resume" || (to.host === "claude-code" && to.native.entrypoint === "sdk-cli" && hasTurn(to.id));
   const configDir = headless ? (to.native as { configDir: string }).configDir : "";
-  if (stoppedClaude) {
+  if (reach === "resume") {
     const exe = claudeExe();
     const timeout = Math.min(30_000, Math.max(1000, deadline - Date.now()));
     const login = exe ? await claudeLogin(exe, configDir, timeout) : "";
@@ -467,11 +469,6 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
     if (!exe) throw new Refused(`${stopped} and the Claude CLI is not installed, so the message was not delivered.`, "claude-missing");
     if (login === "no answer")
       throw new Refused(`${stopped} and \`claude auth status\` did not answer within ${Math.round(timeout / 1000)} seconds, so the message was not delivered.`, "claude-no-answer");
-    if (login === "out" && claudeEntrypoint((to.native as { transcript: string }).transcript) === "claude-desktop")
-      throw new Refused(
-        `${stopped}, so the message was not delivered. The session belongs to the Claude desktop app, and the Claude CLI is not logged in to its account (${configDir}). Open the session in the app, then send again.`,
-        "desktop-app",
-      );
     if (login === "out") throw new Refused(`${stopped}, and the Claude CLI is not logged in to its account (${configDir}), so the message was not delivered.`, "claude-signed-out");
   }
   const attach = flags["--file"] ?? [];
@@ -635,8 +632,10 @@ const claudeRun = (dir: string) =>
       const to = resolveTarget(job.sessionId, "claude-code");
       if (to.native.configDir !== job.configDir)
         throw new Refused("The Claude session changed profiles while waiting. Nothing was sent.", "ambiguous-session");
+      const reach = claudeReach(to);
+      if (reach instanceof Refused) throw reach;
       if (!permit()) return "skipped";
-      if (to.state !== "stopped") {
+      if (reach === "inbox") {
         await toClaudeInbox(to, job, id, dir);
         return "inbox";
       }

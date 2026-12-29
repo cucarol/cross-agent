@@ -318,9 +318,11 @@ const threads = [
   { name: "a background thread runs headless while Desktop is open", from: ["exec", "codex_exec"], open: true, does: ["exec"], state: "done" },
   { name: "a terminal thread another program has open waits in its queue, and Desktop is not asked to load it", from: ["cli", "codex-tui"], open: true, held: true, does: ["exec", "queue"], state: "queued" },
   { name: "a Desktop thread goes to the open Desktop", from: ["vscode", "Codex Desktop"], open: true, does: ["queue", "wake"], state: "queued" },
-  { name: "a thread of unknown origin goes to the open Desktop", from: ["vscode", null], open: true, does: ["queue", "wake"], state: "queued" },
+  { name: "a thread of unknown origin is refused while Desktop is open", from: ["vscode", null], open: true, does: [], state: "failed", reason: "interface-unknown" },
+  { name: "a thread another app made is refused while Desktop is open", from: ["vscode", "Another app"], open: true, does: [], state: "failed", reason: "interface-unknown" },
+  { name: "a thread of unknown origin that a program has open waits in its queue, and Desktop is not asked to load it", from: ["vscode", null], open: true, lock: true, does: ["queue"], state: "queued" },
   { name: "a terminal thread runs headless while Desktop is closed", from: ["cli", "codex-tui"], does: ["exec"], state: "done" },
-  { name: "a thread of unknown origin runs headless while Desktop is closed", from: ["vscode", null], does: ["exec"], state: "done" },
+  { name: "a thread of unknown origin is refused while Desktop is closed", from: ["vscode", null], does: [], state: "failed", reason: "interface-unknown" },
   { name: "a Desktop thread is refused while Desktop is closed", from: ["vscode", "Codex Desktop"], does: [], state: "failed", reason: "desktop-app" },
   { name: "a Desktop thread a terminal has open waits in its queue", from: ["vscode", "Codex Desktop"], lock: true, does: ["queue"], state: "queued" },
 ];
@@ -339,8 +341,10 @@ for (const { name, from, open, held, lock, does, state, reason } of threads) {
   });
 }
 
-test("a private question about a Desktop thread is answered while Desktop is closed", async () => {
-  const id = thread("vscode", "Codex Desktop");
-  const { code, out } = await run(["send", id, "--wait", "20", "Which one?"], { CODEX_THREAD_ID: thread("cli", "codex-tui") });
-  assert.deepEqual([code, out.answer, did(id)], [0, "privately", []], JSON.stringify(out));
+test("a private question is answered whatever the thread's origin, with nothing open", async () => {
+  for (const originator of ["Codex Desktop", null]) {
+    const id = thread("vscode", originator);
+    const { code, out } = await run(["send", id, "--wait", "20", "Which one?"], { CODEX_THREAD_ID: thread("cli", "codex-tui") });
+    assert.deepEqual([code, out.answer, did(id)], [0, "privately", []], JSON.stringify(out));
+  }
 });

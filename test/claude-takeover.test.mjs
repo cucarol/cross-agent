@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile, execFileSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -8,6 +8,7 @@ import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { fakeProgram } from "./fake-program.mjs";
 
 const bin = fileURLToPath(new URL("../bin/cross-agent.mjs", import.meta.url));
 const windows = process.platform === "win32";
@@ -28,11 +29,7 @@ async function until(operation, description) {
   assert.fail(`Timed out waiting for ${description}`);
 }
 
-// Both shims use the same Node fixture. Windows needs an executable wrapper because
-// Node itself interprets Claude's -p and --resume as its own options.
-function fakeClaude(folder) {
-  const fixture = join(folder, "fake-claude.mjs");
-  writeFileSync(fixture, `
+const claude = `
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, existsSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -81,34 +78,7 @@ rmSync(record, { force: true });
 rmSync(inboxKey, { force: true });
 await new Promise((resolve) => server.close(resolve));
 emit({ type: "result", result: answer });
-`);
-  if (!windows) {
-    const quote = (value) => `'${value.replaceAll("'", `'\\''`)}'`;
-    writeFileSync(join(folder, "claude"), `#!/bin/sh\nexec ${quote(process.execPath)} ${quote(fixture)} "$@"\n`, { mode: 0o755 });
-    return;
-  }
-  const source = join(folder, "launcher.cs");
-  writeFileSync(source, String.raw`
-using System;
-using System.Diagnostics;
-
-class FakeClaude {
-  static string Quote(string arg) { return "\"" + arg.Replace("\"", "\\\"") + "\""; }
-  static int Main(string[] args) {
-    var node = new ProcessStartInfo(Environment.GetEnvironmentVariable("FIXTURE_NODE"));
-    node.UseShellExecute = false;
-    node.Arguments = Quote(Environment.GetEnvironmentVariable("FIXTURE_SCRIPT")) + " " + string.Join(" ", Array.ConvertAll(args, Quote));
-    node.EnvironmentVariables["FIXTURE_LAUNCHER_PID"] = Process.GetCurrentProcess().Id.ToString();
-    using (var child = Process.Start(node)) {
-      child.WaitForExit();
-      return child.ExitCode;
-    }
-  }
-}
-`);
-  const csc = join(process.env.SystemRoot, "Microsoft.NET", "Framework", "v4.0.30319", "csc.exe");
-  execFileSync(csc, ["/nologo", "/target:exe", `/out:${join(folder, "claude.exe")}`, source], { windowsHide: true });
-}
+`;
 
 function scenario() {
   const folder = mkdtempSync(join(tmpdir(), "ca-takeover-"));
@@ -119,9 +89,9 @@ function scenario() {
   const tickets = join(folder, ".cross-agent", "turns", sessionId);
   const blocker = join(tickets, `000000000000000-${process.pid}`);
   for (const dir of [dirname(transcript), sessions, tickets]) mkdirSync(dir, { recursive: true });
-  writeRecord(transcript, { type: "user", entrypoint: "claude-desktop", cwd: folder, sessionId, message: { content: "fixture history" } });
+  writeRecord(transcript, { type: "user", entrypoint: "cli", cwd: folder, sessionId, message: { content: "fixture history" } });
   writeFileSync(blocker, "");
-  fakeClaude(folder);
+  fakeProgram(folder, "claude", claude);
   const env = {
     PATH: folder,
     HOME: folder,
@@ -136,8 +106,6 @@ function scenario() {
     FIXTURE_ROOT: folder,
     FIXTURE_TRANSCRIPT: transcript,
     FIXTURE_SDK_INBOX: socketPath(folder, sessionId, "sdk"),
-    FIXTURE_NODE: process.execPath,
-    FIXTURE_SCRIPT: join(folder, "fake-claude.mjs"),
     ...(windows && { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR }),
   };
   const run = (...args) => new Promise((resolve, reject) => {
@@ -319,7 +287,7 @@ test("a stopped Claude session distinguishes inherited, explicit, and effective 
   const status = async (id) => (await run("status", id, "--json")).result;
   try {
     writeRecord(transcript, {
-      sessionId, type: "assistant", entrypoint: "claude-desktop", isSidechain: false, timestamp: new Date().toISOString(),
+      sessionId, type: "assistant", entrypoint: "cli", isSidechain: false, timestamp: new Date().toISOString(),
       perTurnEffort: "medium", effort: "high", requestedModel: "claude-sonnet-test", message: { model: "claude-sonnet-test" },
     });
     rmSync(blocker);

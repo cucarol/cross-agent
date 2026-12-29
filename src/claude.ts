@@ -8,6 +8,7 @@ import { createInterface } from "node:readline";
 import { agentEnv } from "./agent-env.ts";
 import { advanceThroughCompleteLines, answerFromEntry, type ClaudeOwner, type Receipt, type TranscriptCursor } from "./answers.ts";
 import { desktopSessions, type DesktopSessions } from "./claude-desktop.ts";
+import { background, claudeInterface, type Foreground, lastForeground } from "./claude-route.ts";
 import { sessionList, surface } from "./session-list.ts";
 import type { TurnTimes } from "./turn-result.ts";
 import { claudeRunArgs, claudeRunObserver, readClaudeForegroundOptions, resolveClaudeRunOptions, type ClaudeRunOptions } from "./claude-settings.ts";
@@ -105,7 +106,7 @@ export function readRecord(sessionId: string, owner?: ClaudeOwner): Record | und
   return records.length === 1 && only.messagingSocketPath ? only : undefined;
 }
 
-type TranscriptInfo = { title?: string; cwd?: string; permissionMode?: string; lastEntrypoint?: string | null };
+type TranscriptInfo = { title?: string; cwd?: string; permissionMode?: string; lastEntrypoint?: string | null; foreground?: Foreground | null };
 
 // Listing reads every recent transcript, so what each one holds is kept until the file changes.
 const cacheFile = join(homedir(), ".cross-agent", "transcripts.json");
@@ -122,7 +123,7 @@ function transcriptInfo(file: string): TranscriptInfo {
   }
   const { size, mtimeMs } = statSync(file);
   const hit = cache[file];
-  if (hit && hit.size === size && hit.mtime === mtimeMs && "lastEntrypoint" in hit.info) return hit.info;
+  if (hit && hit.size === size && hit.mtime === mtimeMs && "foreground" in hit.info) return hit.info;
   const info = readTranscriptInfo(file, size);
   cache[file] = { size, mtime: mtimeMs, info };
   cacheChanged = true;
@@ -140,7 +141,7 @@ function saveCache() {
   } catch {}
 }
 
-// Transcripts grow to gigabytes, so only their first 256 KB and last 1 MB are read.
+// Transcripts grow to gigabytes, so all but the last foreground row comes from their first 256 KB and last 1 MB.
 function readTranscriptInfo(file: string, size: number): TranscriptInfo {
   const fd = openSync(file, "r");
   const read = (start: number, len: number) => {
@@ -151,8 +152,8 @@ function readTranscriptInfo(file: string, size: number): TranscriptInfo {
   const headLen = Math.min(size, 256 * 1024);
   const tailLen = Math.min(size - headLen, 1024 * 1024);
   const lines = [...read(0, headLen), ...(tailLen > 0 ? read(size - tailLen, tailLen) : [])];
+  const info: TranscriptInfo = { lastEntrypoint: null, foreground: lastForeground(fd, size) };
   closeSync(fd);
-  const info: TranscriptInfo = { lastEntrypoint: null };
   // Parsing every line took a second and a half over a hundred transcripts, so lines are parsed from the end, and only while a field is still missing.
   for (let i = lines.length - 1; i >= 0 && !(info.title && info.cwd && info.permissionMode && info.lastEntrypoint); i--) {
     const line = lines[i];
@@ -245,6 +246,10 @@ function waitingFor(reason: unknown): Session["attention"] {
   }
 }
 
+function userInterface(t: Transcript, desktop: DesktopSessions): string | undefined {
+  return claudeInterface(transcriptInfo(t.file), t.copied ? undefined : desktop.focusedAt.get(t.sessionId));
+}
+
 function runningSession(r: Record, all: Transcript[], desktop: DesktopSessions): Session {
   const t = all.find(x => x.sessionId === r.sessionId && samePath(x.configDir) === samePath(r.configDir));
   const archived = archiveFlag(t, desktop, true);
@@ -258,11 +263,11 @@ function runningSession(r: Record, all: Transcript[], desktop: DesktopSessions):
     ...(r.status === "waiting" && { attention: waitingFor(r.waitingFor) }),
     ...(archived !== undefined && { archived }),
     lastActive: time ? new Date(time).toISOString() : null,
-    native: r,
+    // A process its user works in says where that is. A background one leaves it as it was.
+    native: { ...r, interface: background(r.entrypoint) && t ? userInterface(t, desktop) : r.entrypoint },
   };
 }
 
-// A session whose process has stopped has no inbox, but `claude -p --resume` can run its next turn.
 // The app's record does not name a config folder, so it says nothing about an id that two of them have.
 function stoppedSession(t: Transcript, desktop: DesktopSessions, archived: boolean | undefined): Session {
   const deleted = !t.copied && t.mtime < (desktop.deletedAt.get(t.sessionId) ?? 0);
@@ -276,7 +281,7 @@ function stoppedSession(t: Transcript, desktop: DesktopSessions, archived: boole
     ...(archived !== undefined && { archived }),
     ...(deleted && { deleted: true }),
     lastActive: new Date(t.mtime).toISOString(),
-    native: { transcript: t.file, configDir: t.configDir, ...info, desktop: !t.copied ? desktop.settings.get(t.sessionId) : undefined },
+    native: { transcript: t.file, configDir: t.configDir, ...info, interface: deleted ? undefined : userInterface(t, desktop), desktop: !t.copied ? desktop.settings.get(t.sessionId) : undefined },
     ...(t.copied && { claude: { route: "ambiguous" as const, writers: [] } }),
   };
 }
@@ -691,19 +696,6 @@ export function claudeLogin(exe: string, configDir: string, timeoutMs: number): 
     });
     child.stdin?.end();
   });
-}
-
-// The program that ran a session, as its transcript records it: "claude-desktop" for the Claude desktop app.
-export function claudeEntrypoint(transcript: string): string | undefined {
-  try {
-    const fd = openSync(transcript, "r");
-    const buf = Buffer.alloc(64 * 1024);
-    const n = readSync(fd, buf, 0, buf.length, 0);
-    closeSync(fd);
-    return /"entrypoint":"([^"]+)"/.exec(buf.toString("utf8", 0, n))?.[1];
-  } catch {
-    return undefined;
-  }
 }
 
 export async function deliverClaudeHeadless(

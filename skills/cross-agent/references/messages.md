@@ -11,7 +11,9 @@ To read the text from standard input, give `-` as the text.
 
 When the user wants an existing Claude Desktop window, use `send <id> --desktop --json`. This cannot start a background turn. If `claude-overlap` appears, wait for one writer and verify its context before sending. Never pick a process by its idle state.
 
-Only a stopped Claude session accepts `--model` and `--effort` on `send`. If the user asks for Extra, request `--effort xhigh`. Check `status <message-id> --json` for `claude.effective`. A requested setting alone cannot establish what ran.
+A conversation is continued only where its user works in it. On `desktop-app`, `interface-unknown` or `claude-background` nothing was sent or started. Tell the user which conversation to open and where, and send again once it is open. Never replace it with `start` or a resume of your own. If the user asks you to open it in Desktop, use [handback](start.md#continue-the-same-conversation).
+
+Only a stopped Claude session with `surface` `cli` accepts `--model` and `--effort` on `send`. If the user asks for Extra, request `--effort xhigh`. Check `status <message-id> --json` for `claude.effective`. A requested setting alone cannot establish what ran.
 
 `send` prints one line that says how the session takes the message. If `send` refuses the message, the line says why, and nothing was sent.
 

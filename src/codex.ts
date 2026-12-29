@@ -8,9 +8,10 @@ import { agentEnv } from "./agent-env.ts";
 import { activityAt, busyAt, digest } from "./turn-result.ts";
 import { CodexQueue, codexHome, plainPath, queuedText } from "./codex-queue.ts";
 import { takeTurn } from "./turns.ts";
-import { type Session, UnconfirmedDelivery } from "./types.ts";
+import { locked } from "./file-lock.ts";
+import { Refused, type Session, UnconfirmedDelivery } from "./types.ts";
 import { readOutcome, type Queued, type Step } from "./store.ts";
-import { sessionList } from "./session-list.ts";
+import { sessionList, surface } from "./session-list.ts";
 
 const listedSources = ["vscode", "cli", "exec", "appServer"];
 
@@ -255,10 +256,10 @@ function wakeDesktopApp(threadId: string): void {
   else spawnSync("open", ["-g", url], { env: agentEnv() });
 }
 
-// Runs detached from the sender. With the Codex desktop app running, the message goes through
-// `codex queue` and the app runs it, so a headless run never shuts the app out of the thread.
-// Otherwise a headless `codex exec resume` runs the turn as the thread itself, unless another
-// program holds the thread, which then gets the message through the queue.
+// Runs detached from the sender. A thread from a terminal or a background run gets a headless
+// `codex exec resume`, and one from the Codex desktop app goes through `codex queue` for the app to run.
+// Whichever program holds a thread gets its messages through the queue. A thread that neither its origin
+// nor a holder places is refused, because the app being open or closed says nothing about it.
 // Never both, and never twice: a headless run would also drain a queued copy.
 export async function deliverCodex(job: CodexJob, status: (s: Step) => void, log: (s: string) => void, permit: (queue?: Queued) => boolean): Promise<"done" | "queued" | "skipped" | { answer?: string }> {
   const t = findThread(job.threadId);
@@ -268,10 +269,15 @@ export async function deliverCodex(job: CodexJob, status: (s: Step) => void, log
     const model = process.env.CROSS_AGENT_CODEX_MODEL || (useSol ? "gpt-6.2-sol" : t.model);
     return askCodex(job, { cwd: plainPath(t.cwd), model, modelProvider: t.model_provider }, status, permit);
   }
-  const app = desktopAppRunning();
-  if (!app) {
+  const from = surface(t.session);
+  const app = from === "gui" && desktopAppRunning();
+  if (from === "cli") {
     const result = await runHeadless(t, job, status, log, permit);
     if (result !== "held") return result;
+  } else if (!app && !locked(join(codexHome, "thread-writer-locks", `${t.id}.lock`))) {
+    throw from === "gui"
+      ? new Refused(`Codex thread ${t.id} belongs to Codex Desktop, which is not running. Nothing was sent or started. Ask the user to open Codex Desktop, then send again.`, "desktop-app")
+      : new Refused(`Codex thread ${t.id} does not show whether it belongs to Codex Desktop or a terminal, and no program is seen to have it open. Nothing was sent or started. Ask the user to open it where they use it, then send again.`, "interface-unknown");
   }
   const offset = statSync(plainPath(t.rollout_path), { throwIfNoEntry: false })?.size ?? 0;
   const queue = await addQueued(job, { rollout: t.rollout_path, offset }, permit);

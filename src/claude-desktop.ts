@@ -29,6 +29,7 @@ export type DesktopSessions = {
   archived: Map<string, boolean>;
   deletedAt: Map<string, number>;
   settings: Map<string, ClaudeRunOptions | undefined>;
+  focusedAt: Map<string, number>;
 };
 
 // The Desktop file name is a different id from cliSessionId. When records
@@ -37,6 +38,7 @@ export function desktopSessions(): DesktopSessions {
   const seen = new Map<string, Set<boolean>>();
   const deletedAt = new Map<string, number>();
   const settings: DesktopSessions["settings"] = new Map();
+  const focusedAt = new Map<string, number>();
   for (const data of dataFolders()) {
     const root = join(data, "claude-code-sessions");
     for (const account of names(root)) {
@@ -65,6 +67,7 @@ export function desktopSessions(): DesktopSessions {
             model: parseClaudeModel(r.model),
             effort: parseClaudeEffort(r.effort),
           });
+          focusedAt.set(r.cliSessionId, Math.max(focusedAt.get(r.cliSessionId) ?? 0, Number(r.lastFocusedAt) || 0));
           seen.set(r.cliSessionId, (seen.get(r.cliSessionId) ?? new Set()).add(r.isArchived));
         }
       }
@@ -75,5 +78,5 @@ export function desktopSessions(): DesktopSessions {
     deletedAt.delete(id);
     if (values.size === 1) archived.set(id, values.has(true));
   }
-  return { archived, deletedAt, settings };
+  return { archived, deletedAt, settings, focusedAt };
 }

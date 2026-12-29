@@ -16,10 +16,10 @@ after(() => rmSync(home, { force: true, recursive: true }));
 
 test("native evidence distinguishes GUI, CLI and unknown without misrouting a shared id", () => {
   const detect = (host, native, extra = {}) => surface({ host, native, ...extra });
-  assert.equal(detect("claude-code", { entrypoint: "claude-desktop" }), "gui");
-  assert.equal(detect("claude-code", { entrypoint: "sdk-cli", desktop: {} }), "cli");
-  assert.equal(detect("claude-code", { lastEntrypoint: "cli" }, {state:"stopped"}), "cli");
-  assert.equal(detect("claude-code", { entrypoint: "cli" }, {claude:{route:"overlap"}}), "unknown");
+  assert.equal(detect("claude-code", { interface: "claude-desktop", entrypoint: "sdk-cli" }), "gui");
+  assert.equal(detect("claude-code", { interface: "sdk-cli", desktop: {} }), "cli");
+  assert.equal(detect("claude-code", { interface: "cli" }, {state:"stopped"}), "cli");
+  assert.equal(detect("claude-code", { interface: "cli" }, {claude:{route:"overlap"}}), "unknown");
   assert.equal(detect("codex", { source: "exec", originator: "Codex Desktop" }), "cli");
   assert.equal(detect("codex", { source: "vscode", originator: "Codex Desktop" }), "gui");
   assert.equal(detect("codex", { source: "vscode", originator: "other" }), "unknown");
