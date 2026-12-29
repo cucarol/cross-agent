@@ -92,6 +92,16 @@ test("an explicit read consumes the update, while late reports and a different h
   assert.equal(await codex(sender), undefined);
 });
 
+test("reading several at once consumes each update as reading it alone does", async () => {
+  const sender = randomUUID();
+  const ids = [assign(owner(sender), "done"), assign(owner(sender), "held")];
+  assert.equal(JSON.parse((await cli(randomUUID(), "status", ...ids, "--json")).stdout).length, 2);
+  assert.match(await codex(sender), /without a work result/, "another session's look leaves the update");
+  const more = [assign(owner(sender), "done"), assign(owner(sender), "held")];
+  await cli(sender, "status", ...more, "--json");
+  assert.equal(await codex(sender), undefined);
+});
+
 test("no alarm for a replaced instruction, an unrelated assignment survives and a lost correction needs checking", async () => {
   const sender = randomUUID(), origin = owner(sender);
   const old = assign(origin, "done", { origin });

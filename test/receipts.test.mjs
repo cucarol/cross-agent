@@ -242,6 +242,30 @@ test("a direct question to Claude is answered first and its turn ends later", as
   }
 });
 
+test("several ids at once give what each gives alone, in the order asked, with null for an unknown one", async () => {
+  const s = session("busy");
+  const { close } = await listen(s);
+  const send = async () => JSON.parse((await run(["send", s.id, "--as", "tester", "--json", "x"])).stdout).messageId;
+  try {
+    const ended = await send(), queued = queuedQuestion().id, failed = randomUUID();
+    s.write(says(4, "end_turn"), summary(5));
+    store.recordOutcome(failed, { state: "failed", to: s.id, host: "claude-code", error: "refused" });
+    const ids = [queued, randomUUID(), ended, "not-an-id", failed, ended];
+    const batch = await run(["status", ...ids, "--json"]);
+    assert.equal(batch.code, 0, batch.stderr);
+    const alone = await Promise.all(ids.map(async (id) => {
+      const r = await run(["status", id, "--json"]);
+      return r.code ? null : JSON.parse(r.stdout);
+    }));
+    assert.deepEqual(JSON.parse(batch.stdout), alone);
+    assert.deepEqual(alone.map((o) => o && [o.messageId, o.state, o.receipt.turn]),
+      [[queued, "queued", "none"], null, [ended, "delivered", "ended"], null, [failed, "failed", "none"], [ended, "delivered", "ended"]]);
+    assert.equal((await run(["status", ended, failed])).code, 2, "several records have no text form");
+  } finally {
+    close();
+  }
+});
+
 // A question in a Codex queue, served by a fake app-server that can only delete queue items.
 function queuedQuestion({ replaced, edited, state = "queued" } = {}) {
   const codex = process.env.CODEX_HOME;

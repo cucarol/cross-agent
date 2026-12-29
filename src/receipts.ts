@@ -30,11 +30,13 @@ export function eventKey(flags: Flags) {
   return { program: programs[0], event: events[0] };
 }
 
-export function outcome(id: string, cursor?: Receipt) {
+// Several looks in a row can share `queues`, which holds one snapshot of each thread's queue.
+export function outcome(id: string, cursor?: Receipt, queues = new Map<string, CodexQueue>()) {
   let saved = readOutcome(id);
   if (!saved) return;
   if (saved.claudeInbox && saved.state !== "pending") saved = inClaude(saved);
-  const queue = new CodexQueue(saved.to);
+  const queue = queues.get(saved.to) ?? new CodexQueue(saved.to);
+  queues.set(saved.to, queue);
   const o = saved.launch ? saved : reconcile(saved, queue, cursor);
   return { ...o, progress: progressFor(o, queue) };
 }

@@ -374,9 +374,11 @@ The local record keeps seven days of questions and answers. Subsequent questions
 
 ## status
 
-`cross-agent status <message id> [--json]`
+`cross-agent status <message id>... [--json]`
 
 For a direct answer, `status` prints the answer as text or includes it in the JSON field `answer`. Otherwise `status` prints what became of a message that `send` took in the last 7 days. `--json` prints the record as a JSON object with the fields `messageId`, `to`, `host`, `state`, `detail`, `error`, and `at`. `at` is the time of the last change. For an id it doesn't know, `status` exits with code 1.
+
+To check several messages, pass all their ids with `--json`. This takes about as long as one check, because most of a check is starting the program. The output is an array in the order of the ids. Each element is the object that `status` prints for that id alone, or `null` for an id it doesn't know. The exit code is 0.
 
 | State | Meaning |
 |---|---|

@@ -73,9 +73,10 @@ ${roomUsage}
       Current assignments sent by this session in the last 7 days, with receipts and reported results.
       --wait returns on a new report, a turn ending without a result, or a delivery issue. Exit 3 on timeout.
 
-  cross-agent status <message id> [--json]
+  cross-agent status <message id>... [--json]
       What became of a message sent in the last 7 days: pending, waiting, started, queued,
       delivered, done, aborted, unknown, held or failed. --json adds receipt: {delivery, turn, handling, work}.
+      Several ids need --json and give an array in the same order, with null for an unknown id.
       A turn that ended without an acknowledgement reads turn "ended", handling "unacknowledged", work "unreported".
 
   cross-agent inbox [--for <message id>] [--json]
@@ -675,18 +676,34 @@ async function waitForAnswer(id: string, first: Step, until: number): Promise<St
 
 function status(args: string[]): number {
   const { flags, rest } = parse(args);
-  if (rest.length !== 1) {
+  if (!rest.length || (rest.length > 1 && !flags["--json"])) {
     console.error(usage);
     return 2;
   }
-  const o = messageIdPattern.test(rest[0]) ? outcome(rest[0]) : undefined;
+  const queues = new Map(), found = new Map<string, ReturnType<typeof outcome>>();
+  let asking: Sender | undefined;
+  for (const id of new Set(rest)) {
+    const o = messageIdPattern.test(id) ? outcome(id, undefined, queues) : undefined;
+    if (o) collected(o, () => (asking ??= detectSender()));
+    found.set(id, o);
+  }
+  const record = (o: NonNullable<ReturnType<typeof outcome>>) => {
+    const { pid, sender, startDigest, queue, receipt, claudeInbox, direct, dispatching, origin, noticeTurn, progress, withdrawn, ...out } = o;
+    return { ...out, ...progress, receipt: receiptFacts(o) };
+  };
+  if (rest.length > 1) {
+    console.log(JSON.stringify(rest.map((id) => {
+      const o = found.get(id);
+      return o ? record(o) : null;
+    })));
+    return 0;
+  }
+  const o = found.get(rest[0]);
   if (!o) {
     console.error(`No message ${rest[0]} in the last 7 days. send prints the id of each message it takes.`);
     return 1;
   }
-  const { pid, sender, startDigest, queue, receipt, claudeInbox, direct, dispatching, origin, noticeTurn, progress, withdrawn, ...out } = o;
-  const seen = receiptFacts(o);
-  collected(o, detectSender);
+  const { progress } = o, seen = receiptFacts(o);
   const facts = [
     o.launch && `${o.host} ${o.launch.via} ${o.to || "(no id yet)"}`,
     launchSummary(o.launch),
@@ -702,7 +719,7 @@ function status(args: string[]): number {
     progress?.reviewReplacement && `cannot confirm replacement ${progress.reviewReplacement}, check the latest decision`,
     o.handledAt && `recipient acknowledged handling ${o.handledAt}`,
   ].filter(Boolean);
-  console.log(flags["--json"] ? JSON.stringify({ ...out, ...progress, receipt: seen }) :
+  console.log(flags["--json"] ? JSON.stringify(record(o)) :
     (o.answer && !o.launch ? o.answer : `${o.state}: ${o.error ?? o.detail ?? ""} [${facts.join(", ")}]` + (o.answer ? "\n" + o.answer : "")));
   return 0;
 }
