@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { type AgyJob, agyTranscript, deliverAgyHeadless, findAgy, listAgy, noteAgyShell, sendAgy } from "./agy.ts";
 import { instruction, receipt, type Receipt } from "./answers.ts";
 import { checkClaudeRoute, claudeTranscript, claudeExe, claudeLogin, deliverClaudeHeadless, findClaude, listClaude, readRecord, sendClaude } from "./claude.ts";
-import { claudeReach } from "./claude-route.ts";
+import { claudeReach, deliveryHint, surface } from "./route.ts";
 import { parseClaudeEffort, parseClaudeModel, type ClaudeRunOptions } from "./claude-settings.ts";
 import { hasTurn, takeTurn } from "./turns.ts";
 import { type CodexJob, deliverCodex, findThreads, listCodex } from "./codex.ts";
@@ -22,7 +22,6 @@ import { quotaCommand, quotaUsage } from "./quota.ts";
 import { handbackCommand, handbackUsage } from "./handback.ts";
 import { setupCommand, setupUsage } from "./setup.ts";
 import { startCommand, startRunner, startUsage } from "./start.ts";
-import { deliveryHint, surface } from "./session-list.ts";
 import { collected, requester, showWork } from "./work.ts";
 import { beginHandoff, reserveEvent, claimOutcome, copyAttachments, messageDir, readOutcome, recordOutcome, removeMessage, type Queued, type Step, storeRoot, sweep, writeJson } from "./store.ts";
 import { type Outgoing, Refused, type SendResult, type Sender, type Session, UnconfirmedDelivery } from "./types.ts";
@@ -388,14 +387,10 @@ function claudeOptions(flags: Record<string, string[]>, to: Session): ClaudeRunO
     throw new Refused("--desktop, --model and --effort require a Claude Code session.", "claude-required");
   if (desktop && (desktop.length !== 1 || models || efforts))
     throw new Refused("Use --desktop alone, without --model or --effort.", "claude-settings");
-  if (desktop && to.native.entrypoint !== "claude-desktop")
-    throw new Refused("This Claude session is not open in Desktop. Nothing was started or sent.", "claude-desktop-required");
   const model = parseClaudeModel(models?.[0]), effort = parseClaudeEffort(efforts?.[0]);
   if ((models && (models.length !== 1 || !model)) || (efforts && (efforts.length !== 1 || !effort)))
     throw new Refused("Use one --model name and one --effort level (low, medium, high, xhigh or max).", "claude-settings");
-  const options = { model, effort };
-  if (to.state !== "stopped") requireLiveSettings(options);
-  return options;
+  return { model, effort };
 }
 
 function requireLiveSettings(options: ClaudeRunOptions) {
@@ -449,8 +444,9 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
     throw new Refused("--with-history requires a Codex thread. Nothing was sent.", "wait-unsupported");
   const from: Sender = flags["--as"] ? { name: flags["--as"][0] || "cross-agent", bypass: () => !!detectSender().bypass?.() } : sender ?? detectSender(flags["--from-name"]?.[0]);
   if (from.id === to.id) throw new Error("That is this session; pick another one.");
-  const reach = to.host === "claude-code" ? claudeReach(to) : undefined;
+  const reach = to.host === "claude-code" ? claudeReach(to, !!flags["--desktop"]) : undefined;
   if (reach instanceof Refused) throw reach;
+  if (reach === "inbox") requireLiveSettings(options);
   const origin = to.host === "codex" && !flags["--wait"] && from.id && from.host ? from.host + ":" + from.id : undefined;
   const supersedes = flags["--supersedes"]?.[0];
   if (supersedes) {

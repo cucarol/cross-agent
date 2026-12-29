@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { after, test } from "node:test";
+import { after, mock, test } from "node:test";
 import { randomUUID } from "node:crypto";
 import { spawnSync } from "node:child_process";
 import { appendFileSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
@@ -138,6 +138,37 @@ test("a Desktop session goes back to its own window after an interrupted turn, a
   assert.equal((await handback(s.id,"gui",false,()=>s,never)).reason,"unfinished");
 });
 
+test("an open request is confirmed only by the session running in Desktop, in its own profile", async () => {
+  const s = claude();
+  s.native.interface = "claude-desktop";
+  const second = join(home,".claude-other");
+  mkdirSync(join(second,"projects"),{recursive:true});
+  mkdirSync(join(second,"sessions"));
+  // Each look at the clock is a wait, so an unconfirmed request does not take its whole 30 seconds here.
+  mock.timers.enable({apis:["Date"],now:Date.now()});
+  const clock = setInterval(()=>mock.timers.tick(10_000),50);
+  try {
+    for (const [folder,entrypoint,state] of [[sessions,"claude-desktop","attached"],[join(second,"sessions"),"claude-desktop","requested"],[sessions,"cli","requested"]]) {
+      const record = join(folder,process.pid+".json");
+      const open = ()=>{ writeFileSync(record,JSON.stringify({pid:process.pid,sessionId:s.id,entrypoint,cwd:home,status:"idle",messagingSocketPath:"inbox"})); return Promise.resolve(true); };
+      assert.equal((await handback(s.id,"gui",true,()=>s,open)).state,state,entrypoint);
+      rmSync(record);
+    }
+    // A request that never answers is reported, and nothing ends it.
+    assert.equal((await handback(s.id,"gui",true,()=>s,()=>new Promise(()=>{}))).state,"unknown");
+  } finally { clearInterval(clock); mock.timers.reset(); }
+});
+
+test("Codex Desktop can reopen its own thread after a turn it was closed in, and another program's still has to finish", async () => {
+  const s = codex();
+  writeFileSync(s.native.rollout_path,line({type:"event_msg",payload:{type:"task_started"}}));
+  s.state = "busy";
+  assert.equal((await handback(s.id,"gui",false,()=>s,never)).reason,"active");
+  s.native.originator = "Codex Desktop";
+  assert.equal((await handback(s.id,"gui",false,()=>s,never)).state,"ready");
+  assert.equal((await handback(s.id,"cli",false,()=>s,never)).reason,"active");
+});
+
 test("preview and manual routes never open a client or create a conversation", async () => {
   const s = claude();
   assert.equal((await handback(s.id,"gui",false,()=>s,never)).state,"ready");
@@ -188,12 +219,12 @@ test("opening shares the writer ticket, never queues a delayed open and does not
     assert.equal(target.id,s.id);
     assert.equal(hasTurn(s.id),true);
     calls++;
-    return true;
+    return Promise.resolve(true);
   });
   assert.equal(result.state,"requested");
   assert.equal(calls,1);
   assert.equal(hasTurn(s.id),false);
-  assert.equal((await handback(s.id,"gui",true,()=>s,()=>false)).state,"unknown");
+  assert.equal((await handback(s.id,"gui",true,()=>s,()=>Promise.resolve(false))).state,"unknown");
   assert.equal(hasTurn(s.id),false);
   claimOutcome(randomUUID(),{state:"pending",host:"codex",to:s.id,pid:process.pid,sender:true});
   assert.equal((await handback(s.id,"gui",true,()=>s,never)).state,"blocked");

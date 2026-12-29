@@ -5,11 +5,11 @@ import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
 import { agyExe } from "./agy.ts";
-import { agentEnv } from "./agent-env.ts";
-import { claudeExe, profileHome, headlessEnv, newClaudeObserver } from "./claude.ts";
+import { claudeExe, profileHome, newClaudeObserver } from "./claude.ts";
 import { parseClaudeEffort, parseClaudeModel, streamAssistant } from "./claude-settings.ts";
 import { codexCommand } from "./codex-server.ts";
 import { checkChoice, withDefault } from "./defaults.ts";
+import { seatEnv } from "./models.ts";
 import { claimOutcome, messageIdPattern, readOutcome, recordOutcome, type Step } from "./store.ts";
 import { launchSummary, receiptFacts } from "./receipt-facts.ts";
 import { takeTurn } from "./turns.ts";
@@ -18,7 +18,7 @@ import { type Host, Refused } from "./types.ts";
 export const startUsage = `  cross-agent start <claude-code|codex|agy> --folder <path> --via cli [--model <id>] [--effort <level>]
       [--profile <Claude profile>] [--name <Claude name>] [--id <uuid>] [--wait <seconds>] [--json] <brief|->
       Starts one new background conversation. Use status with the message id, send with the session id.
-      Without --model, the person's saved default applies, then the host's own settings.
+      Without --model, the person's saved default for that host or Claude profile applies, then the host's own settings.
       Without --wait, return when the host names the session. --wait 0 returns immediately.`;
 
 type Launch = NonNullable<Step["launch"]>;
@@ -55,9 +55,7 @@ export function parseStart(args: string[]): Job & { id: string; wait?: number } 
 export function planStart({ host, launch: { model, effort, profile, name }, text }: Job): Program {
   const modelArgs = model ? ["--model", model] : [];
   const flags = [...modelArgs, ...effort ? ["--effort", effort] : []];
-  const env = host === "claude-code" ? headlessEnv(profileHome(profile)) : agentEnv();
-  for (const key of ["CODEX_THREAD_ID", "CODEX_INTERNAL_ORIGINATOR_OVERRIDE", "CLAUDE_CODE_SESSION_ID", "CLAUDE_CODE_MESSAGING_SOCKET",
-    "CLAUDE_CODE_ENTRYPOINT", "CLAUDECODE", "ANTIGRAVITY_CONVERSATION_ID", "ANTIGRAVITY_PROJECT_ID"]) delete env[key];
+  const env = seatEnv({ host, profile });
   if (host === "codex") {
     const [file, args] = codexCommand(["exec", "--json", "--skip-git-repo-check", ...modelArgs,
       ...effort ? ["-c", 'model_reasoning_effort="' + effort + '"'] : [], "-"]);
@@ -207,7 +205,7 @@ const digest = (host: Host, { defaults, ...launch }: Launch, text: string) =>
   createHash("sha256").update(JSON.stringify([host, { ...launch, ...Object.fromEntries((defaults ?? []).map(k => [k, undefined])) }, text])).digest("hex");
 
 function resolved(host: Host, launch: Launch): Launch {
-  const choice = withDefault(host, launch);
+  const choice = withDefault({ host, profile: launch.profile }, launch);
   const defaults = (["model", "effort"] as const).filter(k => choice[k] !== launch[k]);
   return defaults.length ? { ...launch, model: choice.model, effort: choice.effort, defaults } : launch;
 }

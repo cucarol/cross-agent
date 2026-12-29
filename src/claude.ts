@@ -5,24 +5,25 @@ import { connect } from "node:net";
 import { homedir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
-import { agentEnv } from "./agent-env.ts";
+import { agentEnv, callerSignsInToClaude } from "./agent-env.ts";
 import { advanceThroughCompleteLines, answerFromEntry, type ClaudeOwner, type Receipt, type TranscriptCursor } from "./answers.ts";
 import { desktopSessions, type DesktopSessions } from "./claude-desktop.ts";
-import { background, claudeInterface, type Foreground, lastForeground } from "./claude-route.ts";
-import { sessionList, surface } from "./session-list.ts";
+import { background, claudeInterface, lastUse, surface, type Use } from "./route.ts";
+import { sessionList } from "./session-list.ts";
 import type { TurnTimes } from "./turn-result.ts";
 import { claudeRunArgs, claudeRunObserver, readClaudeForegroundOptions, resolveClaudeRunOptions, type ClaudeRunOptions } from "./claude-settings.ts";
 import { type Outgoing, Refused, type SendResult, type Session, UnconfirmedDelivery } from "./types.ts";
 import { replaceFile, type Step } from "./store.ts";
 
 const defaultHome = join(homedir(), ".claude");
+const callerHome = () => process.env.CLAUDE_CONFIG_DIR || defaultHome;
 const samePath = (p: string) => (process.platform === "win32" ? resolve(p).toLowerCase() : resolve(p));
 
 // Each Claude account keeps its sessions in its own config folder: ~/.claude, or another one set with
 // CLAUDE_CONFIG_DIR, conventionally ~/.claude-<name>. Every such folder is read, so a session started
 // under another account can be listed and reached too.
 function claudeHomes(): string[] {
-  const homes = [process.env.CLAUDE_CONFIG_DIR ?? defaultHome, defaultHome];
+  const homes = [callerHome(), defaultHome];
   try {
     for (const n of readdirSync(homedir())) if (n.startsWith(".claude-")) homes.push(join(homedir(), n));
   } catch {}
@@ -45,11 +46,19 @@ export function localProfiles() {
 }
 
 export function profileHome(profile?: string): string {
-  if (profile === undefined) return process.env.CLAUDE_CONFIG_DIR || defaultHome;
+  if (profile === undefined) return callerHome();
   if (profile === "default") return defaultHome;
   const matches = localProfiles().filter(p => p.name === profile);
   if (!profile || matches.length !== 1) throw new Refused("Choose an existing Claude profile, or default.", "unknown-profile");
   return matches[0].dir;
+}
+
+// The profile of a run that names none. Absent when the caller's environment signs in as somebody else, or when
+// the caller's folder has no profile name.
+export function callerProfile(): string | undefined {
+  if (callerSignsInToClaude()) return;
+  const home = samePath(callerHome());
+  return home === samePath(defaultHome) ? "default" : localProfiles().find((p) => samePath(p.dir) === home)?.name;
 }
 
 type Record = ClaudeOwner & {
@@ -106,7 +115,7 @@ export function readRecord(sessionId: string, owner?: ClaudeOwner): Record | und
   return records.length === 1 && only.messagingSocketPath ? only : undefined;
 }
 
-type TranscriptInfo = { title?: string; cwd?: string; permissionMode?: string; lastEntrypoint?: string | null; foreground?: Foreground | null };
+type TranscriptInfo = { title?: string; cwd?: string; permissionMode?: string; lastUse?: Use | null };
 
 // Listing reads every recent transcript, so what each one holds is kept until the file changes.
 const cacheFile = join(homedir(), ".cross-agent", "transcripts.json");
@@ -123,7 +132,7 @@ function transcriptInfo(file: string): TranscriptInfo {
   }
   const { size, mtimeMs } = statSync(file);
   const hit = cache[file];
-  if (hit && hit.size === size && hit.mtime === mtimeMs && "foreground" in hit.info) return hit.info;
+  if (hit && hit.size === size && hit.mtime === mtimeMs && "lastUse" in hit.info) return hit.info;
   const info = readTranscriptInfo(file, size);
   cache[file] = { size, mtime: mtimeMs, info };
   cacheChanged = true;
@@ -141,7 +150,7 @@ function saveCache() {
   } catch {}
 }
 
-// Transcripts grow to gigabytes, so all but the last foreground row comes from their first 256 KB and last 1 MB.
+// Transcripts grow to gigabytes, so all but the last use comes from their first 256 KB and last 1 MB.
 function readTranscriptInfo(file: string, size: number): TranscriptInfo {
   const fd = openSync(file, "r");
   const read = (start: number, len: number) => {
@@ -152,14 +161,13 @@ function readTranscriptInfo(file: string, size: number): TranscriptInfo {
   const headLen = Math.min(size, 256 * 1024);
   const tailLen = Math.min(size - headLen, 1024 * 1024);
   const lines = [...read(0, headLen), ...(tailLen > 0 ? read(size - tailLen, tailLen) : [])];
-  const info: TranscriptInfo = { lastEntrypoint: null, foreground: lastForeground(fd, size) };
+  const info: TranscriptInfo = { lastUse: lastUse(fd, size) };
   closeSync(fd);
   // Parsing every line took a second and a half over a hundred transcripts, so lines are parsed from the end, and only while a field is still missing.
-  for (let i = lines.length - 1; i >= 0 && !(info.title && info.cwd && info.permissionMode && info.lastEntrypoint); i--) {
+  for (let i = lines.length - 1; i >= 0 && !(info.title && info.cwd && info.permissionMode); i--) {
     const line = lines[i];
     if (!line.startsWith("{")) continue;
     const wants =
-      (!info.lastEntrypoint && line.includes('"entrypoint"')) ||
       (!info.title && line.includes('"custom-title"')) ||
       (!info.cwd && line.includes('"cwd"')) ||
       (!info.permissionMode && line.includes('"permissionMode"'));
@@ -170,7 +178,6 @@ function readTranscriptInfo(file: string, size: number): TranscriptInfo {
     } catch {
       continue;
     }
-    if (!info.lastEntrypoint && !j.isSidechain && typeof j.entrypoint === "string") info.lastEntrypoint = j.entrypoint;
     if (!info.title && j.type === "custom-title" && j.customTitle) info.title = j.customTitle;
     if (!info.cwd && typeof j.cwd === "string") info.cwd = j.cwd;
     if (!info.permissionMode && j.type === "user" && typeof j.permissionMode === "string") info.permissionMode = j.permissionMode;
@@ -247,7 +254,7 @@ function waitingFor(reason: unknown): Session["attention"] {
 }
 
 function userInterface(t: Transcript, desktop: DesktopSessions): string | undefined {
-  return claudeInterface(transcriptInfo(t.file), t.copied ? undefined : desktop.focusedAt.get(t.sessionId));
+  return claudeInterface(transcriptInfo(t.file).lastUse, t.copied ? undefined : desktop.focusedAt.get(t.sessionId));
 }
 
 function runningSession(r: Record, all: Transcript[], desktop: DesktopSessions): Session {
@@ -673,11 +680,12 @@ export function claudeExe(): string | undefined {
   return bundled && existsSync(bundled) ? bundled : undefined;
 }
 
-// The headless run starts from a session's process, which marks itself as running in Claude Code.
-// It runs under the account whose folder holds the session; the default folder is left unset, as Claude Code expects.
-export function headlessEnv(configDir: string): NodeJS.ProcessEnv {
-  const env = agentEnv();
-  for (const k of ["CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CONFIG_DIR"]) delete env[k];
+// The environment for Claude in one profile's folder. The caller's own sign-in counts only in the folder the caller
+// works in, when nobody named a profile. Anywhere else that folder's login answers alone, so no account stands in
+// for another. The default folder is left unset, as Claude Code expects.
+export function claudeEnv(configDir: string, named = false): NodeJS.ProcessEnv {
+  const env = agentEnv("claude-code", !named && samePath(configDir) === samePath(callerHome()));
+  delete env.CLAUDE_CONFIG_DIR;
   if (samePath(configDir) !== samePath(defaultHome)) env.CLAUDE_CONFIG_DIR = configDir;
   return env;
 }
@@ -685,7 +693,7 @@ export function headlessEnv(configDir: string): NodeJS.ProcessEnv {
 // `claude auth status` prints JSON and exits 1 when not logged in.
 export function claudeLogin(exe: string, configDir: string, timeoutMs: number): Promise<"in" | "out" | "no answer"> {
   return new Promise((resolve) => {
-    const options = { windowsHide: true, timeout: timeoutMs, env: headlessEnv(configDir) };
+    const options = { windowsHide: true, timeout: timeoutMs, env: claudeEnv(configDir) };
     const child = execFile(exe, ["auth", "status"], options, (error, stdout) => {
       if (error?.killed) return resolve("no answer");
       try {
@@ -709,7 +717,7 @@ export async function deliverClaudeHeadless(
   const foreground = readClaudeForegroundOptions(native.transcript, to.id);
   const requested = resolveClaudeRunOptions(options, foreground, native.desktop);
   const observer = claudeRunObserver(native.transcript, fileSize(native.transcript), to.id);
-  const env = headlessEnv(native.configDir);
+  const env = claudeEnv(native.configDir);
   delete env.CLAUDE_CODE_EFFORT_LEVEL;
   delete env.ANTHROPIC_MODEL;
   if (liveRecords().some(r => r.sessionId === to.id))

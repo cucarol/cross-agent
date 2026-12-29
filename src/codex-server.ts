@@ -42,7 +42,7 @@ async function withServer<T>(use: (rpc: Rpc) => Promise<T>, cwd?: string): Promi
     "app-server", "--listen", "stdio://", "--disable", "plugins", "--disable", "apps",
     ...(cwd ? ["-c", "features.multi_agent=false", "-c", "features.multi_agent_v2=false", "-c", "features.goals=false"] : []),
   ]);
-  const child = spawn(cmd, args, { cwd, windowsHide: true, env: agentEnv(), stdio: ["pipe", "pipe", "ignore"] });
+  const child = spawn(cmd, args, { cwd, windowsHide: true, env: agentEnv("codex"), stdio: ["pipe", "pipe", "ignore"] });
   const lines = createInterface({ input: child.stdout });
   const input = lines[Symbol.asyncIterator]();
   const send = (message: object) => child.stdin.write(JSON.stringify(message) + "\n");

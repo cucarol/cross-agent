@@ -76,11 +76,11 @@ const masks = [
 
 test("a chosen Claude profile answers with its own login, whatever signs the caller in", async () => {
   for (const [, extra] of [["none", {}], ...masks]) {
-    environment({ ...extra, ANTHROPIC_MODEL: "kept", HTTPS_PROXY: "http://kept" });
+    environment({ ...extra, ANTHROPIC_MODEL: "callers", HTTPS_PROXY: "http://kept" });
     for (const [profile, remaining] of [["default", 90], ["two", 80]]) {
       const { answer, started } = await ask("quota", "claude-code", profile);
       assert.deepEqual([answer.state, answer.profile, left(answer), "credential" in answer], ["read", profile, remaining, false]);
-      assert.deepEqual(started, { host: "claude-code", secrets: [], model: "kept", proxy: "http://kept" });
+      assert.deepEqual(started, { host: "claude-code", secrets: [], proxy: "http://kept" });
       const { answer: models } = await ask("models", "claude-code", profile);
       assert.deepEqual([models.state, models.profile, models.signedIn, "credential" in models], ["listed", profile, true, false]);
     }
@@ -125,6 +125,7 @@ test("each host is started with its own credentials and none that belong to anot
     for (const kind of ["quota", "models"]) assert.deepEqual((await ask(kind, host)).started.secrets.sort(), expected, `${host} ${kind}`);
     assert.deepEqual(plan(host), expected, host + " start");
   }
+  Object.assign(process.env, { ANTHROPIC_MODEL: "SECRET", ANTHROPIC_DEFAULT_OPUS_MODEL: "SECRET", CLAUDE_CODE_EFFORT_LEVEL: "SECRET" });
   for (const profile of ["default", "two"]) assert.deepEqual(plan("claude-code", "--profile", profile), ["AWS_SECRET_ACCESS_KEY"]);
 });
 

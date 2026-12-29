@@ -11,7 +11,8 @@ import { takeTurn } from "./turns.ts";
 import { locked } from "./file-lock.ts";
 import { Refused, type Session, UnconfirmedDelivery } from "./types.ts";
 import { readOutcome, type Queued, type Step } from "./store.ts";
-import { sessionList, surface } from "./session-list.ts";
+import { notOpen, surface } from "./route.ts";
+import { sessionList } from "./session-list.ts";
 
 const listedSources = ["vscode", "cli", "exec", "appServer"];
 
@@ -125,7 +126,7 @@ function legacyQueue(threadId: string, text: string): Promise<string> {
   return new Promise((resolve, reject) => {
     const [cmd, args] = codexCommand(["queue", "--thread", threadId, "--message", text]);
     // An open stdin pipe can keep `codex queue` waiting, so it gets none.
-    const child = spawn(cmd, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: agentEnv() });
+    const child = spawn(cmd, args, { windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: agentEnv("codex") });
     let out = "";
     let err = "";
     child.stdout.on("data", (d) => {
@@ -193,7 +194,7 @@ async function runHeadless(
   );
   try {
     if (!permit()) return "skipped";
-    const child = spawn(cmd, args, { cwd: plainPath(t.cwd), windowsHide: true, stdio: ["pipe", "pipe", "pipe"], env: agentEnv() });
+    const child = spawn(cmd, args, { cwd: plainPath(t.cwd), windowsHide: true, stdio: ["pipe", "pipe", "pipe"], env: agentEnv("codex") });
     child.stdin.on("error", () => {}); // The host may close input as it refuses the run.
     child.stdin.end(job.text);
     let err = "";
@@ -240,7 +241,7 @@ export function servesHome(commandLine: string, home: string, platform = process
   return false;
 }
 
-function desktopAppRunning(): boolean {
+export function desktopAppRunning(): boolean {
   const r =
     process.platform === "win32"
       ? spawnSync("powershell.exe", ["-NoProfile", "-NonInteractive", "-Command", "Get-CimInstance Win32_Process -Filter \"Name='codex.exe'\" | ForEach-Object { $_.CommandLine }"], { encoding: "utf8", windowsHide: true, timeout: 15_000 })
@@ -252,8 +253,8 @@ function desktopAppRunning(): boolean {
 
 function wakeDesktopApp(threadId: string): void {
   const url = `codex://threads/wake/${threadId}`;
-  if (process.platform === "win32") spawnSync("cmd.exe", ["/d", "/c", "start", '""', url], { windowsHide: true, windowsVerbatimArguments: true, env: agentEnv() });
-  else spawnSync("open", ["-g", url], { env: agentEnv() });
+  if (process.platform === "win32") spawnSync("cmd.exe", ["/d", "/c", "start", '""', url], { windowsHide: true, windowsVerbatimArguments: true, env: agentEnv("codex") });
+  else spawnSync("open", ["-g", url], { env: agentEnv("codex") });
 }
 
 // Runs detached from the sender. A thread from a terminal or a background run gets a headless
@@ -275,9 +276,7 @@ export async function deliverCodex(job: CodexJob, status: (s: Step) => void, log
     const result = await runHeadless(t, job, status, log, permit);
     if (result !== "held") return result;
   } else if (!app && !locked(join(codexHome, "thread-writer-locks", `${t.id}.lock`))) {
-    throw from === "gui"
-      ? new Refused(`Codex thread ${t.id} belongs to Codex Desktop, which is not running. Nothing was sent or started. Ask the user to open Codex Desktop, then send again.`, "desktop-app")
-      : new Refused(`Codex thread ${t.id} does not show whether it belongs to Codex Desktop or a terminal, and no program is seen to have it open. Nothing was sent or started. Ask the user to open it where they use it, then send again.`, "interface-unknown");
+    throw notOpen(t.session);
   }
   const offset = statSync(plainPath(t.rollout_path), { throwIfNoEntry: false })?.size ?? 0;
   const queue = await addQueued(job, { rollout: t.rollout_path, offset }, permit);

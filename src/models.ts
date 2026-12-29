@@ -1,9 +1,9 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { homedir } from "node:os";
 import { createInterface } from "node:readline";
-import { agentEnv, withoutSignIns } from "./agent-env.ts";
+import { agentEnv } from "./agent-env.ts";
 import { agyExe } from "./agy.ts";
-import { claudeExe, headlessEnv, profileHome, localProfiles } from "./claude.ts";
+import { callerProfile, claudeEnv, claudeExe, localProfiles, profileHome } from "./claude.ts";
 import { codexCommand } from "./codex-server.ts";
 import type { Host } from "./types.ts";
 
@@ -21,7 +21,7 @@ export type Model = {
 };
 
 export type SignIn = {
-  // The Claude profile whose login answered. Without a chosen one, absent when a credential or an inherited folder took its place.
+  // The Claude profile whose login answered. Without a chosen one, absent when a credential took its place.
   profile?: string;
   // What signed the host in when it was not its own login, such as ANTHROPIC_API_KEY. Never the value.
   credential?: string;
@@ -224,6 +224,16 @@ const menu = "This is the host's own menu. It does not show that a model will ru
 export const hostLabels: Record<Host, string> = { codex: "Codex", "claude-code": "Claude Code", agy: "Antigravity" };
 export const allHosts = Object.keys(hostLabels) as Host[];
 
+// What keeps a login, settings and plugins of its own: a host, and for Claude Code each profile.
+export type Seat = { host: Host; profile?: string };
+export const seatName = ({ host, profile }: Seat) => hostLabels[host] + (profile ? ` (${profile})` : "");
+// A profile with no sessions yet is not among the local ones.
+export const allSeats = () => allHosts.flatMap((host): Seat[] => host !== "claude-code" ? [{ host }]
+  : [...new Set(["default", ...localProfiles().map((p) => p.name)])].map((profile) => ({ host, profile })));
+
+// A named Claude profile answers with its own login. Without one the host signs in as it would for the caller.
+export const seatEnv = ({ host, profile }: Seat) => host === "claude-code" ? claudeEnv(profileHome(profile), profile !== undefined) : agentEnv(host);
+
 export function signInNote({ credential, profile, profiles }: SignIn & { profiles?: string[] }): string | undefined {
   if (credential) return `signed in by ${credential}, not its own login${profiles && !profile ? ". Use --profile default to ask with that login" : ""}`;
 }
@@ -242,15 +252,12 @@ const launchFor = (host: Host, agyArgs: string[]) => hostCommand(host, {
 }[host]);
 
 // Asks the installed host itself, without a prompt. Throws Unanswered when it gives no answer.
-// A chosen Claude profile answers with its own login. Without one the host signs in as it would for the caller.
 export async function askHost<T extends object & { credential?: string }>(host: Host, agyArgs: string[], ask: (host: Running) => Promise<T>, { timeoutMs = 30_000, launch, profile }: Options) {
   const command = launch ?? launchFor(host, agyArgs);
   if (!command) throw new Unanswered("not-installed", "The host's command line is not installed.");
-  const claude = host === "claude-code";
-  const env = withoutSignIns(claude ? headlessEnv(profileHome(profile)) : agentEnv(), allHosts.filter((h) => h !== host || (claude && profile)));
-  const answer = await withHost(command, env, timeoutMs, ask);
-  if (!claude) return answer;
-  return { ...answer, profiles: localProfiles().map(p => p.name), profile: profile ?? (process.env.CLAUDE_CONFIG_DIR || answer.credential ? undefined : "default") };
+  const answer = await withHost(command, seatEnv({ host, profile }), timeoutMs, ask);
+  if (host !== "claude-code") return answer;
+  return { ...answer, profiles: localProfiles().map(p => p.name), profile: profile ?? (answer.credential ? undefined : callerProfile()) };
 }
 
 const hosts: Record<Host, { source: string; limits: string[]; ask: (host: Running) => Promise<Listed> }> = {

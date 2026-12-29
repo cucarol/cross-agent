@@ -8,7 +8,7 @@ This page lists the commands and options of `cross-agent`. If cross-agent is on 
 
 Read the installed hosts' model menus without sending a prompt. Omit the host to ask all three. With `claude-code`, `--profile default` selects `~/.claude`, and `--profile <name>` selects an existing `~/.claude-<name>` profile. Otherwise Claude uses the caller's configuration.
 
-`models` and `quota` start each host without the credentials that belong to another host. A chosen Claude profile answers with its own login: credentials, provider switches and base URLs in the caller's environment are left out. Without `--profile` they still count, as they do when you run `claude -p`. Then `credential` names what signed the host in, such as `ANTHROPIC_API_KEY`, and `profile` is absent. For Codex, `credential` appears when `CODEX_ACCESS_TOKEN` is set. Cloud credentials such as `AWS_*` still reach every host.
+Every command starts a host without the credentials that belong to another host. A Claude profile that you name, or that holds the conversation you continue, answers with its own login: credentials, provider switches, base URLs and model settings in the caller's environment are left out. They count only in the profile the caller works in when you name none, as they do when you run `claude -p`. Then `credential` in `models` and `quota` names what signed the host in, such as `ANTHROPIC_API_KEY`, and `profile` is absent. For Codex, `credential` appears when `CODEX_ACCESS_TOKEN` is set. Cloud credentials such as `AWS_*` still reach every host.
 
 JSON includes the query time and a result per host. Each result names its source and state. Claude's `profiles` lists local profile names, including profiles whose sign-in status is unknown. A listed model has an `id`, with a display name, alias target, effort levels and defaults when reported. An omitted field means unknown. The host can list models it will refuse to run. Exit 0 means all installed hosts answered and at least one was installed. Exit 1 means no host was found or an installed host could not list models. Invalid arguments exit 2.
 
@@ -28,12 +28,14 @@ Exit 0 means at least one CLI is installed and each installed CLI returned `read
 
 Checks the original conversation without sending a prompt. The default is a desktop preview. Add `--open` to request the existing Codex thread or resume the finished Claude session in Desktop. Use `--via cli` without `--open` for a command to run in the original project and profile. Antigravity's terminal and app histories are separate.
 
-An open request takes the same exclusive turn as background work or returns immediately. It never schedules a delayed window or removes queued messages. A running writer, an ambiguous session, a pending Codex queue or a missing end record can prevent handback.
+For Claude, `--open` runs `claude --desktop --resume` with the profile's own login, in a terminal that is not shown because the command requires one. It then waits up to 30 seconds for the session to run in Desktop. For Codex it waits for the app to start. A request that takes longer is left alone and reported as `unknown`. Desktop comes to the front, so no other command opens it.
+
+An open request takes the same exclusive turn as background work or returns immediately. It never schedules a delayed window or removes queued messages. A running writer, an ambiguous session, a pending Codex queue or a missing end record can prevent handback. A conversation that already belongs to Claude Desktop or Codex Desktop needs no end record, because it returns to its own app.
 
 | State | Meaning | Exit |
 |---|---|---|
 | `ready` | The check passed. No window opened. | 0 |
-| `requested` | The app received an open request. The visible chat is unverified. | 0 |
+| `requested` | The open request was accepted, and for Codex the app is running. The visible chat is unverified. | 0 |
 | `attached` | A live Claude Desktop record matches the session and profile. | 0 |
 | `blocked` | The check failed. See `detail` and `reason`. | 1 |
 | `manual` | Use the original app or the supplied terminal command. | 3 |
@@ -48,7 +50,7 @@ cross-agent start <claude-code|codex|agy> --folder <path> --via cli [--model <id
     [--profile <Claude profile>] [--name <Claude name>] [--id <uuid>] [--wait <seconds>] [--json] <brief|->
 ```
 
-Start a new CLI session in an existing folder. Use `-` to read the brief from stdin. The host receives the brief on stdin and applies its own permissions. The optional model and effort go to that host. Without `--model`, the [saved default](#defaults) applies, then the host's own settings. Only Claude takes a profile or a session name. Use the same profile for discovery and launch.
+Start a new CLI session in an existing folder. Use `-` to read the brief from stdin. The host receives the brief on stdin and applies its own permissions. The optional model and effort go to that host. Without `--model`, the [saved default](#defaults) of that host or Claude profile applies, then the host's own settings. Only Claude takes a profile or a session name. Without `--profile`, Claude starts in the profile the caller works in. Use the same profile for discovery and launch.
 
 The **messageId** tracks the start in `status`. The **to** field names the new session once its host identifies it. Use that id in `send` or a room. The `launch` object gives the request. Its `defaults` field names the settings that came from the saved default. Only settings observed during the turn appear in `launch.effective`. The first answer appears in `answer` when available. A finished turn alone does not prove work completed.
 
@@ -60,11 +62,11 @@ The CLI never substitutes a background task for a desktop chat. Use a native new
 
 ```text
 cross-agent defaults [--json]
-cross-agent defaults <claude-code|codex|agy> [--model <id>] [--effort <level>] [--unlisted] [--json]
-cross-agent defaults <claude-code|codex|agy> --clear [--json]
+cross-agent defaults <codex|agy|claude-code --profile <Claude profile>> [--model <id>] [--effort <level>] [--unlisted] [--json]
+cross-agent defaults <codex|agy|claude-code --profile <Claude profile>> --clear [--json]
 ```
 
-The first form shows the model and effort that `start` uses when you name none. The second form saves the choice for one host and replaces the earlier one. The third form removes it.
+The first form shows the model and effort that `start` uses when you name none. The second form saves the choice for one host or one Claude profile and replaces the earlier one. The third form removes it. Nothing is saved until you choose.
 
 | Flags on `start` | Model | Effort |
 |---|---|---|
@@ -73,11 +75,11 @@ The first form shows the model and effort that `start` uses when you name none. 
 | `--model` | the flag | the host's own, because the saved effort was chosen for another model |
 | both | the flag | the flag |
 
-A setting that is not saved stays with the host. A saved setting goes to the host as a flag, so it comes before the host's own settings file. One choice covers every Claude profile. `send` and existing conversations do not use it.
+A setting that is not saved stays with the host. A saved setting goes to the host as a flag, so it comes before the host's own settings file. Each Claude profile has its own choice, and none applies to another. A Claude start that a credential in the caller's environment signs in uses no saved choice. `send` and existing conversations do not use it either.
 
-To save a choice, cross-agent asks the host for its [model list](#models) and refuses a model or effort that is not in it. `--unlisted` skips this check for an exact id you know. `start` does not check the list again. The host then reports a model that it no longer runs.
+To save a choice, cross-agent asks the host, or that Claude profile, for its [model list](#models) and refuses a model or effort that is not in it. `--unlisted` skips this check for an exact id you know. `start` does not check the list again. The host then reports a model that it no longer runs.
 
-The choices are in `~/.cross-agent/defaults/<host>.json`. If `start` cannot read the file, it starts nothing and exits 2. Exit 0 means the choice was shown, saved, or removed. Exit 1 means the host did not list it. Invalid arguments exit 2.
+The choices are in `~/.cross-agent/defaults/`, as `<host>.json` or `claude-code.<profile>.json`. In JSON, `defaults` has one entry for each host and Claude profile. If `start` cannot read the file, it starts nothing and exits 2. Exit 0 means the choice was shown, saved, or removed. Exit 1 means the host did not list it. Invalid arguments exit 2.
 
 ## setup
 
@@ -113,7 +115,7 @@ Exit 0 means that every installed host answered, or that the install is `done` o
 3. The 15 most recently active Codex threads.
 4. The 15 most recently active Antigravity conversations, from the agy terminal and the Antigravity app together.
 
-Claude Code sessions come from every Claude account on the computer: `~/.claude`, the folder in `CLAUDE_CONFIG_DIR`, and each `~/.claude-<name>` folder. A stopped session's `native.configDir` names its account's folder. `send` runs a message to a stopped terminal or background session with the Claude CLI, logged in to that account. A stopped session of the Claude desktop app takes a message only after you open it in the app.
+Claude Code sessions come from every Claude account on the computer: `~/.claude`, the folder in `CLAUDE_CONFIG_DIR`, and each `~/.claude-<name>` folder. A stopped session's `native.configDir` names its account's folder. `send` runs a message to a stopped terminal or background session with the Claude CLI, logged in to that account. A stopped session of the Claude desktop app takes a message only once it is open there again.
 
 An Antigravity conversation's `native.store` is `cli` for a conversation of the agy terminal and `app` for a conversation of the Antigravity app.
 
@@ -171,7 +173,7 @@ The `state` field has these values:
 | `--as <name>` | Sends as a program called `<name>`, with no session. |
 | `--reply <line>` | Ends the message with `<line>` in place of the default reply line. |
 | `--no-reply` | Ends the message with no reply line. |
-| `--desktop` | Send only to a single open Claude Desktop inbox. No background session starts. |
+| `--desktop` | Send only to a single open Claude Desktop inbox. No background session starts and no window opens. A Desktop conversation gets the same answer as without the option. |
 | `--model <model>` | Request this model for a stopped Claude session whose `surface` is `cli`. |
 | `--effort <level>` | Request `low`, `medium`, `high`, `xhigh`, or `max` for such a session. The model and account determine which levels are available. |
 | `--work` | Ask for a [work report](#work) in a visible conversation. Requires a sending session. Incompatible with `--as`, `--event`, `--reply`, `--no-reply` and `--wait`. |
@@ -214,7 +216,7 @@ cross-agent send <id> --model opus --effort xhigh --json "Review this build."
 |---|---|
 | `claude-overlap` | Multiple processes have the same conversation open. Wait for one writer, then check which work that conversation can see. |
 | `ambiguous-session` | The id matches different sessions or profiles. Verify the recipient before sending. |
-| `claude-desktop-required` | The conversation has no active Desktop receiver. |
+| `claude-desktop-required` | `--desktop` was given for a conversation that is not in Claude Desktop. |
 | `claude-live-settings` | The session is already running. Set the model and effort there. |
 | `claude-opened` | A process opened the session during the final launch check. Check the current receiver. |
 
@@ -243,9 +245,9 @@ A receiver that finished the work before delivery can [acknowledge that key](#in
 | `claude-missing` | The Claude Code session is stopped and the Claude CLI is not installed. |
 | `claude-no-answer` | The Claude Code session is stopped and `claude auth status` did not answer in time. |
 | `claude-signed-out` | The Claude Code session is stopped and the Claude CLI is not logged in to its account. |
-| `desktop-app` | The conversation belongs to Claude Desktop and is not running there, or to Codex Desktop, which is closed. Open it there, then send again. |
-| `interface-unknown` | The host's records do not place the conversation in Desktop, a terminal or the background. Open it where you use it, then send again. |
-| `claude-background` | A background run has a Claude session open that belongs to Desktop or another client. Wait for the run to end, open the session there, then send again. |
+| `desktop-app` | The conversation belongs to Claude Desktop or Codex Desktop, which does not have it open. Reopen it with [`handback --open`](#handback), then send again. |
+| `interface-unknown` | The host's records do not place the conversation in Desktop, a terminal or the background, and none is seen to have it open. Open it where you use it, then send again. |
+| `claude-background` | A background run has a Claude session open that belongs to Desktop or another client. Opening it now would give it two writers. Wait for the run to end, then send again. |
 
 ## work
 

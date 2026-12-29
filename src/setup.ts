@@ -2,10 +2,10 @@ import { spawnSync } from "node:child_process";
 import { readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
-import { agentEnv, withoutSignIns } from "./agent-env.ts";
+import { agentEnv } from "./agent-env.ts";
 import { agyAppRunning } from "./agy.ts";
-import { headlessEnv, localProfiles, profileHome } from "./claude.ts";
-import { allHosts, askHost, hostCommand, hostLabels, printed, readHostArgs, text, unclear, Unanswered } from "./models.ts";
+import { claudeEnv, profileHome } from "./claude.ts";
+import { allSeats, askHost, hostCommand, printed, readHostArgs, type Seat, seatName, text, unclear, Unanswered } from "./models.ts";
 import type { Host } from "./types.ts";
 
 export const setupUsage = `  cross-agent setup [codex|claude-code|agy] [--profile <Claude profile>] [--json]
@@ -34,7 +34,6 @@ type Install = {
 type Next =
   | { action: "install" | "update"; from?: Source; commands: string[][] }
   | { action: "none" | "choose-source"; detail: string };
-type Seat = { host: Host; profile?: string };
 type Row = Seat & ({ state: "read"; installs: Install[] } | { state: Unanswered["state"]; detail: string });
 
 const afterwards: Record<Host, string> = {
@@ -153,7 +152,7 @@ const shown = ({ host, profile }: Seat, args: string[]) =>
 // The host's own words go to stderr. The person needs them when an install fails.
 function runCommands(seat: Seat, commands: string[][], command: typeof hostCommand): string | undefined {
   const { host, profile } = seat;
-  const env = withoutSignIns(host === "claude-code" ? headlessEnv(profileHome(profile)) : agentEnv(), allHosts);
+  const env = host === "claude-code" ? claudeEnv(profileHome(profile), true) : agentEnv(host, false);
   for (const args of commands) {
     const [file, all] = command(host, args)!;
     const r = spawnSync(file, all, { cwd: homedir(), env, windowsHide: true, timeout: 300_000, stdio: ["ignore", 2, 2] });
@@ -161,11 +160,9 @@ function runCommands(seat: Seat, commands: string[][], command: typeof hostComma
   }
 }
 
-const nameOf = ({ host, profile }: Seat) => hostLabels[host] + (profile ? ` (${profile})` : "");
-
 function print(row: Row, next?: Next) {
-  if (row.state !== "read") return console.log(`${nameOf(row)} · ${row.state} · ${row.detail}`);
-  console.log(`${nameOf(row)} · ${userWide(row.host, row.installs).length ? "installed" : row.installs.length ? "not installed for every project" : "missing"}`);
+  if (row.state !== "read") return console.log(`${seatName(row)} · ${row.state} · ${row.detail}`);
+  console.log(`${seatName(row)} · ${userWide(row.host, row.installs).length ? "installed" : row.installs.length ? "not installed for every project" : "missing"}`);
   for (const i of row.installs)
     console.log("  " + [i.id, i.version ?? "version not stated", i.source ?? "source not stated", i.scope, i.project, i.enabled === false && "turned off"].filter(Boolean).join(" · "));
   if (!next) return;
@@ -191,9 +188,7 @@ export async function setupCommand(args: string[], command: typeof hostCommand =
     from = realpathSync.native(from);
   }
 
-  // A profile with no sessions yet is not among the local ones.
-  const profiles = [...new Set(["default", ...localProfiles().map((p) => p.name)])];
-  const seats = allHosts.flatMap((host): Seat[] => host === "claude-code" ? profiles.map((name) => ({ host, profile: name })) : [{ host }]);
+  const seats = allSeats();
   const wanted = (s: Seat) => asked.includes(s.host) && (!profile || s.profile === profile);
   const readAll = (some: Seat[]) => Promise.all(some.map((seat) => readRow(seat, command)));
   const rows = await readAll(seats.filter(wanted));

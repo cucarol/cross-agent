@@ -19,12 +19,13 @@ Only the user can trust the Codex hooks. Never approve them, turn a plugin back 
 
 ## Choose the defaults
 
-1. Run `cross-agent defaults --json` and `cross-agent models --json`. If the user has several Claude profiles, also run `cross-agent models claude-code --profile <name> --json` for each one they start work in. One saved choice covers every profile, so say when a profile does not list a model.
-2. For each installed host, ask for a model. Offer the host's own settings first, then the current choice, then the listed ids. Claude's `default` row means the host's own settings, so leave it out.
-3. Ask for an effort from the `efforts` of that model. If the host states none, do not offer any.
-4. Show the old and new choice for every host. Ask the user to confirm them.
-5. Save each host that changed with `cross-agent defaults <host> [--model <id>] [--effort <level>]`. A setting you omit stays with the host. Use `cross-agent defaults <host> --clear` for the host's own settings.
+1. Run `cross-agent defaults --json`. It has one row for each host and Claude profile. Run `cross-agent models codex --json`, `cross-agent models agy --json` and `cross-agent models claude-code --profile <name> --json` for each Claude row. A profile's menu is only for that profile.
+2. If there are several Claude profiles, ask first whether one choice is for all of them or each gets its own. For one choice, offer only what every one of them lists.
+3. Ask for a model for each installed host. For Claude, ask once or once per profile, as the user chose. Offer the host's own settings first, then the current choice, then the listed ids. Claude's `default` row means the host's own settings, so leave it out.
+4. Ask for an effort from the `efforts` of that model. If the host states none, do not offer any.
+5. Show the old and new choice for every row. Ask the user to confirm them.
+6. Save each row that changed with `cross-agent defaults <host> [--profile <name>] [--model <id>] [--effort <level>]`. Claude needs `--profile`. A setting you omit stays with the host. Use `--clear` instead of the settings for the host's own.
 
-Offer only ids that the host listed or the user gave. If the command refuses an id because the host does not list it, say so. Add `--unlisted` only if the user gave that exact id and still wants it.
+Offer only ids that the host or profile listed or the user gave. If the command refuses an id because it is not listed, say so. Never save it for another profile instead. Add `--unlisted` only if the user gave that exact id and still wants it.
 
 End with the saved table. New conversations that cross-agent starts use it. A model named for one start wins. Existing conversations keep their settings.

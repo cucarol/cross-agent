@@ -87,7 +87,9 @@ before(() => {
   for (const dir of [programs, project, desktopRecords, codexHome, join(claudeHome, "sessions")]) mkdirSync(dir, { recursive: true });
   fakeProgram(programs, "claude", claude);
   // What the machine says is running, and the request that makes Codex Desktop load a thread.
-  fakeProgram(programs, windows ? "powershell" : "ps", `console.log(process.env.FAKE_APP ?? "");`);
+  fakeProgram(programs, windows ? "powershell" : "ps", `import { existsSync } from "node:fs";
+const { FAKE_APP = "", FAKE_APP_AFTER } = process.env;
+console.log(!FAKE_APP_AFTER || existsSync(FAKE_APP_AFTER) ? FAKE_APP : "");`);
   fakeProgram(programs, windows ? "cmd" : "open", logging + `log({ did: "wake", id: args.at(-1).split("/").at(-1) });`);
   const cli = windows ? join(env.APPDATA, "npm", "node_modules", "@openai", "codex", "bin") : programs;
   mkdirSync(cli, { recursive: true });
@@ -224,6 +226,32 @@ test("no way of asking runs a stopped Desktop conversation, and once it is open 
   assert.deepEqual(did(id), []);
 });
 
+test("asking for Desktop alone decides as any send does, and never makes a terminal conversation a Desktop one", async () => {
+  const send = async (id, ...flag) => {
+    const { code, out } = await run(["send", id, ...flag, "--as", "tester", "hello"]);
+    return [code, out.reason, out.detail];
+  };
+  const same = async (id, reason) => {
+    const strict = await send(id, "--desktop");
+    assert.equal(strict[1], reason);
+    assert.deepEqual(strict, await send(id));
+  };
+  const quiet = conversation(row("claude-desktop")), continued = conversation(row("claude-desktop"), row("sdk-cli"));
+  await same(quiet, "desktop-app");
+  await same(continued, "desktop-app");
+  const terminal = conversation(row("cli"));
+  assert.equal((await send(terminal, "--desktop"))[1], "claude-desktop-required");
+  for (const [id, entrypoint, check] of [
+    [continued, "sdk-cli", () => same(continued, "claude-background")],
+    [terminal, "cli", async () => assert.equal((await send(terminal, "--desktop"))[1], "claude-desktop-required")],
+    [quiet, "claude-desktop", async () => assert.equal((await send(quiet, "--desktop"))[0], 0)],
+  ]) {
+    const process = await running(id, entrypoint);
+    try { await check(); } finally { await process.close(); }
+  }
+  assert.deepEqual([quiet, continued, terminal].map((id) => did(id)), [[], [], []]);
+});
+
 test("a message that waited its turn checks again where the conversation is", async () => {
   const id = conversation(row("cli"));
   const turns = join(home, ".cross-agent", "turns", id);
@@ -248,10 +276,12 @@ test("a background process holding a Desktop conversation takes no message, and 
     for (const managed of [false, true]) {
       if (managed) writeFileSync(join(turns, `000000000000001-${process.pid}`), "");
       const { code, out } = await run(["send", id, "--as", "tester", "hello"]);
-      assert.deepEqual([code, out.state, out.reason], [1, "failed", "desktop-app"]);
+      assert.deepEqual([code, out.state, out.reason], [1, "failed", "claude-background"]);
+      assert.doesNotMatch(out.detail, /handback/);
     }
     const seen = (await run(["list"])).out.find((s) => s.id === id);
     assert.deepEqual([seen.surface, seen.deliveryHint], ["gui", "blocked"]);
+    assert.equal((await run(["handback", id])).out.state, "blocked");
     assert.deepEqual(background.got, []);
   } finally {
     await background.close();
@@ -344,6 +374,15 @@ for (const { name, from, open, held, lock, does, state, reason } of threads) {
     }
   });
 }
+
+test("reopening a Desktop thread is reported once Desktop is up, so the message can follow", { skip: !windows }, async () => {
+  const id = thread("vscode", "Codex Desktop"), started = join(home, "desktop-started");
+  // Desktop's server is there some time after the request, not with it.
+  setTimeout(() => writeFileSync(started, ""), 4000);
+  const { out } = await run(["handback", id, "--open"], { FAKE_APP: app, FAKE_APP_AFTER: started });
+  assert.deepEqual([out.state, existsSync(started)], ["requested", true]);
+  assert.equal((await run(["send", id, "--as", "tester", "hello"], { FAKE_APP: app, FAKE_APP_AFTER: started })).out.state, "queued");
+});
 
 test("a private question is answered whatever the thread's origin, with nothing open", async () => {
   for (const originator of ["Codex Desktop", null]) {

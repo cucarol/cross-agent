@@ -51,7 +51,7 @@ The plugin gives Antigravity the same skill and lets an open agy terminal conver
 In a host that has the plugin, ask “Set up cross-agent on this computer.” The agent does two things:
 
 1. It shows where the plugin is installed, with each Claude Code profile on its own row. It installs or updates only the rows you choose, with the hosts' own commands. A copy that came from a local folder keeps that folder as its source. You still trust the Codex hooks and quit the Antigravity app yourself.
-2. It shows the models and effort levels that each host lists, and asks which to use when cross-agent starts a new conversation. Your choice is saved on this computer. A host without one keeps its own settings, and a model you name for one task wins.
+2. It shows the models and effort levels that each host and Claude Code profile lists, and asks which to use when cross-agent starts a new conversation there. Your choices are saved on this computer. A host or profile without one keeps its own settings, and a model you name for one task wins.
 
 Ask again at any time to change a choice. [`setup`](docs/commands.md#setup) and [`defaults`](docs/commands.md#defaults) describe the commands.
 

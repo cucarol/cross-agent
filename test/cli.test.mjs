@@ -195,16 +195,15 @@ test("desktop-only delivery never wakes a stopped session or selects a terminal"
   writeTranscript(home.replace(/[^A-Za-z0-9]/g, "-"), id, [{ type: "user", sessionId: id, cwd: home, entrypoint: "claude-desktop" }]);
   const send = async () => JSON.parse((await run(["send", id, "--desktop", "--json", "--as", "test", "active app only"], { env: { PATH: home } })).stdout);
   const stopped = await send();
-  assert.equal(stopped.reason, "claude-desktop-required");
+  assert.equal(stopped.reason, "desktop-app");
   const cleanup = writeClaudeRecord(id, pipe);
   const record = JSON.parse(readFileSync(file, "utf8"));
   const { server, got } = await pipeServer(pipe, 2, claudeAnswers(id, "taken"));
   try {
-    for (const entrypoint of ["sdk-cli", "cli", "claude-desktop"]) {
+    for (const [entrypoint, reason] of [["sdk-cli", "claude-background"], ["cli", "claude-desktop-required"], ["claude-desktop"]]) {
       writeFileSync(file, JSON.stringify({ ...record, entrypoint }));
       const result = await send();
-      if (entrypoint === "claude-desktop") assert.equal(result.state, "delivered");
-      else assert.equal(result.reason, "claude-desktop-required");
+      assert.deepEqual([result.state, result.reason], [reason ? "failed" : "delivered", reason]);
     }
     assert.equal(got.length, 1);
     assert.doesNotMatch(got[0][1].message.content, /--desktop/);
@@ -2208,7 +2207,7 @@ test("a stopped session the CLI cannot run is refused with a reason, and one fro
   const a = JSON.parse(fromApp.stdout);
   assert.equal(a.state, "failed");
   assert.equal(a.reason, "desktop-app");
-  assert.match(a.detail, /belongs to Claude Desktop .* open it in Claude Desktop, then send again/);
+  assert.match(a.detail, /belongs to Claude Desktop.* handback \S+ --open, then send again/);
 
   const fromCli = JSON.parse((await run(["send", cli, "--as", "tester", "--json", "hello"], { env, cwd: dir })).stdout);
   assert.equal(fromCli.reason, "claude-signed-out");

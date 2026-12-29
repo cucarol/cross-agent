@@ -8,7 +8,7 @@ A message continues a conversation in the interface its user last chose. cross-a
 
 | Host | What shows the interface | Without that interface |
 |---|---|---|
-| Claude Code | A running process that isn't a background run. Otherwise the last transcript entry from a client other than `claude -p` or the Agent SDK, or a later look at the conversation in Claude Desktop. A conversation with background entries only belongs to the background. | A stopped terminal or background conversation runs with the Claude CLI. Any other is refused. |
+| Claude Code | A running process that isn't a background run. Otherwise the last transcript entry from a client other than `claude -p` or the Agent SDK, or a later look at the conversation in Claude Desktop. A conversation with background entries only belongs to the background. | A stopped terminal or background conversation runs with the Claude CLI. Any other is refused, and [`handback --open`](commands.md#handback) can reopen one that belongs to Desktop. |
 | Codex | The program that has the thread open, on Windows. Otherwise the thread's origin, which Codex records once. It doesn't show that a user moved on to another interface. | A terminal or `codex exec` thread runs headless. A desktop thread is refused while the app is closed, and a thread of unknown origin is refused. |
 | Antigravity | The store that holds the conversation. | The terminal and the app never take each other's conversations. |
 
@@ -26,7 +26,7 @@ cross-agent sends the original name and message to the running session's inbox. 
 
 A peer entry with the matching message id confirms that Claude recorded the message. Busy sessions can record it as a queued command attachment. This receipt alone says nothing about whether Claude acted on it. A hold notice with that id gives `held`. A queue entry or preview with the same words could belong to another send. If the session gives no matching evidence within three seconds, `send` reports `unknown`. Check the same id with `status` to pick up a later receipt or answer. Sending again risks a duplicate.
 
-The Claude desktop app stops an idle session's process after a while. A stopped session has no inbox. For a session of the app, `send` says to open it there and send again. A background turn would not show in the app, and the app could then continue without knowing about it.
+The Claude desktop app stops an idle session's process after a while. A stopped session has no inbox. For a session of the app, `send` delivers nothing and names the command that reopens it there. It never opens a window itself, because that would take the screen from whoever is using it. A background turn would not show in the app, and the app could then continue without knowing about it.
 
 For a stopped session from a terminal or the background, cross-agent runs the message as its next turn with `claude -p --resume`. The turn runs in the session's folder, with its last permission mode, and under the account whose folder holds the session. This route needs the Claude CLI, logged in to that account. If the CLI is missing or isn't logged in, `send` says so in one line and delivers nothing.
 

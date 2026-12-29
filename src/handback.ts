@@ -1,12 +1,14 @@
-import { spawnSync } from "node:child_process";
+import { spawn } from "node:child_process";
 import { closeSync, fstatSync, openSync, readSync, statSync } from "node:fs";
 import { isAbsolute } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
-import { claudeExe, headlessEnv, readRecord } from "./claude.ts";
+import { claudeEnv, claudeExe, readRecord } from "./claude.ts";
+import { desktopAppRunning } from "./codex.ts";
 import { CodexQueue, plainPath } from "./codex-queue.ts";
 import { activityAt } from "./turn-result.ts";
 import { agentEnv } from "./agent-env.ts";
+import { surface } from "./route.ts";
 import { database, messageIdPattern, readOutcome } from "./store.ts";
 import { hasTurn, tryTakeTurn } from "./turns.ts";
 import { Refused, type Session } from "./types.ts";
@@ -57,6 +59,10 @@ export function handbackPlan(s: Session, via: "gui" | "cli"): Result {
   if (!messageIdPattern.test(s.id) || s.claude || s.archived || s.deleted || s.state === "gone")
     return blocked("unavailable", "The original session is not uniquely available.");
   if (s.host === "claude-code" && s.native.entrypoint === "claude-desktop" && via === "gui") return attached();
+  // An app can show its own conversation again wherever the last turn stopped. Moving one needs a finished turn.
+  const own = via === "gui" && surface(s) === "gui";
+  const ready: Result = { state: "ready", detail: "Ready to request the same session in Desktop. Nothing opened." };
+  if (own && s.host === "codex") return ready;
   if (s.state === "waiting" || s.state === "busy") return running();
   if (s.host === "claude-code" && s.state !== "stopped" || s.host === "agy" && s.state === "alive")
     return blocked("owned", "A client still has this conversation. Continue there or let it close first.");
@@ -70,7 +76,7 @@ export function handbackPlan(s: Session, via: "gui" | "cli"): Result {
       return blocked("unfinished", "Codex has no confirmed end for the last turn. Check the original client.");
   }
   if (s.host === "claude-code") {
-    if (typeof s.native.transcript !== "string" || !claudeFinished(s.native.transcript, s.id))
+    if (typeof s.native.transcript !== "string" || !own && !claudeFinished(s.native.transcript, s.id))
       return blocked("unfinished", "Claude has not confirmed a finished last turn. Check the original client.");
     if (typeof s.native.configDir !== "string" || !isAbsolute(s.folder) || !statSync(s.folder, { throwIfNoEntry: false })?.isDirectory())
       return blocked("missing-context", "The original Claude profile or working folder is unavailable.");
@@ -82,31 +88,53 @@ export function handbackPlan(s: Session, via: "gui" | "cli"): Result {
       ? "Run in the original project and profile. No terminal was started."
       : "Antigravity has no verified desktop route for this CLI session. Continue it in a terminal." };
   }
-  return { state: "ready", detail: "Ready to request the same session in Desktop. Nothing opened." };
+  return ready;
+}
+
+// Claude Code opens Desktop only from a terminal, so it gets one that is not shown.
+function inHiddenTerminal(exe: string, args: string[], platform: NodeJS.Platform) {
+  const quoted = (escaped: string) => (value: string) => "'" + value.replaceAll("'", escaped) + "'";
+  if (platform === "win32") {
+    const quote = quoted("''");
+    const run = `$p = Start-Process -FilePath ${quote(exe)} -ArgumentList ${args.map(quote).join(",")} -WindowStyle Hidden -PassThru -ErrorAction Stop; ` +
+      "$null = $p.Handle; $p.WaitForExit(); exit $p.ExitCode";
+    return { exe: "powershell.exe", args: ["-NoProfile", "-NonInteractive", "-Command", run] };
+  }
+  return { exe: "script", args: platform === "darwin" ? ["-q", "/dev/null", exe, ...args] : ["-qec", [exe, ...args].map(quoted("'\\''")).join(" "), "/dev/null"] };
 }
 
 export function desktopLaunch(s: Session, platform = process.platform, findClaude = claudeExe) {
   if (!messageIdPattern.test(s.id) || s.host === "agy") throw new Refused("No desktop route for this session.", "unavailable");
-  const url = "codex://threads/" + s.id;
-  const options = { windowsHide: true, timeout: 15_000, stdio: "ignore" as const, env: agentEnv() };
+  const options = { windowsHide: true, stdio: "ignore" as const };
   if (s.host === "claude-code") {
-    const exe = findClaude();
-    if (!exe) throw new Refused("Claude CLI is not installed.", "missing-cli");
-    return { exe, args: ["--desktop", "--resume", s.id], options: {
-      ...options, env: headlessEnv(String(s.native.configDir)), cwd: s.folder,
+    const claude = findClaude();
+    if (!claude) throw new Refused("Claude CLI is not installed.", "missing-cli");
+    return { ...inHiddenTerminal(claude, ["--desktop", "--resume", s.id], platform), options: {
+      ...options, env: claudeEnv(String(s.native.configDir), true), cwd: s.folder,
     } };
   }
+  const url = "codex://threads/" + s.id, app = { ...options, env: agentEnv("codex") };
   if (platform === "win32") {
     const open = "if (!(Test-Path 'Registry::HKEY_CLASSES_ROOT\\codex')) { exit 1 }; " +
       "Start-Process -FilePath '" + url + "' -ErrorAction Stop";
-    return { exe: "powershell.exe", args: ["-NoProfile", "-NonInteractive", "-Command", open], options };
+    return { exe: "powershell.exe", args: ["-NoProfile", "-NonInteractive", "-Command", open], options: app };
   }
-  return { exe: platform === "darwin" ? "/usr/bin/open" : "xdg-open", args: [url], options };
+  return { exe: platform === "darwin" ? "/usr/bin/open" : "xdg-open", args: [url], options: app };
 }
 
-function requestDesktop(s: Session): boolean {
+// Never ended from here, however long it takes: the app it opened may be running under it.
+async function requestDesktop(s: Session, until: number): Promise<boolean> {
   const { exe, args, options } = desktopLaunch(s);
-  return spawnSync(exe, args, options).status === 0;
+  const child = spawn(exe, args, options);
+  child.unref();
+  const asked = await new Promise<boolean>((resolve) => child.once("error", () => resolve(false)).once("exit", (code) => resolve(code === 0)));
+  if (!asked || s.host !== "codex") return asked;
+  // A message can follow only once the app's server is up.
+  while (!desktopAppRunning()) {
+    if (Date.now() > until) return false;
+    await sleep(500);
+  }
+  return true;
 }
 
 type Resolve = (id: string) => Session;
@@ -120,15 +148,16 @@ export async function handback(id: string, via: "cli" | "gui", open: boolean, re
     if (session.id !== id || dispatching(session)) return running();
     const plan = handbackPlan(session, via);
     if (!open || plan.state !== "ready") return plan;
-    if (!request(session)) return { state: "unknown", detail: "The app did not confirm the open request. Check it before retrying." };
-    if (session.host === "claude-code") {
-      for (let i = 0; i < 20; i++) {
-        const live = readRecord(id);
-        if (live?.entrypoint === "claude-desktop" && live.configDir === session.native.configDir) return attached();
-        await sleep(250);
-      }
+    const until = Date.now() + 30_000;
+    let accepted: boolean | undefined;
+    void request(session, until).then((ok) => { accepted = ok; });
+    for (; accepted !== false && Date.now() < until; await sleep(250)) {
+      const live = session.host === "claude-code" ? readRecord(id) : undefined;
+      if (live?.entrypoint === "claude-desktop" && live.configDir === session.native.configDir) return attached();
+      if (accepted && session.host === "codex") break;
     }
-    return { state: "requested", detail: "Desktop open requested. The visible conversation is not verified." };
+    return accepted ? { state: "requested", detail: "Desktop open requested. The visible conversation is not verified." }
+      : { state: "unknown", detail: "The app did not confirm the open request. Check it before retrying." };
   } finally { release?.(); }
 }
 

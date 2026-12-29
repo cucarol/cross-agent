@@ -7,7 +7,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { firstTurn, parseStart, planStart } from "../src/start.ts";
-import { surface, sessionList } from "../src/session-list.ts";
+import { surface } from "../src/route.ts";
+import { sessionList } from "../src/session-list.ts";
 
 const home = realpathSync(mkdtempSync(join(tmpdir(), "ca start ")));
 const bin = fileURLToPath(new URL("../bin/cross-agent.mjs", import.meta.url));
