@@ -66,7 +66,7 @@ export function launchSummary(info: Step["launch"]): string | undefined {
   if (!info) return;
   return [
     info.profile && "profile " + info.profile,
-    `requested ${info.model ?? "host model"} / ${info.effort ?? "host effort"}`,
+    `requested ${info.model ?? "host model"} / ${info.effort ?? "host effort"}${info.defaults ? ` (saved ${info.defaults.join(" and ")})` : ""}`,
     `effective ${info.effective?.model ?? "unknown"} / ${info.effective?.effort ?? "unknown"}`,
   ].filter(Boolean).join(", ");
 }

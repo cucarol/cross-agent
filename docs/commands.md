@@ -8,6 +8,8 @@ This page lists the commands and options of `cross-agent`. If cross-agent is on 
 
 Read the installed hosts' model menus without sending a prompt. Omit the host to ask all three. With `claude-code`, `--profile default` selects `~/.claude`, and `--profile <name>` selects an existing `~/.claude-<name>` profile. Otherwise Claude uses the caller's configuration.
 
+`models` and `quota` start each host without the credentials that belong to another host. A chosen Claude profile answers with its own login: credentials, provider switches and base URLs in the caller's environment are left out. Without `--profile` they still count, as they do when you run `claude -p`. Then `credential` names what signed the host in, such as `ANTHROPIC_API_KEY`, and `profile` is absent. For Codex, `credential` appears when `CODEX_ACCESS_TOKEN` is set. Cloud credentials such as `AWS_*` still reach every host.
+
 JSON includes the query time and a result per host. Each result names its source and state. Claude's `profiles` lists local profile names, including profiles whose sign-in status is unknown. A listed model has an `id`, with a display name, alias target, effort levels and defaults when reported. An omitted field means unknown. The host can list models it will refuse to run. Exit 0 means all installed hosts answered and at least one was installed. Exit 1 means no host was found or an installed host could not list models. Invalid arguments exit 2.
 
 ## quota
@@ -46,13 +48,57 @@ cross-agent start <claude-code|codex|agy> --folder <path> --via cli [--model <id
     [--profile <Claude profile>] [--name <Claude name>] [--id <uuid>] [--wait <seconds>] [--json] <brief|->
 ```
 
-Start a new CLI session in an existing folder. Use `-` to read the brief from stdin. The host receives the brief on stdin and applies its own permissions. The optional model and effort go to that host. Only Claude takes a profile or a session name. Use the same profile for discovery and launch.
+Start a new CLI session in an existing folder. Use `-` to read the brief from stdin. The host receives the brief on stdin and applies its own permissions. The optional model and effort go to that host. Without `--model`, the [saved default](#defaults) applies, then the host's own settings. Only Claude takes a profile or a session name. Use the same profile for discovery and launch.
 
-The **messageId** tracks the start in `status`. The **to** field names the new session once its host identifies it. Use that id in `send` or a room. The `launch` object gives the request. Only settings observed during the turn appear in `launch.effective`. The first answer appears in `answer` when available. A finished turn alone does not prove work completed.
+The **messageId** tracks the start in `status`. The **to** field names the new session once its host identifies it. Use that id in `send` or a room. The `launch` object gives the request. Its `defaults` field names the settings that came from the saved default. Only settings observed during the turn appear in `launch.effective`. The first answer appears in `answer` when available. A finished turn alone does not prove work completed.
 
 By default, wait up to 20 seconds for the session id. With `--wait`, wait for the first turn to finish instead. Zero returns after handing off the request. Exit 0 means the requested wait condition was met, 1 a failed or aborted start, 2 invalid input or a conflicting id, and 3 still pending or uncertain. Check `status` before doing anything else. For automation, supply a fresh lowercase UUID ahead of time. Repeating the same request with that id during the seven-day receipt window reads the original result. Changing the host, folder, options or brief with the same id is refused.
 
 The CLI never substitutes a background task for a desktop chat. Use a native new-chat action for a new GUI conversation. The [skill guide](../skills/cross-agent/references/start.md) covers each host.
+
+## defaults
+
+```text
+cross-agent defaults [--json]
+cross-agent defaults <claude-code|codex|agy> [--model <id>] [--effort <level>] [--unlisted] [--json]
+cross-agent defaults <claude-code|codex|agy> --clear [--json]
+```
+
+The first form shows the model and effort that `start` uses when you name none. The second form saves the choice for one host and replaces the earlier one. The third form removes it.
+
+| Flags on `start` | Model | Effort |
+|---|---|---|
+| none | saved | saved |
+| `--effort` | saved | the flag |
+| `--model` | the flag | the host's own, because the saved effort was chosen for another model |
+| both | the flag | the flag |
+
+A setting that is not saved stays with the host. A saved setting goes to the host as a flag, so it comes before the host's own settings file. One choice covers every Claude profile. `send` and existing conversations do not use it.
+
+To save a choice, cross-agent asks the host for its [model list](#models) and refuses a model or effort that is not in it. `--unlisted` skips this check for an exact id you know. `start` does not check the list again. The host then reports a model that it no longer runs.
+
+The choices are in `~/.cross-agent/defaults/<host>.json`. If `start` cannot read the file, it starts nothing and exits 2. Exit 0 means the choice was shown, saved, or removed. Exit 1 means the host did not list it. Invalid arguments exit 2.
+
+## setup
+
+```text
+cross-agent setup [codex|claude-code|agy] [--profile <Claude profile>] [--json]
+cross-agent setup <host> [--profile <Claude profile>] --install [--from <published|folder>] [--json]
+```
+
+The first form asks each installed host which copy of the plugin it has, and changes nothing. Each Claude profile has its own entry. A profile appears after its first session. A `CLAUDE_CONFIG_DIR` folder with a name other than `.claude-<name>` does not appear. In JSON, `installs` gives the version, the scope, and the `source`, which is `published` or a local folder. A copy without a `source` came from another marketplace, or its host does not say. `next` gives one of these actions:
+
+| `next.action` | Meaning |
+|---|---|
+| `install`, `update` | `commands` lists the host's own commands that `--install` runs. For a published copy only the host can tell whether a newer version exists. |
+| `none` | The copy matches its folder, is turned off, or came from another marketplace. |
+| `choose-source` | cross-agent cannot tell which source to use. Choose one with `--from`. |
+
+The second form runs those commands for one host, then reads the host's list again. `result` is `done`, `unchanged` or `failed`. The host's messages go to stderr.
+
+A host keeps the source that it has, and `--from` cannot switch it. A host without the plugin takes the source that the other hosts use, or the published release when no host has the plugin. Antigravity does not record a source, so an older copy there always needs `--from`. In Claude Code, setup installs and updates the copy for all projects. It shows a copy that was installed for one project and leaves it alone. It also leaves a copy alone if it is turned off. It never trusts a hook, closes an app, or removes a plugin. While the Antigravity app runs, it installs nothing there.
+
+Exit 0 means that every installed host answered, or that the install is `done` or `unchanged`. Exit 1 means that a host did not answer or the install failed. Invalid arguments exit 2.
 
 ## list
 

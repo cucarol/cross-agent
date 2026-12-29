@@ -9,6 +9,7 @@ import { agentEnv } from "./agent-env.ts";
 import { claudeExe, profileHome, headlessEnv, newClaudeObserver } from "./claude.ts";
 import { parseClaudeEffort, parseClaudeModel, streamAssistant } from "./claude-settings.ts";
 import { codexCommand } from "./codex-server.ts";
+import { checkChoice, withDefault } from "./defaults.ts";
 import { claimOutcome, messageIdPattern, readOutcome, recordOutcome, type Step } from "./store.ts";
 import { launchSummary, receiptFacts } from "./receipt-facts.ts";
 import { takeTurn } from "./turns.ts";
@@ -17,6 +18,7 @@ import { type Host, Refused } from "./types.ts";
 export const startUsage = `  cross-agent start <claude-code|codex|agy> --folder <path> --via cli [--model <id>] [--effort <level>]
       [--profile <Claude profile>] [--name <Claude name>] [--id <uuid>] [--wait <seconds>] [--json] <brief|->
       Starts one new background conversation. Use status with the message id, send with the session id.
+      Without --model, the person's saved default applies, then the host's own settings.
       Without --wait, return when the host names the session. --wait 0 returns immediately.`;
 
 type Launch = NonNullable<Step["launch"]>;
@@ -40,9 +42,7 @@ export function parseStart(args: string[]): Job & { id: string; wait?: number } 
   if (v.id !== undefined && !messageIdPattern.test(v.id)) bad("--id needs a lowercase UUID.");
   if (v.wait !== undefined && (!/^\d+$/.test(v.wait) || +v.wait > 86400)) bad("--wait needs 0 to 86400 seconds.");
   const { model, effort, profile, name } = v;
-  if (model !== undefined && !parseClaudeModel(model)) bad("Supply a model id, not a display name.");
-  if (effort !== undefined && (host === "claude-code" ? !parseClaudeEffort(effort) : !/^[a-z][a-z0-9_-]*$/.test(effort)))
-    bad("Invalid effort. See cross-agent models.");
+  checkChoice(host, { model, effort });
   if (host !== "claude-code" && (profile !== undefined || name !== undefined)) bad("--profile and --name apply to Claude Code only.");
   if (name !== undefined && (!name.trim() || /^-|[\p{Cc}]/u.test(name))) bad("Give a nonempty session name.");
   if (profile !== undefined) profileHome(profile);
@@ -202,8 +202,15 @@ export async function runFirstTurn(job: Job, update: (s: Step & { to?: string })
   }
 }
 
-const digest = (host: Host, launch: Launch, text: string) =>
-  createHash("sha256").update(JSON.stringify([host, launch, text])).digest("hex");
+// The request as it was made. A default saved or changed since then does not make a repeat another request.
+const digest = (host: Host, { defaults, ...launch }: Launch, text: string) =>
+  createHash("sha256").update(JSON.stringify([host, { ...launch, ...Object.fromEntries((defaults ?? []).map(k => [k, undefined])) }, text])).digest("hex");
+
+function resolved(host: Host, launch: Launch): Launch {
+  const choice = withDefault(host, launch);
+  const defaults = (["model", "effort"] as const).filter(k => choice[k] !== launch[k]);
+  return defaults.length ? { ...launch, model: choice.model, effort: choice.effort, defaults } : launch;
+}
 
 export async function startRunner(id: string): Promise<number> {
   if (!messageIdPattern.test(id)) return 2;
@@ -230,8 +237,10 @@ export async function startCommand(args: string[], binPath: string): Promise<num
   if (args.length === 1 && args[0] === "--help") { console.log(startUsage); return 0; }
   let request: string | undefined;
   try {
-    const { id, host, launch, text, wait } = parseStart(args);
-    const key = digest(host, launch, text);
+    const { id, host, launch: asked, text, wait } = parseStart(args);
+    const key = digest(host, asked, text);
+    // A repeat reads its receipt whatever the saved default says now.
+    const launch = readOutcome(id) ? asked : resolved(host, asked);
     const fresh = claimOutcome(id, { host, launch, startDigest: key, state: "pending", pid: process.pid, sender: true, detail: "Starting a CLI session." });
     if (!fresh && readOutcome(id)?.startDigest !== key)
       throw new Refused("That id belongs to a different request. Nothing new started.", "id-in-use");

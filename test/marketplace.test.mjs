@@ -1,7 +1,7 @@
 // Checks the repository's marketplace files and manifests, without the Claude, Codex or agy CLI.
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 
@@ -18,14 +18,19 @@ test("both marketplaces list cross-agent from the repository root", () => {
   assert.equal(codex.plugins[0].policy?.installation, "AVAILABLE");
   assert.ok(codex.plugins[0].category);
   assert.ok(existsSync(join(root, json(".codex-plugin", "plugin.json").skills)));
+  // Setup finds a copy installed from a folder by this name.
+  assert.deepEqual([claude.name, codex.name], ["cross-agent", "cross-agent"]);
 });
 
-test("the plugin exposes one skill and bundles its guides", () => {
+test("the plugin exposes the daily skill and the setup skill, and bundles the guides", () => {
   const dir = join(root, json(".codex-plugin", "plugin.json").skills);
   const skills = readdirSync(dir, { recursive: true }).filter((file) => file.endsWith("SKILL.md"));
-  assert.deepEqual(skills, [join("cross-agent", "SKILL.md")]);
-  const skill = readFileSync(join(dir, skills[0]), "utf8");
-  assert.match(skill, /^name: cross-agent\r?$/m);
+  assert.deepEqual(skills.sort(), [join("cross-agent", "SKILL.md"), join("setup-cross-agent", "SKILL.md")]);
+  const [skill] = skills.map((file) => {
+    const text = readFileSync(join(dir, file), "utf8");
+    assert.match(text, new RegExp(`^---\\r?\\nname: ${dirname(file)}\\r?\\ndescription: \\S`));
+    return text;
+  });
   for (const guide of ["start", "messages", "rooms"]) {
     const path = `references/${guide}.md`;
     assert.ok(skill.includes(`](${path})`));

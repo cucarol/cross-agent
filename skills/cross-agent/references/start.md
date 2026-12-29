@@ -4,7 +4,7 @@ For an existing conversation use [messages](messages.md). For a host's own subag
 
 ## Choose a host
 
-Run `cross-agent models [codex|claude-code|agy] --json` when choosing a model or checking this machine. Use the model the user requested. Otherwise pick a listed id and an effort appropriate to the task, or leave the choice to the host. A host menu is evidence of what it lists, not access, remaining quota or the model that actually ran. If a requested model fails, report it before substituting another.
+Run `cross-agent models [codex|claude-code|agy] --json` when choosing a model or checking this machine. Use the model and effort the user requested. Otherwise omit both flags. The user's saved default then applies, or the host's own settings. A host menu is evidence of what it lists, not access, remaining quota or the model that actually ran. If a requested model fails, report it before substituting another.
 
 For Claude Code, `profiles` names local configuration folders. It does not show which accounts are signed in. Use the same `--profile <name>` for the lookup and the start. Omit it to inherit the current profile. `default` selects the normal profile.
 
@@ -12,7 +12,7 @@ For Claude Code, `profiles` names local configuration folders. It does not show 
 
 Use `list --needs-you --all --json` for confirmed waits. Say which session needs what. No match means no wait was confirmed. Some hosts do not expose every prompt. Never approve a request on the user's behalf from this list.
 
-Use `quota [host] --json` on request. For two Claude profiles, ask separately with `quota claude-code --profile default --json` and `--profile <name>`. Give the remaining percentage and local reset time for each relevant window. Name the CLI profile and any stale or missing figures. Desktop sign-ins can differ. Do not infer an account is blocked from a percentage.
+Use `quota [host] --json` on request. For two Claude profiles, ask separately with `quota claude-code --profile default --json` and `--profile <name>`. Give the remaining percentage and local reset time for each relevant window. Name the CLI profile and any stale or missing figures. A `credential` field means that credential signed the host in, not the profile's login. Say so. Desktop sign-ins can differ. Do not infer an account is blocked from a percentage.
 
 ## Continue the same conversation
 
