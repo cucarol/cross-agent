@@ -222,23 +222,28 @@ async function askAgy(running: Running): Promise<Listed> {
 
 const menu = "This is the host's own menu. It does not show that a model will run, or how much quota is left.";
 export const hostLabels: Record<Host, string> = { codex: "Codex", "claude-code": "Claude Code", agy: "Antigravity" };
-const allHosts = Object.keys(hostLabels) as Host[];
+export const allHosts = Object.keys(hostLabels) as Host[];
 
 export function signInNote({ credential, profile, profiles }: SignIn & { profiles?: string[] }): string | undefined {
   if (credential) return `signed in by ${credential}, not its own login${profiles && !profile ? ". Use --profile default to ask with that login" : ""}`;
 }
 
-// How each host's command line is started for questions. agy takes the question as its command.
-function launchFor(host: Host, agyArgs: string[]): Launch | undefined {
-  if (host === "codex") return codexCommand(["app-server", "--listen", "stdio://", "--disable", "plugins", "--disable", "apps"]);
+export function hostCommand(host: Host, args: string[]): Launch | undefined {
+  if (host === "codex") return codexCommand(args);
   const exe = host === "agy" ? agyExe() : claudeExe();
-  if (!exe) return;
-  return [exe, host === "agy" ? agyArgs : ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--safe-mode", "--strict-mcp-config", "--no-session-persistence"]];
+  return exe ? [exe, args] : undefined;
 }
+
+// How each host's command line is started for questions. agy takes the question as its command.
+const launchFor = (host: Host, agyArgs: string[]) => hostCommand(host, {
+  codex: ["app-server", "--listen", "stdio://", "--disable", "plugins", "--disable", "apps"],
+  "claude-code": ["-p", "--input-format", "stream-json", "--output-format", "stream-json", "--verbose", "--safe-mode", "--strict-mcp-config", "--no-session-persistence"],
+  agy: agyArgs,
+}[host]);
 
 // Asks the installed host itself, without a prompt. Throws Unanswered when it gives no answer.
 // A chosen Claude profile answers with its own login. Without one the host signs in as it would for the caller.
-export async function askHost<T extends { credential?: string }>(host: Host, agyArgs: string[], ask: (host: Running) => Promise<T>, { timeoutMs = 30_000, launch, profile }: Options) {
+export async function askHost<T extends object & { credential?: string }>(host: Host, agyArgs: string[], ask: (host: Running) => Promise<T>, { timeoutMs = 30_000, launch, profile }: Options) {
   const command = launch ?? launchFor(host, agyArgs);
   if (!command) throw new Unanswered("not-installed", "The host's command line is not installed.");
   const claude = host === "claude-code";

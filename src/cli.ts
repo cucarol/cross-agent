@@ -15,9 +15,11 @@ import { claudeSummary, launchSummary, receiptFacts, workResults } from "./recei
 import { roomCommand, roomUsage } from "./room-command.ts";
 import type { Delivery } from "./rooms.ts";
 import { detectSender } from "./sender.ts";
+import { defaultsCommand, defaultsUsage } from "./defaults.ts";
 import { modelsCommand, modelsUsage } from "./models.ts";
 import { quotaCommand, quotaUsage } from "./quota.ts";
 import { handbackCommand, handbackUsage } from "./handback.ts";
+import { setupCommand, setupUsage } from "./setup.ts";
 import { startCommand, startRunner, startUsage } from "./start.ts";
 import { deliveryHint, surface } from "./session-list.ts";
 import { collected, requester, showWork } from "./work.ts";
@@ -31,6 +33,8 @@ ${modelsUsage}
 ${quotaUsage}
 
 ${startUsage}
+${defaultsUsage}
+${setupUsage}
 
 ${handbackUsage}
 
@@ -785,6 +789,8 @@ export async function main(argv: string[]): Promise<number> {
     if (cmd === "_start") return await startRunner(args[0]);
     if (cmd === "models") return await modelsCommand(args);
     if (cmd === "quota") return await quotaCommand(args);
+    if (cmd === "defaults") return await defaultsCommand(args);
+    if (cmd === "setup") return await setupCommand(args);
     if (cmd === "handback") return await handbackCommand(args, resolveTarget);
     if (cmd === "_codex-run") return await codexRun(args[0]);
     if (cmd === "_claude-run") return await claudeRun(args[0]);

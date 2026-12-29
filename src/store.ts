@@ -64,6 +64,8 @@ export type Step = {
     effort?: string;
     profile?: string;
     name?: string;
+    // Which of the two came from the person's saved default.
+    defaults?: ("model" | "effort")[];
     effective?: { model?: string; effort?: string };
   };
   claude?: {

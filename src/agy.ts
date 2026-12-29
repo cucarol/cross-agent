@@ -114,6 +114,8 @@ function hub(): Hub | undefined {
   return best?.hub;
 }
 
+export const agyAppRunning = () => hub() !== undefined;
+
 async function call(h: Hub, method: string, body: object): Promise<{ status: number; json: any }> {
   const r = await fetch(`http://${h.address}/${method}`, {
     method: "POST",
