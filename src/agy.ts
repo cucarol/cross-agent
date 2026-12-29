@@ -9,7 +9,7 @@ import { locked } from "./file-lock.ts";
 import { takeTurn } from "./turns.ts";
 import { type Outgoing, type SendResult, type Session, UnconfirmedDelivery } from "./types.ts";
 import { replaceFile, type Step } from "./store.ts";
-import { sessionList } from "./session-list.ts";
+import { sessionList, type Observe } from "./session-list.ts";
 
 // agy keeps the conversations of its terminal (the CLI) and of the Antigravity app in two stores.
 const gemini = join(homedir(), ".gemini");
@@ -101,12 +101,13 @@ function hub(): Hub | undefined {
 
 export const agyAppRunning = () => hub() !== undefined;
 
-async function call(h: Hub, method: string, body: object): Promise<{ status: number; json: any }> {
+async function call(h: Hub, method: string, body: object, signal?: AbortSignal): Promise<{ status: number; json: any }> {
+  const timeout = AbortSignal.timeout(15_000);
   const r = await fetch(`http://${h.address}/${method}`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "Connect-Protocol-Version": "1", "x-antigravity-csrf-token": h.csrf, "x-codeium-csrf-token": h.csrf },
     body: JSON.stringify(body),
-    signal: AbortSignal.timeout(15_000),
+    signal: signal ? AbortSignal.any([signal, timeout]) : timeout,
   });
   const text = await r.text();
   let json: any;
@@ -118,7 +119,8 @@ async function call(h: Hub, method: string, body: object): Promise<{ status: num
   return { status: r.status, json };
 }
 
-const getConversation = (h: Hub, id: string) => call(h, "product.v1.ConversationService/GetConversation", { conversationId: id });
+const getConversation = (h: Hub, id: string, signal?: AbortSignal) =>
+  call(h, "product.v1.ConversationService/GetConversation", { conversationId: id }, signal);
 
 function conversations(store: Store): { id: string; mtime: number }[] {
   const dir = join(stores[store], "conversations");
@@ -150,7 +152,16 @@ function toSession(store: Store, id: string, mtime: number, meta: Record<string,
 }
 
 // Merge both stores by last activity. A running app reports which conversations are busy.
-export async function listAgy(limit: number, inFolder: (f: string) => boolean, includeArchived = false, via?: string): Promise<Session[]> {
+export async function listAgy(limit: number, inFolder: (f: string) => boolean, includeArchived = false, via?: string, observe?: Observe, signal?: AbortSignal): Promise<Session[]> {
+  if (observe) {
+    for (const dir of Object.values(stores)) {
+      observe(join(dir, "conversations"), /\.db(-wal)?$/);
+      observe(join(dir, "annotations"), /\.pbtxt$/);
+    }
+    observe(join(stores.cli, "cache"), /^(last_conversations|conversation_metadata)\.json$/);
+    observe(join(stores.cli, "presence"), /\.lock$/);
+    observe(join(stores.app, "daemon"), /^hub_\d+\.json$/);
+  }
   const meta = metadata();
   const last = lastFolders();
   const all = (["cli", "app"] as const).flatMap((store) => conversations(store).map((c) => ({ store, ...c }))).sort((a, b) => b.mtime - a.mtime);
@@ -167,7 +178,7 @@ export async function listAgy(limit: number, inFolder: (f: string) => boolean, i
       out
         .filter((s) => s.native.store === "app" && !s.archived)
         .map(async (s) => {
-          const r = await getConversation(h, s.id).catch(() => undefined);
+          const r = await getConversation(h, s.id, signal).catch(() => undefined);
           if (r?.json?.state?.runState === "RUN_STATE_RUNNING") s.state = "busy";
         }),
     );

@@ -12,7 +12,7 @@ import { locked } from "./file-lock.ts";
 import { Refused, type Session, UnconfirmedDelivery } from "./types.ts";
 import { readOutcome, type Queued, type Step } from "./store.ts";
 import { notOpen, surface } from "./route.ts";
-import { sessionList } from "./session-list.ts";
+import { sessionList, type Observe } from "./session-list.ts";
 
 const listedSources = ["vscode", "cli", "exec", "appServer"];
 
@@ -69,7 +69,8 @@ function toSession(r: Row): Session {
   };
 }
 
-export function listCodex(limit: number, inFolder: (folder: string) => boolean, includeArchived = false, via?: string): Session[] {
+export function listCodex(limit: number, inFolder: (folder: string) => boolean, includeArchived = false, via?: string, observe?: Observe): Session[] {
+  observe?.(codexHome, /^state_\d+\.sqlite(-wal)?$/);
   if (!existsSync(stateDb)) return [];
   const d = db();
   const rows = d
@@ -83,7 +84,9 @@ export function listCodex(limit: number, inFolder: (folder: string) => boolean, 
   const list = sessionList(limit, includeArchived, via);
   for (const r of rows) {
     if (list.full) break;
-    if (list.spaceFor(!!r.archived) && inFolder(plainPath(r.cwd))) list.add(toSession(r));
+    if (!list.spaceFor(!!r.archived) || !inFolder(plainPath(r.cwd))) continue;
+    observe?.(plainPath(r.rollout_path));
+    list.add(toSession(r));
   }
   return list.sessions;
 }

@@ -2,6 +2,7 @@ import { readdirSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { parseClaudeEffort, parseClaudeModel, type ClaudeRunOptions } from "./claude-settings.ts";
+import type { Observe } from "./session-list.ts";
 
 const names = (dir: string): string[] => {
   try {
@@ -34,7 +35,7 @@ export type DesktopSessions = {
 
 // The Desktop file name is a different id from cliSessionId. When records
 // disagree, neither a name nor a transcript date can settle the archive flag.
-export function desktopSessions(): DesktopSessions {
+export function desktopSessions(observe?: Observe): DesktopSessions {
   const seen = new Map<string, Set<boolean>>();
   const deletedAt = new Map<string, number>();
   const settings: DesktopSessions["settings"] = new Map();
@@ -44,6 +45,7 @@ export function desktopSessions(): DesktopSessions {
     for (const account of names(root)) {
       for (const org of names(join(root, account))) {
         const dir = join(root, account, org);
+        observe?.(dir, /^(local_.*\.json|deleted_.+)$/);
         for (const n of names(dir)) {
           const marker = /^deleted_([a-f0-9-]{36})$/.exec(n);
           if (marker) {

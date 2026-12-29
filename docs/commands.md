@@ -104,7 +104,7 @@ Exit 0 means that every installed host answered, or that the install is `done` o
 
 ## list
 
-`cross-agent list [--folder <path>] [--via gui|cli|unknown] [--needs-you] [--all] [--include-archived] [--json]`
+`cross-agent list [--folder <path>] [--via gui|cli|unknown] [--needs-you] [--all] [--include-archived] [--json [--watch]]`
 
 `--via` filters before counting results. The `surface` field reports the recorded interface, not whether a window is open or a session can receive a message. Claude reports where its user last worked, whatever ran in the background since. Codex reports the thread's origin, and Antigravity its conversation store. Inconclusive records are `unknown`.
 
@@ -130,6 +130,9 @@ Claude Desktop and the Claude Code CLI or Agent SDK keep separate archive marks.
 | `--needs-you` | Keeps confirmed waits among the listed, unarchived sessions. Use `--all` to look further back. |
 | `--include-archived` | Adds up to 15 archives per host, or 500 with `--all`, without displacing current sessions. The plain list marks them `[archived]`. |
 | `--json` | Prints a JSON array with one object for each session. |
+| `--watch` | With `--json`, writes the full array on one line at startup and again when it changes. Close standard input to stop listening. |
+
+The watch follows local session records. It checks again once a minute for changes that leave no file event, such as a process exit. Each send checks the destination afresh.
 
 Each object in the `--json` output has these fields:
 

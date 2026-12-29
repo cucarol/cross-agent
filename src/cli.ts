@@ -21,6 +21,7 @@ import { modelsCommand, modelsUsage } from "./models.ts";
 import { quotaCommand, quotaUsage } from "./quota.ts";
 import { handbackCommand, handbackUsage, openForMessage } from "./handback.ts";
 import { setupCommand, setupUsage } from "./setup.ts";
+import { sessionLists } from "./session-list.ts";
 import { startCommand, startRunner, startUsage } from "./start.ts";
 import { collected, requester, showWork } from "./work.ts";
 import { beginHandoff, reserveEvent, claimOutcome, copyAttachments, messageDir, readOutcome, recordOutcome, removeMessage, type Queued, type Step, storeRoot, sweep, writeJson } from "./store.ts";
@@ -38,11 +39,12 @@ ${setupUsage}
 
 ${handbackUsage}
 
-  cross-agent list [--folder <path>] [--via gui|cli|unknown] [--needs-you] [--all] [--include-archived] [--json]
+  cross-agent list [--folder <path>] [--via gui|cli|unknown] [--needs-you] [--all] [--include-archived] [--json [--watch]]
       Running Claude Code sessions, then recent stopped ones, Codex threads and Antigravity conversations:
       id, host, last known interface, state, last active, name, folder.
       --folder keeps the sessions working in that folder or below it.
       --needs-you shows only waits with evidence. An empty list cannot rule out other prompts.
+      --watch writes one JSON array on each change while standard input stays open.
       --include-archived counts archives separately. Restore them in the host before sending.
 
   cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply | --work | --wait <seconds> [--with-history]] [--id <uuid> | --event <key>] [--supersedes <message id>] [--open | --desktop | [--model <model>] [--effort <level>]] [--json] <text>
@@ -770,12 +772,7 @@ async function claudeWatch(dir: string): Promise<number> {
   return 0;
 }
 
-async function list(args: string[]): Promise<number> {
-  const { flags } = parse(args, ["--via"], ["--needs-you"]);
-  const via = flags["--via"]?.[0];
-  if (via !== undefined && (flags["--via"].length !== 1 || !["gui", "cli", "unknown"].includes(via)))
-    throw new Error("--via takes gui, cli or unknown.");
-  const root = flags["--folder"]?.[0];
+function inFolder(root?: string) {
   // Windows paths compare without case; macOS and Linux paths compare as written.
   const norm = (p: string) => {
     const r = p.replace(/[\\/]+$/, "");
@@ -793,7 +790,7 @@ async function list(args: string[]): Promise<number> {
     return result;
   };
   const selected = root === undefined ? undefined : identity(root);
-  const inFolder = selected === undefined ? () => true : (f: string) => {
+  return selected === undefined ? () => true : (f: string) => {
     if (!f) return false;
     const session = identity(f);
     const canonicalRoot = selected.canonical;
@@ -803,19 +800,45 @@ async function list(args: string[]): Promise<number> {
     const sessionKey = useCanonical ? canonicalSession : session.lexical;
     return sessionKey === rootKey || sessionKey.startsWith(rootKey + sep);
   };
+}
+
+async function list(args: string[]): Promise<number> {
+  const { flags } = parse(args, ["--via"], ["--needs-you", "--watch"]);
+  const via = flags["--via"]?.[0];
+  if (via !== undefined && (flags["--via"].length !== 1 || !["gui", "cli", "unknown"].includes(via)))
+    throw new Error("--via takes gui, cli or unknown.");
+  const root = flags["--folder"]?.[0];
   const needsYou = !!flags["--needs-you"];
   const limit = flags["--all"] ? 500 : 15;
   const include = !!flags["--include-archived"];
-  const sessions = [...listClaude(limit, inFolder, include, via), ...listCodex(limit, inFolder, include, via), ...(await listAgy(limit, inFolder, include, via))]
-    .filter(s => !needsYou || (s.attention && !s.archived))
-    .map(s => ({ ...s, surface: surface(s), attention: s.attention ?? null, deliveryHint: deliveryHint(s) }));
-  if (flags["--json"]) {
-    console.log(JSON.stringify(sessions, null, 2));
-    return 0;
+  const live = flags["--watch"] ? new AbortController() : undefined;
+  if (live) {
+    if (!flags["--json"]) throw new Error("Use list --watch with --json.");
+    process.stdin.once("end", () => live.abort()).once("error", () => live.abort()).resume();
+    process.stdout.once("error", () => live.abort());
   }
-  if (needsYou && !sessions.length) console.log("No confirmed waits in this list. Some hosts do not report them.");
-  for (const s of sessions)
-    console.log(`${s.id}  ${s.host.padEnd(11)}  ${s.surface.padEnd(7)}  ${s.state.padEnd(5)}${s.attention ? " [" + s.attention + "]" : ""}${s.archived ? "  [archived]" : ""}${s.claude ? "  [" + s.claude.route + " · no delivery]" : ""}  ${(s.lastActive ?? "-").slice(0, 16)}  ${s.name ?? "(untitled)"}  [${s.folder}]`);
+  let previous: string | undefined;
+  try {
+    const sources = [listClaude, listCodex, listAgy];
+    const lists = sessionLists(sources.map(read => observe =>
+      read(limit, inFolder(root), include, via, observe, live?.signal)
+    ), live?.signal);
+    for await (const rows of lists) {
+      const sessions = rows.filter(s => !needsYou || (s.attention && !s.archived))
+        .map(s => ({ ...s, surface: surface(s), attention: s.attention ?? null, deliveryHint: deliveryHint(s) }));
+      if (flags["--json"]) {
+        const text = JSON.stringify(sessions, null, live ? 0 : 2);
+        if (text !== previous) console.log(text);
+        previous = text;
+        continue;
+      }
+      if (needsYou && !sessions.length) console.log("No confirmed waits in this list. Some hosts do not report them.");
+      for (const s of sessions)
+        console.log(`${s.id}  ${s.host.padEnd(11)}  ${s.surface.padEnd(7)}  ${s.state.padEnd(5)}${s.attention ? " [" + s.attention + "]" : ""}${s.archived ? "  [archived]" : ""}${s.claude ? "  [" + s.claude.route + " · no delivery]" : ""}  ${(s.lastActive ?? "-").slice(0, 16)}  ${s.name ?? "(untitled)"}  [${s.folder}]`);
+    }
+  } finally {
+    if (live) process.stdin.pause();
+  }
   return 0;
 }
 

@@ -9,7 +9,7 @@ import { agentEnv, callerSignsInToClaude } from "./agent-env.ts";
 import { advanceThroughCompleteLines, answerFromEntry, type ClaudeOwner, type Receipt, type TranscriptCursor } from "./answers.ts";
 import { desktopSessions, type DesktopSessions } from "./claude-desktop.ts";
 import { background, claudeInterface, lastUse, surface, type Use } from "./route.ts";
-import { sessionList } from "./session-list.ts";
+import { sessionList, type Observe } from "./session-list.ts";
 import type { TurnTimes } from "./turn-result.ts";
 import { claudeRunArgs, claudeRunObserver, readClaudeForegroundOptions, resolveClaudeRunOptions, type ClaudeRunOptions } from "./claude-settings.ts";
 import { type Outgoing, Refused, type SendResult, type Session, UnconfirmedDelivery } from "./types.ts";
@@ -82,10 +82,11 @@ function alive(pid: number): boolean {
 }
 
 // Records of sessions whose process is still running.
-function liveRecords(): Record[] {
+function liveRecords(observe?: Observe): Record[] {
   const out: Record[] = [];
   for (const configDir of claudeHomes()) {
     const dir = join(configDir, "sessions");
+    observe?.(dir, /^\d+\.json$/);
     if (!existsSync(dir)) continue;
     for (const f of readdirSync(dir)) {
       if (!/^\d+\.json$/.test(f)) continue;
@@ -298,7 +299,7 @@ function stoppedSession(t: Transcript, desktop: DesktopSessions, info: Transcrip
   };
 }
 
-function runningSessions(all: Transcript[], desktop: DesktopSessions, running = liveRecords()): Session[] {
+function runningSessions(all: Transcript[], desktop: DesktopSessions, running: Record[]): Session[] {
   const groups = Map.groupBy(running, (r) => r.sessionId);
   return Array.from(groups.values(), (records) => {
     const [first] = records;
@@ -318,10 +319,11 @@ function runningSessions(all: Transcript[], desktop: DesktopSessions, running = 
 }
 
 // Running sessions, then the `limit` most recently active stopped ones.
-export function listClaude(limit: number, inFolder: (f: string) => boolean, includeArchived = false, via?: string): Session[] {
+export function listClaude(limit: number, inFolder: (f: string) => boolean, includeArchived = false, via?: string, observe?: Observe): Session[] {
+  const records = liveRecords(observe);
   const all = transcripts();
-  const desktop = desktopSessions();
-  const running = runningSessions(all, desktop);
+  const desktop = desktopSessions(observe);
+  const running = runningSessions(all, desktop, records);
   const out = running.filter((s) => inFolder(s.folder) && (includeArchived || !s.archived) && (!via || surface(s) === via));
   const ids = new Set(running.map((s) => s.id));
   const stopped = sessionList(limit, includeArchived, via);
