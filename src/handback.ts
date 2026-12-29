@@ -157,8 +157,9 @@ async function openInApp(session: Session, until: number, request: typeof reques
 // For a message that waits to go there. Returns only once the app can take it.
 export async function openForMessage(session: Session, until: number, request = requestDesktop): Promise<void> {
   const { state, detail, reason } = await openInApp(session, until, request);
+  if (state === "blocked") throw new Refused(`${detail} Nothing was sent.`, reason!);
   if (state !== "attached" && !(state === "requested" && session.host === "codex"))
-    throw new Refused(`${detail} Nothing was sent.`, reason ?? "desktop-unconfirmed");
+    throw new Refused(`${session.host === "codex" ? "Codex" : "Claude"} Desktop was asked to open the conversation and did not confirm it. Nothing was sent.`, "desktop-unconfirmed");
 }
 
 type Resolve = (id: string) => Session;
