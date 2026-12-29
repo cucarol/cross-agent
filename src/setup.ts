@@ -221,7 +221,7 @@ export async function setupCommand(args: string[], command = hostCommand, models
   const own = sourcesOf(userWide(row.host, row.installs));
   if (from && own.length && !own.includes(from)) return finish("failed", `This host installs from ${own.join(", ")}. Setup does not switch sources. Nothing was changed.`);
   if ("detail" in next) return next.action === "none" ? finish("unchanged", next.detail) : finish("failed", next.detail + " Nothing was changed.");
-  if (row.host === "agy" && agyAppRunning()) return finish("failed", "Quit the Antigravity app first, in the notification area too. Nothing was changed.");
+  if (row.host === "agy" && await agyAppRunning()) return finish("failed", "Quit the Antigravity app first, in the notification area too. Nothing was changed.");
   const problem = runCommands(row, next.commands, command);
   const now = await readRow(row, command);
   if (problem) return finish("failed", problem, now);

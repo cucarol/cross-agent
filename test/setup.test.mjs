@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { createServer } from "node:net";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -207,10 +208,19 @@ test("setup leaves a plugin the person turned off and an open Antigravity app al
   assert.deepEqual([off.code, off.answer.result, off.ran], [0, "unchanged", []]);
   const daemon = join(home, ".gemini", "antigravity", "daemon");
   mkdirSync(daemon, { recursive: true });
-  writeFileSync(join(daemon, "hub_1.json"), JSON.stringify({ pid: process.pid, httpPort: 1, csrfToken: "x" }));
-  const open = await setup("agy", "--install");
-  assert.deepEqual([open.code, open.ran], [1, []]);
-  assert.match(open.answer.detail, /Quit the Antigravity app/);
+  const app = createServer(socket => socket.end());
+  await new Promise(resolve => app.listen(0, "127.0.0.1", resolve));
+  try {
+    const httpPort = app.address().port;
+    writeFileSync(join(daemon, `hub_${httpPort}.json`), JSON.stringify({ pid: process.pid, httpPort, csrfToken: "x" }));
+    const open = await setup("agy", "--install");
+    assert.deepEqual([open.code, open.ran], [1, []]);
+    assert.match(open.answer.detail, /Quit the Antigravity app/);
+  } finally {
+    await new Promise(resolve => app.close(resolve));
+  }
+  const stale = await setup("agy", "--install");
+  assert.equal(stale.answer.result, "done", "a live PID with a closed server is a stale record");
 });
 
 test("a failed host command and an unreadable list are never reported as installed", async () => {

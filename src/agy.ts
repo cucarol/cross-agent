@@ -1,5 +1,6 @@
 import { spawn } from "node:child_process";
 import { closeSync, existsSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { createConnection } from "node:net";
 import { homedir } from "node:os";
 import { delimiter, join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -8,7 +9,7 @@ import { agentEnv } from "./agent-env.ts";
 import { locked } from "./file-lock.ts";
 import { takeTurn } from "./turns.ts";
 import { type Outgoing, type SendResult, type Session, UnconfirmedDelivery } from "./types.ts";
-import { replaceFile, type Step } from "./store.ts";
+import { alive, replaceFile, type Step } from "./store.ts";
 import { sessionList, type Observe } from "./session-list.ts";
 
 // agy keeps the conversations of its terminal (the CLI) and of the Antigravity app in two stores.
@@ -17,15 +18,6 @@ const stores = { cli: join(gemini, "antigravity-cli"), app: join(gemini, "antigr
 type Store = keyof typeof stores;
 const inboxRoot = join(homedir(), ".cross-agent", "agy", "inbox");
 const shellsDir = join(homedir(), ".cross-agent", "agy", "shells");
-
-function alive(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return (e as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
 
 // annotations/<id>.pbtxt is protobuf text: `title:"..."  archived:true ...`.
 function annotations(store: Store, id: string): { title: string | null; archived?: boolean } {
@@ -81,9 +73,18 @@ const held = (id: string) => locked(join(stores.cli, "presence", `${id}.lock`));
 
 type Hub = { address: string; csrf: string };
 
-// The running app writes daemon/hub_<port>.json with its language server's pid, port and token.
-// Files of earlier runs stay behind.
-function hub(): Hub | undefined {
+// Old hub files outlive the server and the OS reuses its pid.
+function listening(port: number) {
+  return new Promise<boolean>((resolve) => {
+    const socket = createConnection({ host: "localhost", port, timeout: 1000 });
+    const finish = (connected: boolean) => { socket.destroy(); resolve(connected); };
+    socket.once("connect", () => finish(true));
+    socket.once("timeout", () => finish(false));
+    socket.once("error", () => finish(false));
+  });
+}
+
+async function hub(): Promise<Hub | undefined> {
   const dir = join(stores.app, "daemon");
   if (!existsSync(dir)) return undefined;
   let best: { hub: Hub; mtime: number } | undefined;
@@ -92,14 +93,15 @@ function hub(): Hub | undefined {
     try {
       const j = JSON.parse(readFileSync(join(dir, f), "utf8"));
       const mtime = statSync(join(dir, f)).mtimeMs;
-      if (!alive(j.pid) || (best && best.mtime > mtime)) continue;
+      if ((best && best.mtime > mtime) || !Number.isSafeInteger(j.pid) || j.pid < 1 || !alive(j.pid)) continue;
+      if (!Number.isInteger(j.httpPort) || j.httpPort < 1 || j.httpPort > 65535 || !await listening(j.httpPort)) continue;
       best = { hub: { address: `localhost:${j.httpPort}`, csrf: j.csrfToken }, mtime };
     } catch {}
   }
   return best?.hub;
 }
 
-export const agyAppRunning = () => hub() !== undefined;
+export const agyAppRunning = async () => (await hub()) !== undefined;
 
 async function call(h: Hub, method: string, body: object, signal?: AbortSignal): Promise<{ status: number; json: any }> {
   const timeout = AbortSignal.timeout(15_000);
@@ -172,7 +174,7 @@ export async function listAgy(limit: number, inFolder: (f: string) => boolean, i
     if (s) list.add(s);
   }
   const out = list.sessions;
-  const h = out.some((s) => s.native.store === "app") ? hub() : undefined;
+  const h = out.some((s) => s.native.store === "app") ? await hub() : undefined;
   if (h)
     await Promise.all(
       out
@@ -239,7 +241,7 @@ async function sendMessage(h: Hub, o: Outgoing) {
 }
 
 async function sendApp(o: Outgoing, permit: () => boolean): Promise<SendResult | "skipped"> {
-  const h = hub();
+  const h = await hub();
   if (!h) {
     if (!pluginInstalled())
       throw new Error("The Antigravity app is not running, so the conversation cannot be reached. Start the app, then send again.");
