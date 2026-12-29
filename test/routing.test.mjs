@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { after, before, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -43,6 +43,7 @@ if (args[0] === "auth") {
   // The second profile has no login of its own.
   console.log(JSON.stringify({ loggedIn: !process.env.CLAUDE_CONFIG_DIR || secrets.includes("ANTHROPIC_API_KEY") }));
 } else if (args[0] === "--desktop") {
+  if (process.env.FAKE_REFUSES) process.exitCode = 1;
   log({ did: process.stdin.isTTY ? "open" : "no terminal", id: args[args.indexOf("--resume") + 1] });
 } else {
   const id = args[args.indexOf("--resume") + 1];
@@ -89,8 +90,10 @@ before(() => {
   for (const dir of [programs, project, desktopRecords, codexHome, join(claudeHome, "sessions")]) mkdirSync(dir, { recursive: true });
   fakeProgram(programs, "claude", claude);
   // What the machine says is running, and the request that makes Codex Desktop load a thread.
-  fakeProgram(programs, windows ? "powershell" : "ps", `import { existsSync } from "node:fs";
+  fakeProgram(programs, windows ? "powershell" : "ps", logging + `import { existsSync } from "node:fs";
 const { FAKE_APP = "", FAKE_APP_AFTER } = process.env;
+const thread = /codex:\\/\\/threads\\/([\\w-]+)/.exec(args.at(-1))?.[1];
+if (thread) log({ did: "show", id: thread });
 console.log(!FAKE_APP_AFTER || existsSync(FAKE_APP_AFTER) ? FAKE_APP : "");`);
   fakeProgram(programs, windows ? "cmd" : "open", logging + `log({ did: "wake", id: args.at(-1).split("/").at(-1) });`);
   const cli = windows ? join(env.APPDATA, "npm", "node_modules", "@openai", "codex", "bin") : programs;
@@ -198,7 +201,7 @@ test("a stopped Claude conversation runs in the background only if its user left
       assert.deepEqual([sent.state, sent.reason, sent.to], ["failed", reason, id]);
       assert.equal(sent.receipt.delivery, "failed");
       assert.match(sent.detail, /Nothing was sent or started\./);
-      assert.match(sent.detail, reason === "desktop-app" ? new RegExp(`handback ${id} --open, then send again\\.$`) : /then send again\.$/);
+      assert.match(sent.detail, reason === "desktop-app" ? /send it again with --open, which opens the conversation there first\.$/ : /then send again\.$/);
       assert.deepEqual([seen.surface, seen.deliveryHint], [surface, "blocked"]);
     });
   }
@@ -323,33 +326,103 @@ test("a stopped Desktop conversation can still be handed back to Desktop", async
   assert.equal((await run(["handback", id])).out.state, "ready");
 });
 
-test("a message to a sleeping Desktop conversation follows once Desktop has it open again, with one program on it throughout", { skip: !windows }, async () => {
-  const id = conversation(row("claude-desktop"), row("sdk-cli"));
-  inDesktop(id);
-  // Opening needs the machine's own shell, which the other tests replace.
+// Opening needs the machine's own shell, which the other tests replace.
+function realShell() {
   const only = join(home, "claude-only");
-  mkdirSync(only, { recursive: true });
-  fakeProgram(only, "claude", claude);
-  const real = { PATH: [only, join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0")].join(";") };
-  const send = () => run(["send", id, "--as", "build", "--event", "wake", "ready"], real);
-  assert.equal((await send()).out.reason, "desktop-app");
-  const opening = run(["handback", id, "--open"], real);
-  for (const until = Date.now() + 20_000; !did(id).length && Date.now() < until; ) await sleep(50);
+  if (!existsSync(only)) {
+    mkdirSync(only);
+    fakeProgram(only, "claude", claude);
+  }
+  return { PATH: [only, join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0")].join(";") };
+}
+// As cue sends: the text in a file opened as standard input, and an id of its own.
+async function pressSend(id, messageId, text, more) {
+  const file = join(home, messageId + ".txt");
+  writeFileSync(file, text);
+  const input = openSync(file, "r");
+  const child = spawn(process.execPath, [bin, "send", id, "--as", "cue", "--no-reply", "--open", "--json", "--id", messageId, "-"],
+    { cwd: home, env: { ...env, ...more }, windowsHide: true, detached: true, stdio: [input, "pipe", "ignore"] });
+  closeSync(input);
+  let out = "";
+  child.stdout.on("data", (data) => (out += data));
+  const code = await new Promise((resolve) => child.on("close", resolve));
+  return { code, out: JSON.parse(out) };
+}
+const asked = async (id, what, times = 1) => {
+  for (const until = Date.now() + 20_000; did(id).filter((d) => d === what).length < times; await sleep(50)) assert.ok(Date.now() < until, `no ${what}`);
+};
+
+test("two messages sent with --open reach a sleeping Desktop conversation once each, through one opening", { skip: !windows }, async () => {
+  const id = conversation(row("claude-desktop"), row("sdk-cli")), real = realShell();
+  inDesktop(id);
+  const [first, second] = [randomUUID(), randomUUID()];
+  const sends = [pressSend(id, first, "第一条 😀", real)];
+  await asked(id, "open");
   // Claude has asked, and Desktop has yet to start the conversation.
-  const [early, again] = await Promise.all([send(), run(["handback", id, "--open"], real)]);
-  assert.deepEqual([early.out.reason, again.out.reason], ["desktop-app", "active"]);
+  sends.push(pressSend(id, second, "second", real));
+  const plain = await run(["send", id, "--as", "tester", "no permission"], real);
+  const other = await run(["handback", id, "--open"], real);
+  assert.deepEqual([plain.out.reason, other.out.reason], ["desktop-app", "active"]);
+  const { state, to, receipt } = (await run(["status", first], real)).out;
+  assert.deepEqual([state, to, receipt.delivery], ["pending", id, "pending"], "nothing is said to be sent while it opens");
   const desktop = await running(id, "claude-desktop");
   try {
-    assert.equal((await opening).out.state, "attached");
-    const delivered = await Promise.all([send(), send()]);
-    assert.equal(new Set(delivered.map(({ out }) => out.messageId)).size, 1);
-    assert.deepEqual(desktop.got, [delivered[0].out.messageId]);
-    assert.equal((await run(["status", desktop.got[0]], real)).out.receipt.delivery, "confirmed");
+    const [one] = await Promise.all(sends);
+    assert.deepEqual([one.code, one.out.messageId, one.out.state], [0, first, "delivered"], JSON.stringify(one.out));
+    assert.equal((await settled(second)).state, "delivered");
+    assert.deepEqual(desktop.got, [first, second]);
+    const again = await run(["send", id, "--as", "cue", "--open", "--id", first, "again"], real);
+    assert.match(again.out.detail, /already taken/);
+    assert.equal((await run(["send", id, "--as", "cue", "--open", "awake"], real)).out.state, "delivered");
+    assert.equal(desktop.got.length, 3);
   } finally {
     await desktop.close();
   }
-  assert.equal((await send()).out.messageId, desktop.got[0], "asleep again, the event it took is not sent twice");
   assert.deepEqual(did(id), ["open"]);
+});
+
+test("a message sent with --open fails under its own id when Desktop cannot be opened, and runs nowhere else", { skip: !windows }, async () => {
+  const id = conversation(row("claude-desktop"));
+  inDesktop(id);
+  const failed = async (reason, more) => {
+    const messageId = randomUUID();
+    const { code, out } = await pressSend(id, messageId, "hello", { ...realShell(), ...more });
+    assert.deepEqual([code, out.messageId, out.state, out.reason, out.receipt.delivery], [1, messageId, "failed", reason, "failed"], JSON.stringify(out));
+    assert.match(out.detail, /Nothing was sent\.$/);
+    assert.equal((await run(["status", messageId])).out.reason, reason);
+  };
+  await failed("missing-cli", { PATH: home });
+  await failed("desktop-unconfirmed", { FAKE_REFUSES: "1" });
+  assert.deepEqual(did(id), ["open"]);
+});
+
+test("--open opens nothing for a conversation that does not need Desktop, or when the message could not go there", async () => {
+  const opens = async (id, ...args) => (await run(["send", id, "--as", "tester", "--open", ...args, "hello"])).out;
+  const terminal = conversation(row("cli"));
+  assert.equal((await settled((await opens(terminal)).messageId)).state, "done");
+  assert.deepEqual(did(terminal), ["resume"]);
+  const editor = conversation(row("claude-vscode"));
+  assert.equal((await opens(editor)).reason, "interface-unknown");
+  const sleeping = conversation(row("claude-desktop"));
+  assert.equal((await opens(sleeping, "--model", "opus")).reason, "claude-live-settings");
+  for (const args of [["--event", "one"], ["--desktop"]]) assert.equal((await run(["send", sleeping, "--as", "tester", "--open", ...args, "hello"])).code, 2);
+  const background = await running(sleeping, "sdk-cli", "busy");
+  try {
+    assert.equal((await opens(sleeping)).reason, "claude-background");
+    assert.deepEqual(background.got, []);
+  } finally {
+    await background.close();
+  }
+  assert.deepEqual([...did(editor), ...did(sleeping)], []);
+});
+
+test("the permission to open ends with the time send waits", async () => {
+  const id = conversation(row("claude-desktop")), dir = join(home, "late", randomUUID());
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, "job.json"), JSON.stringify({ sessionId: id, configDir: claudeHome, text: "late", from: { name: "cue" }, files: [], reply: null, options: {}, openUntil: Date.now() - 1 }));
+  await new Promise((resolve) => execFile(process.execPath, [bin, "_claude-run", dir], { env, windowsHide: true }, resolve));
+  assert.equal((await run(["status", basename(dir)])).out.reason, "desktop-unconfirmed");
+  assert.deepEqual(did(id), []);
 });
 
 function thread(source, originator) {
@@ -399,7 +472,7 @@ for (const { name, from, open, held, lock, does, state, reason } of threads) {
       const sent = (await run(["send", id, "--as", "tester", "hello"], { ...(open && { FAKE_APP: app }), ...(held && { FAKE_HELD: "1" }) })).out;
       const final = await settled(sent.messageId);
       assert.deepEqual([did(id), final.state, final.reason, final.to], [does, state, reason, id], JSON.stringify(final));
-      if (reason) assert.match(final.error, /Nothing was sent or started\..*then send again\.$/);
+      if (reason) assert.match(final.error, /Nothing was sent or started\..*(send it again with --open|then send again)/);
     } finally {
       await release?.();
     }
@@ -413,6 +486,22 @@ test("reopening a Desktop thread is reported once Desktop is up, so the message 
   const { out } = await run(["handback", id, "--open"], { FAKE_APP: app, FAKE_APP_AFTER: started });
   assert.deepEqual([out.state, existsSync(started)], ["requested", true]);
   assert.equal((await run(["send", id, "--as", "tester", "hello"], { FAKE_APP: app, FAKE_APP_AFTER: started })).out.state, "queued");
+});
+
+test("two messages sent with --open bring Codex Desktop up once, and each enters the thread's queue once", { skip: !windows }, async () => {
+  const id = thread("vscode", "Codex Desktop"), started = join(home, "desktop-up"), up = { FAKE_APP: app, FAKE_APP_AFTER: started };
+  const [first, second] = [randomUUID(), randomUUID()];
+  const sends = [pressSend(id, first, "one", up)];
+  await asked(id, "show");
+  sends.push(pressSend(id, second, "two", up));
+  const plain = await run(["send", id, "--as", "tester", "no permission"], up);
+  assert.equal(plain.out.reason, "desktop-app");
+  setTimeout(() => writeFileSync(started, ""), 2000);
+  await Promise.all(sends);
+  for (const messageId of [first, second]) assert.equal((await settled(messageId)).state, "queued");
+  // The wake follows the record of the queue's yes.
+  await asked(id, "wake", 2);
+  assert.deepEqual(did(id).sort(), ["queue", "queue", "show", "wake", "wake"]);
 });
 
 test("a private question is answered whatever the thread's origin, with nothing open", async () => {
@@ -432,8 +521,8 @@ test("a conversation in another profile answers with that profile's own login, n
 });
 
 test("no program was given another host's credentials or the caller's account", () => {
-  const own = { open: undefined, login: "ANTHROPIC_API_KEY", resume: "ANTHROPIC_API_KEY", exec: "OPENAI_API_KEY", queue: "OPENAI_API_KEY", private: "OPENAI_API_KEY", wake: "OPENAI_API_KEY" };
+  const own = { open: undefined, show: "OPENAI_API_KEY", login: "ANTHROPIC_API_KEY", resume: "ANTHROPIC_API_KEY", exec: "OPENAI_API_KEY", queue: "OPENAI_API_KEY", private: "OPENAI_API_KEY", wake: "OPENAI_API_KEY" };
   const rows = readFileSync(logFile, "utf8").trim().split("\n").map((l) => JSON.parse(l));
-  assert.deepEqual(new Set(rows.map((r) => r.did)), new Set(Object.keys(own).filter((k) => (k !== "wake" || appCanRun) && (k !== "open" || windows))));
+  assert.deepEqual(new Set(rows.map((r) => r.did)), new Set(Object.keys(own).filter((k) => (k !== "wake" || appCanRun) && ((k !== "open" && k !== "show") || windows))));
   for (const r of rows) assert.ok(r.secrets.every((k) => k === own[r.did]), JSON.stringify(r));
 });

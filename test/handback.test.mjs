@@ -14,7 +14,7 @@ process.env.USERPROFILE = process.env.HOME = home;
 process.env.CODEX_HOME = join(home, ".codex");
 process.env.APPDATA = process.env.LOCALAPPDATA = process.env.XDG_CONFIG_HOME = home;
 delete process.env.CLAUDE_CONFIG_DIR;
-const { handback, handbackPlan, desktopLaunch } = await import("../src/handback.ts");
+const { handback, handbackPlan, desktopLaunch, openForMessage } = await import("../src/handback.ts");
 const { takeTurn, hasTurn } = await import("../src/turns.ts");
 const { database, claimOutcome } = await import("../src/store.ts");
 const { rolloutState } = await import("../src/codex.ts");
@@ -228,6 +228,23 @@ test("opening shares the writer ticket, never queues a delayed open and does not
   assert.equal(hasTurn(s.id),false);
   claimOutcome(randomUUID(),{state:"pending",host:"codex",to:s.id,pid:process.pid,sender:true});
   assert.equal((await handback(s.id,"gui",true,()=>s,never)).state,"blocked");
+});
+
+test("a message goes on once Claude's own app runs the conversation or Codex's app is up, and otherwise says why not", async () => {
+  const soon = () => Date.now() + 600, says = (answer) => () => Promise.resolve(answer);
+  const asleep = (native) => { const s = claude(); Object.assign(s.native,{interface:"claude-desktop",...native}); return s; };
+  const record = join(sessions,process.pid+".json"), s = asleep();
+  await openForMessage(s,soon(),()=>{
+    writeFileSync(record,JSON.stringify({pid:process.pid,sessionId:s.id,entrypoint:"claude-desktop",cwd:home,status:"idle",messagingSocketPath:"inbox"}));
+    return Promise.resolve(true);
+  });
+  rmSync(record);
+  await openForMessage(codex(),soon(),says(true));
+  for (const [target,answer] of [[asleep(),true],[asleep(),false],[codex(),false]])
+    await assert.rejects(openForMessage(target,soon(),says(answer)),{reason:"desktop-unconfirmed",message:/Nothing was sent\.$/});
+  await assert.rejects(openForMessage(asleep({configDir:undefined}),soon(),never),{reason:"missing-context"});
+  await assert.rejects(openForMessage({...asleep(),folder:join(home,"gone")},soon(),never),{reason:"missing-context"});
+  await assert.rejects(openForMessage({...asleep(),claude:{route:"overlap"}},soon(),never),{reason:"unavailable"});
 });
 
 test("a pending Codex queue entry prevents handback and stays exactly where it was", async () => {

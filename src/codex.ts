@@ -119,6 +119,7 @@ export type CodexJob = {
   program?: string;
   check?: string;
   question?: "project" | "history" | "visible";
+  openUntil?: number;
 };
 
 // Codex's own queue (`codex queue`): whichever app-server has the thread loaded runs the item as the thread's next turn.
@@ -262,7 +263,7 @@ function wakeDesktopApp(threadId: string): void {
 // Whichever program holds a thread gets its messages through the queue. A thread that neither its origin
 // nor a holder places is refused, because the app being open or closed says nothing about it.
 // Never both, and never twice: a headless run would also drain a queued copy.
-export async function deliverCodex(job: CodexJob, status: (s: Step) => void, log: (s: string) => void, permit: (queue?: Queued) => boolean): Promise<"done" | "queued" | "skipped" | { answer?: string }> {
+export async function deliverCodex(job: CodexJob, status: (s: Step) => void, log: (s: string) => void, permit: (queue?: Queued) => boolean, open: (s: Session) => Promise<void>): Promise<"done" | "queued" | "skipped" | { answer?: string }> {
   const t = findThread(job.threadId);
   if (!t) throw new Error(`Codex thread ${job.threadId} not found`);
   if (job.question && job.question !== "visible") {
@@ -271,15 +272,27 @@ export async function deliverCodex(job: CodexJob, status: (s: Step) => void, log
     return askCodex(job, { cwd: plainPath(t.cwd), model, modelProvider: t.model_provider }, status, permit);
   }
   const from = surface(t.session);
-  const app = from === "gui" && desktopAppRunning();
-  if (from === "cli") {
-    const result = await runHeadless(t, job, status, log, permit);
-    if (result !== "held") return result;
-  } else if (!app && !locked(join(codexHome, "thread-writer-locks", `${t.id}.lock`))) {
-    throw notOpen(t.session);
+  let app = false, offset = 0;
+  const reachable = () => (app = from === "gui" && desktopAppRunning()) || locked(join(codexHome, "thread-writer-locks", `${t.id}.lock`));
+  let release: (() => void) | undefined;
+  let queue: Awaited<ReturnType<typeof addQueued>>;
+  try {
+    if (from === "cli") {
+      const result = await runHeadless(t, job, status, log, permit);
+      if (result !== "held") return result;
+    } else if (!reachable()) {
+      if (!job.openUntil) throw notOpen(t.session);
+      release = await takeTurn(t.id, () => status({ state: "waiting", detail: "An earlier message is opening the thread. This one follows it." }));
+      if (!reachable()) {
+        await open(t.session);
+        app = true;
+      }
+    }
+    offset = statSync(plainPath(t.rollout_path), { throwIfNoEntry: false })?.size ?? 0;
+    queue = await addQueued(job, { rollout: t.rollout_path, offset }, permit);
+  } finally {
+    release?.();
   }
-  const offset = statSync(plainPath(t.rollout_path), { throwIfNoEntry: false })?.size ?? 0;
-  const queue = await addQueued(job, { rollout: t.rollout_path, offset }, permit);
   if (!queue) return "skipped";
   const queuedAt = new Date().toISOString();
   log(`queued as item ${queue.item}`);

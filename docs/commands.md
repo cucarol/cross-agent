@@ -28,7 +28,7 @@ Exit 0 means at least one CLI is installed and each installed CLI returned `read
 
 Checks the original conversation without sending a prompt. The default is a desktop preview. Add `--open` to request the existing Codex thread or resume the finished Claude session in Desktop. Use `--via cli` without `--open` for a command to run in the original project and profile. Antigravity's terminal and app histories are separate.
 
-For Claude, `--open` runs `claude --desktop --resume` with the profile's own login, in a terminal that is not shown because the command requires one. It then waits up to 30 seconds for the session to run in Desktop. For Codex it waits for the app to start. A request that takes longer is left alone and reported as `unknown`. Desktop comes to the front, so no other command opens it.
+For Claude, `--open` runs `claude --desktop --resume` with the profile's own login, in a terminal that is not shown because the command requires one. It then waits up to 30 seconds for the session to run in Desktop. For Codex it waits for the app to start. A request that takes longer is left alone and reported as `unknown`. Desktop comes to the front. Apart from [`send --open`](#send), no other command opens it.
 
 An open request takes the same exclusive turn as background work or returns immediately. It never schedules a delayed window or removes queued messages. A running writer, an ambiguous session, a pending Codex queue or a missing end record can prevent handback. A conversation that already belongs to Claude Desktop or Codex Desktop needs no end record, because it returns to its own app.
 
@@ -160,7 +160,7 @@ The `state` field has these values:
 
 ## send
 
-`cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply | --work | --wait <seconds> [--with-history]] [--id <uuid> | --event <key>] [--supersedes <message id>] [--desktop | [--model <model>] [--effort <level>]] [--json] <text>`
+`cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply | --work | --wait <seconds> [--with-history]] [--id <uuid> | --event <key>] [--supersedes <message id>] [--open | --desktop | [--model <model>] [--effort <level>]] [--json] <text>`
 
 `send` addresses one session. Ordinary messages appear in the conversation.
 
@@ -173,6 +173,7 @@ The `state` field has these values:
 | `--as <name>` | Sends as a program called `<name>`, with no session. |
 | `--reply <line>` | Ends the message with `<line>` in place of the default reply line. |
 | `--no-reply` | Ends the message with no reply line. |
+| `--open` | Let this message open its conversation first, if that belongs to Claude Desktop or Codex Desktop and is not open. See [Opening a conversation for a message](#opening-a-conversation-for-a-message). Incompatible with `--desktop` and `--event`. |
 | `--desktop` | Send only to a single open Claude Desktop inbox. No background session starts and no window opens. A Desktop conversation gets the same answer as without the option. |
 | `--model <model>` | Request this model for a stopped Claude session whose `surface` is `cli`. |
 | `--effort <level>` | Request `low`, `medium`, `high`, `xhigh`, or `max` for such a session. The model and account determine which levels are available. |
@@ -245,9 +246,24 @@ A receiver that finished the work before delivery can [acknowledge that key](#in
 | `claude-missing` | The Claude Code session is stopped and the Claude CLI is not installed. |
 | `claude-no-answer` | The Claude Code session is stopped and `claude auth status` did not answer in time. |
 | `claude-signed-out` | The Claude Code session is stopped and the Claude CLI is not logged in to its account. |
-| `desktop-app` | The conversation belongs to Claude Desktop or Codex Desktop, which does not have it open. Reopen it with [`handback --open`](#handback), then send again. |
+| `desktop-app` | The conversation belongs to Claude Desktop or Codex Desktop, which does not have it open. If the user asked for the message, send it again with [`--open`](#opening-a-conversation-for-a-message). |
 | `interface-unknown` | The host's records do not place the conversation in Desktop, a terminal or the background, and none is seen to have it open. Open it where you use it, then send again. |
 | `claude-background` | A background run has a Claude session open that belongs to Desktop or another client. Opening it now would give it two writers. Wait for the run to end, then send again. |
+
+| `desktop-unconfirmed` | `--open` asked for the conversation, and its app did not show it ready in time. Nothing was sent. Look at the app before you send again. |
+| `missing-cli` | `--open` needs the Claude CLI to ask Claude Desktop for a conversation, and it is not installed. |
+
+### Opening a conversation for a message
+
+The desktop apps close conversations that nobody uses, and a closed one takes no messages. Add `--open` when the user asked for this message:
+
+```text
+cross-agent send <id> --open --json "Review this build."
+```
+
+If the conversation belongs to Claude Desktop or Codex Desktop and is not open, `send` makes the same request as [`handback --open`](#handback). It delivers the message, under the same message id, once Claude Desktop runs the conversation in its own profile or Codex Desktop is up. In every other case the message takes its usual route and nothing opens.
+
+A window can take the screen from whoever is using it, so leave `--open` out of hooks, timers, notifications and discussions between agents. The permission ends just before the 90 seconds that a `send` has, so no window comes later. A message that comes while another one opens the conversation follows it and opens nothing itself. If the opening fails or another program takes the conversation first, the message is refused. It never runs in the background instead.
 
 ## work
 

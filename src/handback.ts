@@ -108,7 +108,7 @@ export function desktopLaunch(s: Session, platform = process.platform, findClaud
   const options = { windowsHide: true, stdio: "ignore" as const };
   if (s.host === "claude-code") {
     const claude = findClaude();
-    if (!claude) throw new Refused("Claude CLI is not installed.", "missing-cli");
+    if (!claude) throw new Refused("The Claude CLI, which asks Desktop to open a conversation, is not installed. Nothing was sent.", "missing-cli");
     return { ...inHiddenTerminal(claude, ["--desktop", "--resume", s.id], platform), options: {
       ...options, env: claudeEnv(String(s.native.configDir), true), cwd: s.folder,
     } };
@@ -137,6 +137,30 @@ async function requestDesktop(s: Session, until: number): Promise<boolean> {
   return true;
 }
 
+// Asks the app to open its conversation and waits for what a message needs there: Claude's process, or Codex's
+// server. The caller holds the conversation's turn, so there is one request at a time.
+async function openInApp(session: Session, until: number, request: typeof requestDesktop): Promise<Result> {
+  const plan = handbackPlan(session, "gui");
+  if (plan.state !== "ready") return plan;
+  let accepted: boolean | undefined, refusal: unknown;
+  void request(session, until).then((ok) => { accepted = ok; }, (e) => { accepted = false; refusal = e; });
+  for (; accepted !== false && Date.now() < until; await sleep(250)) {
+    const live = session.host === "claude-code" ? readRecord(session.id) : undefined;
+    if (live?.entrypoint === "claude-desktop" && live.configDir === session.native.configDir) return attached();
+    if (accepted && session.host === "codex") break;
+  }
+  if (refusal) throw refusal;
+  return accepted ? { state: "requested", detail: "Desktop open requested. The visible conversation is not verified." }
+    : { state: "unknown", detail: "The app did not confirm the open request. Check it before retrying." };
+}
+
+// For a message that waits to go there. Returns only once the app can take it.
+export async function openForMessage(session: Session, until: number, request = requestDesktop): Promise<void> {
+  const { state, detail, reason } = await openInApp(session, until, request);
+  if (state !== "attached" && !(state === "requested" && session.host === "codex"))
+    throw new Refused(`${detail} Nothing was sent.`, reason ?? "desktop-unconfirmed");
+}
+
 type Resolve = (id: string) => Session;
 export async function handback(id: string, via: "cli" | "gui", open: boolean, resolve: Resolve, request = requestDesktop): Promise<Result> {
   if (!messageIdPattern.test(id)) return blocked("full-id", "Use the full session id from list.");
@@ -146,18 +170,7 @@ export async function handback(id: string, via: "cli" | "gui", open: boolean, re
   try {
     const session = resolve(id);
     if (session.id !== id || dispatching(session)) return running();
-    const plan = handbackPlan(session, via);
-    if (!open || plan.state !== "ready") return plan;
-    const until = Date.now() + 30_000;
-    let accepted: boolean | undefined;
-    void request(session, until).then((ok) => { accepted = ok; });
-    for (; accepted !== false && Date.now() < until; await sleep(250)) {
-      const live = session.host === "claude-code" ? readRecord(id) : undefined;
-      if (live?.entrypoint === "claude-desktop" && live.configDir === session.native.configDir) return attached();
-      if (accepted && session.host === "codex") break;
-    }
-    return accepted ? { state: "requested", detail: "Desktop open requested. The visible conversation is not verified." }
-      : { state: "unknown", detail: "The app did not confirm the open request. Check it before retrying." };
+    return open ? await openInApp(session, Date.now() + 30_000, request) : handbackPlan(session, via);
   } finally { release?.(); }
 }
 

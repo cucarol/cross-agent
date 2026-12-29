@@ -69,11 +69,11 @@ export function surface(s: Session): "gui" | "cli" | "unknown" {
   }
 }
 
-// The answer when nothing has a conversation open and it may not run on its own. Opening a window is a request of its own.
+// The answer when nothing has a conversation open and it may not run on its own. Only its user's own message may open one.
 export function notOpen(s: Session): Refused {
   const [what, app] = s.host === "codex" ? ["Codex thread", "Codex Desktop"] : ["Claude Code session", "Claude Desktop"];
   return surface(s) === "gui"
-    ? new Refused(`${what} ${s.id} belongs to ${app}, which does not have it open. Nothing was sent or started. If the user asked for this message, reopen it with cross-agent handback ${s.id} --open, then send again.`, "desktop-app")
+    ? new Refused(`${what} ${s.id} belongs to ${app}, which does not have it open. Nothing was sent or started. If the user asked for this message, send it again with --open, which opens the conversation there first.`, "desktop-app")
     : new Refused(`${what} ${s.id} is not known to belong to a desktop app or a terminal, and none is seen to have it open. Nothing was sent or started. Open it where it is used, then send again.`, "interface-unknown");
 }
 

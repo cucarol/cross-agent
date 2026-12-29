@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { type AgyJob, agyTranscript, deliverAgyHeadless, findAgy, listAgy, noteAgyShell, sendAgy } from "./agy.ts";
 import { instruction, receipt, type Receipt } from "./answers.ts";
 import { checkClaudeRoute, claudeTranscript, claudeExe, claudeLogin, deliverClaudeHeadless, findClaude, listClaude, readRecord, sendClaude } from "./claude.ts";
-import { claudeReach, deliveryHint, surface } from "./route.ts";
+import { claudeReach, deliveryHint, notOpen, surface } from "./route.ts";
 import { parseClaudeEffort, parseClaudeModel, type ClaudeRunOptions } from "./claude-settings.ts";
 import { hasTurn, takeTurn } from "./turns.ts";
 import { type CodexJob, deliverCodex, findThreads, listCodex } from "./codex.ts";
@@ -19,7 +19,7 @@ import { detectSender } from "./sender.ts";
 import { defaultsCommand, defaultsUsage } from "./defaults.ts";
 import { modelsCommand, modelsUsage } from "./models.ts";
 import { quotaCommand, quotaUsage } from "./quota.ts";
-import { handbackCommand, handbackUsage } from "./handback.ts";
+import { handbackCommand, handbackUsage, openForMessage } from "./handback.ts";
 import { setupCommand, setupUsage } from "./setup.ts";
 import { startCommand, startRunner, startUsage } from "./start.ts";
 import { collected, requester, showWork } from "./work.ts";
@@ -45,7 +45,7 @@ ${handbackUsage}
       --needs-you shows only waits with evidence. An empty list cannot rule out other prompts.
       --include-archived counts archives separately. Restore them in the host before sending.
 
-  cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply | --work | --wait <seconds> [--with-history]] [--id <uuid> | --event <key>] [--supersedes <message id>] [--desktop | [--model <model>] [--effort <level>]] [--json] <text>
+  cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply | --work | --wait <seconds> [--with-history]] [--id <uuid> | --event <key>] [--supersedes <message id>] [--open | --desktop | [--model <model>] [--effort <level>]] [--json] <text>
       Delivers <text> into that one session's conversation; an idle session starts a turn on it.
       Use - as <text> to read it from stdin. A unique id prefix is enough.
       The sender is the session that runs the command; --from-name renames it, --as <name> sends as
@@ -53,6 +53,8 @@ ${handbackUsage}
       The message ends with a line saying how to answer through cross-agent; --reply replaces it, --no-reply leaves it out.
       --wait asks Claude Code, Codex or Antigravity for a direct answer. Wait up to that many seconds (0 to collect later).
       --work asks for a result in the original session. Track these assignments with cross-agent work.
+      --open lets this message open its conversation in Claude Desktop or Codex Desktop if it belongs there and is
+      not open. Only for a message its user asked for. It brings a window forward, and opens nothing otherwise.
       --desktop requires a single open Claude Desktop inbox. It never resumes a session.
       --model <name> and --effort <low|medium|high|xhigh|max> apply only to a stopped Claude session with interface cli.
       Without them, a resume uses the session's Desktop choices or recent foreground settings when known.
@@ -201,7 +203,7 @@ function note(msgId: string, step: Parameters<typeof recordOutcome>[1]): void {
 }
 
 async function send(args: string[]): Promise<number> {
-  const { flags, rest } = parse(args, ["--model", "--effort"]);
+  const { flags, rest } = parse(args, ["--model", "--effort"], ["--open"]);
   const [id, ...words] = rest;
   if (!id || words.length === 0) {
     console.error(usage);
@@ -219,6 +221,12 @@ async function send(args: string[]): Promise<number> {
   }
   if (replace && (replace.length !== 1 || !messageIdPattern.test(replace[0]) || flags["--as"] || flags["--event"] || wait)) {
     const detail = "--supersedes takes one message id and requires an ordinary session send, without --as, --event or --wait.";
+    if (json) console.log(JSON.stringify({ state: "failed", detail }));
+    else console.error(detail);
+    return 2;
+  }
+  if (flags["--open"] && (flags["--event"] || flags["--desktop"])) {
+    const detail = "--open is for a message its user asked for and cannot be combined with --event or --desktop.";
     if (json) console.log(JSON.stringify({ state: "failed", detail }));
     else console.error(detail);
     return 2;
@@ -379,6 +387,7 @@ type ClaudeJob = {
   reply: string | null;
   wait: boolean;
   options: ClaudeRunOptions;
+  openUntil?: number;
 };
 
 function claudeOptions(flags: Record<string, string[]>, to: Session): ClaudeRunOptions {
@@ -447,8 +456,9 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
   const from: Sender = flags["--as"] ? { name: flags["--as"][0] || "cross-agent", bypass: () => !!detectSender().bypass?.() } : sender ?? detectSender(flags["--from-name"]?.[0]);
   if (from.id === to.id) throw new Error("That is this session; pick another one.");
   const reach = to.host === "claude-code" ? claudeReach(to, !!flags["--desktop"]) : undefined;
-  if (reach instanceof Refused) throw reach;
-  if (reach === "inbox") requireLiveSettings(options);
+  const asleep = reach instanceof Refused && reach.reason === "desktop-app";
+  if (reach instanceof Refused && !(asleep && flags["--open"])) throw reach;
+  if (asleep || reach === "inbox") requireLiveSettings(options);
   const origin = to.host === "codex" && !flags["--wait"] && from.id && from.host ? from.host + ":" + from.id : undefined;
   const supersedes = flags["--supersedes"]?.[0];
   if (supersedes) {
@@ -461,7 +471,9 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
   const progress = (to.host === "codex" && !flags["--wait"]) || flags["--work"] ? { sentAt, supersedes } : undefined;
   note(msgId, { state: "pending", detail: "send is checking the session", to: to.id, host: to.host, pid: process.pid, sender: true, origin, progress });
   // A temporary inbox can close after accepting bytes but before Claude takes another prompt.
-  const headless = reach === "resume" || (to.host === "claude-code" && to.native.entrypoint === "sdk-cli" && hasTurn(to.id));
+  // Ends early enough for send to report an opening that failed.
+  const openUntil = flags["--open"] ? deadline - 5000 : undefined;
+  const headless = asleep || reach === "resume" || (to.host === "claude-code" && to.native.entrypoint === "sdk-cli" && hasTurn(to.id));
   const configDir = headless ? (to.native as { configDir: string }).configDir : "";
   if (reach === "resume") {
     const exe = claudeExe();
@@ -513,7 +525,7 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
   if (to.host === "claude-code") {
     const { bypass, ...sender } = from;
     const job: ClaudeJob = {
-      sessionId: to.id, configDir, text, from: sender, bypass: !!bypass?.(), files, reply, wait: !!flags["--wait"], options,
+      sessionId: to.id, configDir, text, from: sender, bypass: !!bypass?.(), files, reply, wait: !!flags["--wait"], options, openUntil: asleep ? openUntil : undefined,
     };
     if (headless) return run("_claude-run", job);
     if (!permit()) return skipped();
@@ -543,7 +555,7 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
   }
 
   const check = origin && recording ? `Queued note. Check for later decisions before acting: ${command} inbox --for ${msgId} --json` : undefined;
-  return run("_codex-run", { msgId, threadId: to.id, check, question, text: o.body, images: files.filter(isImage), program: flags["--as"]?.[0] } satisfies CodexJob);
+  return run("_codex-run", { msgId, threadId: to.id, check, question, text: o.body, images: files.filter(isImage), program: flags["--as"]?.[0], openUntil } satisfies CodexJob);
 }
 
 const isImage = (f: string) => /\.(png|jpe?g|gif|webp)$/i.test(f);
@@ -625,16 +637,34 @@ async function runJob<J>(
   }
 }
 
+// Opens the conversation for a message that may. That holds only while send itself waits, because a window that came
+// later would take the screen from whatever its user does by then.
+async function openFor(s: Session, openUntil: number | undefined, status: (s: Step) => void) {
+  const refusal = notOpen(s);
+  if (refusal.reason !== "desktop-app" || !openUntil) throw refusal;
+  if (Date.now() >= openUntil) throw new Refused("There was no time left to open the conversation in its desktop app. Nothing was sent.", "desktop-unconfirmed");
+  status({ state: "pending", detail: "The conversation is being opened in its desktop app. The message goes there next." });
+  await openForMessage(s, openUntil);
+}
+
 const claudeRun = (dir: string) =>
   runJob<ClaudeJob>(dir, async (job, status, log, permit) => {
     const release = await takeTurn(job.sessionId, () =>
       status({ state: "waiting", detail: "An earlier message is running. The recipient will be checked again before delivery." }));
     try {
       const id = basename(dir);
-      const to = resolveTarget(job.sessionId, "claude-code");
-      if (to.native.configDir !== job.configDir)
-        throw new Refused("The Claude session changed profiles while waiting. Nothing was sent.", "ambiguous-session");
-      const reach = claudeReach(to);
+      const find = () => {
+        const to = resolveTarget(job.sessionId, "claude-code");
+        if (to.native.configDir !== job.configDir)
+          throw new Refused("The Claude session changed profiles while waiting. Nothing was sent.", "ambiguous-session");
+        return to;
+      };
+      let to = find(), reach = claudeReach(to);
+      if (reach instanceof Refused && reach.reason === "desktop-app") {
+        await openFor(to, job.openUntil, status);
+        to = find();
+        reach = claudeReach(to, true);
+      }
       if (reach instanceof Refused) throw reach;
       if (!permit()) return "skipped";
       if (reach === "inbox") {
@@ -649,7 +679,8 @@ const claudeRun = (dir: string) =>
     }
   });
 
-const codexRun = (dir: string) => runJob<CodexJob>(dir, deliverCodex);
+const codexRun = (dir: string) => runJob<CodexJob>(dir, (job, status, log, permit) =>
+  deliverCodex(job, status, log, permit, (s) => openFor(s, job.openUntil, status)));
 
 const agyRun = (dir: string) => runJob<AgyJob>(dir, deliverAgyHeadless);
 

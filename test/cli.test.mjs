@@ -2255,7 +2255,7 @@ test("a stopped session the CLI cannot run is refused with a reason, and one fro
   const a = JSON.parse(fromApp.stdout);
   assert.equal(a.state, "failed");
   assert.equal(a.reason, "desktop-app");
-  assert.match(a.detail, /belongs to Claude Desktop.* handback \S+ --open, then send again/);
+  assert.match(a.detail, /belongs to Claude Desktop.* send it again with --open/);
 
   const fromCli = JSON.parse((await run(["send", cli, "--as", "tester", "--json", "hello"], { env, cwd: dir })).stdout);
   assert.equal(fromCli.reason, "claude-signed-out");
