@@ -104,6 +104,61 @@ test("other writers' errors, closing replies and interruptions never settle this
   assert.deepEqual(claudeTurn(s.cursor, s.id, seen.turn), { ...seen.turn, endedAt: at(6) });
 });
 
+test("two peer questions keep their own replies across a backdated compact summary", () => {
+  const s = fixture(child.pid, { queued: false });
+  const ask = (id) => {
+    const receipt = { file: s.file, offset: s.cursor.offset, key: randomUUID() };
+    store.claimOutcome(id, { to: s.id, host: "claude-code", state: "unknown", direct: true, receipt, claudeInbox: s.cursor });
+    return { id, tag: (text) => `<answer-${receipt.key}>${text}</answer-${receipt.key}>` };
+  };
+  const a = ask(s.messageId);
+  const b = ask(randomUUID());
+  const reply = (id, parent, time, text, extra) => row(id, parent, sdk, time, {
+    type: "assistant", sessionId: s.id,
+    message: { role: "assistant", content: [{ type: "text", text }], stop_reason: "tool_use" },
+    ...extra,
+  });
+  s.receive();
+  s.write(
+    row("queued", "received", sdk, 1, { type: "attachment", attachment: { type: "queued_command", origin: { kind: "peer", msg_id: b.id } } }),
+    assistant("before", "queued", sdk, 2, "tool_use"),
+    row("boundary", null, sdk, 4, { type: "system", subtype: "compact_boundary", logicalParentUuid: "before" }),
+    row("context", "boundary", sdk, 3, { type: "attachment" }),
+    { ...user("summary", "context", sdk, -600, a.tag("quoted")), isCompactSummary: true },
+    reply("stale", "summary", -1, a.tag("old answer")),
+    reply("rival", "summary", 5, a.tag("other writer"), { entrypoint: desktop }),
+    reply("foreign", "summary", 5, a.tag("other session"), { sessionId: randomUUID() }),
+    reply("side", "summary", 5, b.tag("other agent"), { isSidechain: true }),
+    reply("unrelated", "old-prompt", 5, b.tag("other branch")),
+    reply("other-key", "summary", 5, "<answer-elsewhere>unrelated</answer-elsewhere>"),
+  );
+  for (const question of [a, b]) {
+    const pending = outcome(question.id);
+    assert.equal(pending.state, "delivered");
+    assert.equal(pending.answer, undefined);
+    assert.equal(pending.progress.turn.endedAt, undefined);
+  }
+
+  s.write(reply("first", "other-key", 6, b.tag("B")));
+  assert.equal(outcome(b.id).answer, "B");
+  assert.equal(outcome(a.id).answer, undefined);
+
+  s.write(
+    reply("second", "first", 7, b.tag("duplicate B") + a.tag("A")),
+    reply("third", "second", 8, a.tag("duplicate A")),
+    assistant("end", "third", sdk, 9, "end_turn"),
+    row("closed", "end", sdk, 10, { type: "system", subtype: "turn_duration" }),
+  );
+  for (const [question, expected] of [[a, "A"], [b, "B"]]) {
+    const result = outcome(question.id);
+    assert.equal(result.state, "done");
+    assert.equal(result.answer, expected);
+    assert.equal(result.progress.turn.endedAt, at(9));
+    assert.equal(store.readOutcome(question.id).answer, expected);
+    assert.equal(outcome(question.id).answer, expected);
+  }
+});
+
 test("a tool result and an attachment can be siblings on the receiving branch", () => {
   const s = fixture(child.pid, { sameConfig: true });
   s.receive();

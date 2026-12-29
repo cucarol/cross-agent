@@ -633,11 +633,13 @@ export function claudeTurn(
     const relevant = turnEntry.test(line);
     if (!branch && !relevant && !(observe && line.includes('"assistant"'))) return;
     const e = claudeEntry(line);
-    if (!e || (e.sessionId && e.sessionId !== sessionId) || otherEntrypoint(e, entrypoint) || (typeof e.timestamp === "string" && Date.parse(e.timestamp) < enteredAt)) return;
+    if (!e || (e.sessionId && e.sessionId !== sessionId) || otherEntrypoint(e, entrypoint)) return;
     if (branch) {
       if (!branch.has(e.parentUuid ?? e.logicalParentUuid) || typeof e.uuid !== "string" || branch.has(e.uuid)) return;
       branch.add(e.uuid);
     }
+    // A compact summary can predate the question and still be the parent of its reply.
+    if (typeof e.timestamp === "string" && Date.parse(e.timestamp) < enteredAt) return;
     if (e.type === "assistant" && e.message?.model === "<synthetic>" && !e.isApiErrorMessage) return;
     if (e.type === "assistant" && !e.isApiErrorMessage) observe?.(e);
     if (!relevant) return;
