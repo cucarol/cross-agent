@@ -1,7 +1,7 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { homedir } from "node:os";
 import { createInterface } from "node:readline";
-import { agentEnv } from "./agent-env.ts";
+import { agentEnv, withoutSignIns } from "./agent-env.ts";
 import { agyExe } from "./agy.ts";
 import { claudeExe, headlessEnv, profileHome, localProfiles } from "./claude.ts";
 import { codexCommand } from "./codex-server.ts";
@@ -20,7 +20,14 @@ export type Model = {
   catalogDefault?: true;
 };
 
-export type HostModels = { host: Host; source: string; profiles?: string[]; profile?: string } & (
+export type SignIn = {
+  // The Claude profile whose login answered. Without a chosen one, absent when a credential or an inherited folder took its place.
+  profile?: string;
+  // What signed the host in when it was not its own login, such as ANTHROPIC_API_KEY. Never the value.
+  credential?: string;
+};
+
+export type HostModels = { host: Host; source: string; profiles?: string[] } & SignIn & (
   | {
       state: "listed";
       // Hosts list models to a signed-out person too. Absent when the host does not say.
@@ -32,7 +39,7 @@ export type HostModels = { host: Host; source: string; profiles?: string[]; prof
   | { state: Unanswered["state"]; detail: string }
 );
 
-type Listed = Pick<Extract<HostModels, { state: "listed" }>, "signedIn" | "models">;
+type Listed = Pick<Extract<HostModels, { state: "listed" }>, "signedIn" | "credential" | "models">;
 type Launch = [command: string, args: string[]];
 export type Options = { timeoutMs?: number; launch?: Launch; profile?: string };
 
@@ -137,11 +144,13 @@ export async function openCodex(running: Running) {
     throw e;
   });
   const signedIn = who?.account ? true : who?.account === null && who.requiresOpenaiAuth === true ? false : undefined;
-  return { call, signedIn, accountType: who?.account?.type as unknown };
+  // Codex does not say which sign-in it took. This variable comes before its own login.
+  const credential = process.env.CODEX_ACCESS_TOKEN ? "CODEX_ACCESS_TOKEN" : undefined;
+  return { call, signedIn, credential, accountType: who?.account?.type as unknown };
 }
 
 async function askCodex(running: Running): Promise<Listed> {
-  const { call, signedIn } = await openCodex(running);
+  const { call, signedIn, credential } = await openCodex(running);
   const models: Model[] = [];
   const seen = new Set<string>();
   for (let cursor: string | undefined; ; ) {
@@ -157,7 +166,7 @@ async function askCodex(running: Running): Promise<Listed> {
       };
     }));
     cursor = page.nextCursor || undefined;
-    if (!cursor) return { signedIn, models };
+    if (!cursor) return { signedIn, credential, models };
     if (seen.has(cursor)) throw unclear();
     seen.add(cursor);
   }
@@ -174,14 +183,15 @@ export async function openClaude(running: Running) {
   };
   const { models, account } = await call({ subtype: "initialize" });
   const signedIn = account?.email || account?.subscriptionType ? true : account?.tokenSource === "none" && account.apiProvider === "firstParty" ? false : undefined;
-  return { call, signedIn, models };
+  const credential = [account?.tokenSource, account?.apiKeySource, account?.apiProvider].map(text).find((v) => v && !["none", "claude.ai", "firstParty"].includes(v));
+  return { call, signedIn, credential, models };
 }
 
 async function askClaude(running: Running): Promise<Listed> {
-  const { models, signedIn } = await openClaude(running);
+  const { models, signedIn, credential } = await openClaude(running);
   if (models === undefined) throw refused(true);
   return {
-    signedIn,
+    signedIn, credential,
     models: rows(models, (r) => isId(r.value) ? {
       id: r.value, name: text(r.displayName),
       ...(isId(r.resolvedModel) && r.resolvedModel !== r.value && { resolvesTo: r.resolvedModel }),
@@ -212,6 +222,11 @@ async function askAgy(running: Running): Promise<Listed> {
 
 const menu = "This is the host's own menu. It does not show that a model will run, or how much quota is left.";
 export const hostLabels: Record<Host, string> = { codex: "Codex", "claude-code": "Claude Code", agy: "Antigravity" };
+const allHosts = Object.keys(hostLabels) as Host[];
+
+export function signInNote({ credential, profile, profiles }: SignIn & { profiles?: string[] }): string | undefined {
+  if (credential) return `signed in by ${credential}, not its own login${profiles && !profile ? ". Use --profile default to ask with that login" : ""}`;
+}
 
 // How each host's command line is started for questions. agy takes the question as its command.
 function launchFor(host: Host, agyArgs: string[]): Launch | undefined {
@@ -222,12 +237,15 @@ function launchFor(host: Host, agyArgs: string[]): Launch | undefined {
 }
 
 // Asks the installed host itself, without a prompt. Throws Unanswered when it gives no answer.
-export async function askHost<T>(host: Host, agyArgs: string[], ask: (host: Running) => Promise<T>, { timeoutMs = 30_000, launch, profile }: Options) {
+// A chosen Claude profile answers with its own login. Without one the host signs in as it would for the caller.
+export async function askHost<T extends { credential?: string }>(host: Host, agyArgs: string[], ask: (host: Running) => Promise<T>, { timeoutMs = 30_000, launch, profile }: Options) {
   const command = launch ?? launchFor(host, agyArgs);
   if (!command) throw new Unanswered("not-installed", "The host's command line is not installed.");
-  const env = host === "claude-code" ? headlessEnv(profileHome(profile)) : agentEnv();
-  const choice = host === "claude-code" ? { profiles: localProfiles().map(p => p.name), profile: profile ?? (process.env.CLAUDE_CONFIG_DIR ? undefined : "default") } : {};
-  return { ...choice, ...(await withHost(command, env, timeoutMs, ask)) };
+  const claude = host === "claude-code";
+  const env = withoutSignIns(claude ? headlessEnv(profileHome(profile)) : agentEnv(), allHosts.filter((h) => h !== host || (claude && profile)));
+  const answer = await withHost(command, env, timeoutMs, ask);
+  if (!claude) return answer;
+  return { ...answer, profiles: localProfiles().map(p => p.name), profile: profile ?? (process.env.CLAUDE_CONFIG_DIR || answer.credential ? undefined : "default") };
 }
 
 const hosts: Record<Host, { source: string; limits: string[]; ask: (host: Running) => Promise<Listed> }> = {
@@ -272,6 +290,8 @@ function print(r: HostModels) {
   if (r.state !== "listed") return console.log(`${label} · ${r.state} · ${r.detail}`);
   const signedIn = r.signedIn === undefined ? "sign-in unknown" : r.signedIn ? "signed in" : "not signed in";
   console.log(`${label} · ${r.models.length} listed · ${signedIn} · from ${r.source}`);
+  const note = signInNote(r);
+  if (note) console.log("  " + note);
   if (r.profiles?.length) console.log(`  Profile: ${r.profile ?? "inherited"} · local folders: ${r.profiles.join(", ")}`);
   for (const m of r.models) {
     const efforts = m.efforts?.map((e) => (e === m.defaultEffort ? e + " (default)" : e)).join(", ");
@@ -298,7 +318,7 @@ export function readHostArgs(args: string[], usage: string): { asked: Host[]; pr
   if (profile) {
     try { profileHome(profile); } catch { console.error("Choose an existing Claude profile, or default."); return 2; }
   }
-  return { asked: (names.length ? names : Object.keys(hosts)) as Host[], profile, json };
+  return { asked: names.length ? (names as Host[]) : allHosts, profile, json };
 }
 
 export async function modelsCommand(args: string[], list: typeof listModels = listModels): Promise<number> {

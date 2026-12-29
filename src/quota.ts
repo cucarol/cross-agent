@@ -1,4 +1,4 @@
-import { askHost, hostLabels, type Options, openClaude, openCodex, printed, readHostArgs, type Running, text, Unanswered, unclear } from "./models.ts";
+import { askHost, hostLabels, type Options, openClaude, openCodex, printed, readHostArgs, type Running, type SignIn, signInNote, text, Unanswered, unclear } from "./models.ts";
 import type { Host } from "./types.ts";
 
 export type Window = {
@@ -25,7 +25,8 @@ type Read = {
 };
 // no-limits: this sign-in has no plan limits to read, as with an API key.
 type Unread = { state: "signed-out" | "no-limits" | Unanswered["state"]; detail: string };
-export type HostQuota = { host: Host; source: string; profiles?: string[]; profile?: string } & (Read | Unread);
+type Answer = (Read | Unread) & Pick<SignIn, "credential">;
+export type HostQuota = { host: Host; source: string; profiles?: string[] } & SignIn & (Read | Unread);
 
 const signedOut: Unread = { state: "signed-out", detail: "Nobody is signed in to the host's command line." };
 const noLimits: Unread = { state: "no-limits", detail: "The host reports no plan limits for this sign-in, as with an API key." };
@@ -53,10 +54,10 @@ function windowOf(length: unknown, remaining: unknown, reset: unknown, appliesTo
 }
 const unused = (percent: unknown) => (typeof percent === "number" ? 100 - percent : undefined);
 
-async function askCodex(running: Running): Promise<Read | Unread> {
-  const { call, signedIn, accountType } = await openCodex(running);
-  if (signedIn === false) return signedOut;
-  if (typeof accountType === "string" && accountType !== "chatgpt") return noLimits;
+async function askCodex(running: Running): Promise<Answer> {
+  const { call, signedIn, credential, accountType } = await openCodex(running);
+  if (signedIn === false) return { ...signedOut, credential };
+  if (typeof accountType === "string" && accountType !== "chatgpt") return { ...noLimits, credential };
   const { rateLimits, rateLimitsByLimitId, ordinaryUsageAllowed } = (await call("account/rateLimits/read")) ?? {};
   const buckets = Object.entries<any>(rateLimitsByLimitId ?? {});
   if (!buckets.length && rateLimits) buckets.push([rateLimits.limitId ?? "codex", rateLimits]);
@@ -64,18 +65,18 @@ async function askCodex(running: Running): Promise<Read | Unread> {
     windowOf(w.windowDurationMins, unused(w.usedPercent), w.resetsAt, id === "codex" ? undefined : text(bucket.limitName) ?? text(id))));
   const reached = (rateLimits ?? rateLimitsByLimitId?.codex)?.rateLimitReachedType;
   return {
-    state: "read", plan: text(rateLimits?.planType), windows,
+    state: "read", credential, plan: text(rateLimits?.planType), windows,
     blocked: typeof ordinaryUsageAllowed === "boolean" ? !ordinaryUsageAllowed : reached ? true : undefined,
     limits: ["Codex asks its service each time and does not date the figures.", "It covers the CLI's sign-in. The Codex app can use another.", notCounted],
   };
 }
 
-async function askClaude(running: Running): Promise<Read | Unread> {
-  const { call, signedIn } = await openClaude(running);
+async function askClaude(running: Running): Promise<Answer> {
+  const { call, signedIn, credential } = await openClaude(running);
   if (signedIn === false) return signedOut;
   // Without skip_behaviors the CLI reads a week of transcripts first.
   const usage = await call({ subtype: "get_usage", skip_behaviors: true });
-  if (usage.rate_limits_available === false) return noLimits;
+  if (usage.rate_limits_available === false) return { ...noLimits, credential };
   const plan = usage.rate_limits;
   // The CLI's own request can fail with nothing earlier to repeat.
   if (!plan) throw new Unanswered("no-answer", "The host could not read its quota this time.");
@@ -84,7 +85,7 @@ async function askClaude(running: Running): Promise<Read | Unread> {
   // utilization, not utilization_precise: a blocked account can read just under 100 in the precise one.
   const read = (minutes: number, w: any, model?: string) => windowOf(minutes, unused(w.utilization), w.resets_at, model);
   return {
-    state: "read", plan: text(usage.subscription_type), asOf: date(plan.seven_day_breakdown?.as_of),
+    state: "read", credential, plan: text(usage.subscription_type), asOf: date(plan.seven_day_breakdown?.as_of),
     windows: [
       ...(plan.five_hour ? [read(300, plan.five_hour)] : []),
       ...(plan.seven_day ? [read(10080, plan.seven_day)] : []),
@@ -100,7 +101,7 @@ async function askClaude(running: Running): Promise<Read | Unread> {
 
 const agyWindows: Record<string, number> = { "5h": 300, weekly: 10080 };
 
-async function askAgy(running: Running): Promise<Read> {
+async function askAgy(running: Running): Promise<Answer> {
   const answer = await printed(running);
   let body;
   try { body = JSON.parse(answer); } catch { throw unclear(); }
@@ -115,7 +116,7 @@ async function askAgy(running: Running): Promise<Read> {
   };
 }
 
-const hosts: Record<Host, { source: string; ask: (host: Running) => Promise<Read | Unread> }> = {
+const hosts: Record<Host, { source: string; ask: (host: Running) => Promise<Answer> }> = {
   codex: { source: "codex app-server account/rateLimits/read", ask: askCodex },
   "claude-code": { source: "claude stream-json get_usage", ask: askClaude },
   agy: { source: "agy usage", ask: askAgy },
@@ -154,6 +155,8 @@ function print(r: HostQuota) {
     }
     for (const limit of r.limits) console.log("  " + limit);
   }
+  const note = signInNote(r);
+  if (note) console.log("  " + note);
   if (r.profiles?.length) console.log(`  Local Claude profiles: ${r.profiles.join(", ")}`);
 }
 

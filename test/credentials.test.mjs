@@ -56,7 +56,7 @@ const launch = (host, question) => [process.execPath, [fake, host, question]];
 async function ask(kind, host, profile) {
   writeFileSync(log, "");
   const read = kind === "models" ? listModels : readQuota;
-  const answer = await read(host, { profile, launch: launch(host, kind) });
+  const answer = JSON.parse(JSON.stringify(await read(host, { profile, launch: launch(host, kind) })));
   const rows = readFileSync(log, "utf8").trim().split("\n").map((l) => JSON.parse(l));
   assert.doesNotMatch(JSON.stringify(answer), /SECRET/);
   assert.ok(!rows.some((r) => r.asked === "prompt"));

@@ -12,7 +12,7 @@ For Claude Code, `profiles` names local configuration folders. It does not show 
 
 Use `list --needs-you --all --json` for confirmed waits. Say which session needs what. No match means no wait was confirmed. Some hosts do not expose every prompt. Never approve a request on the user's behalf from this list.
 
-Use `quota [host] --json` on request. For two Claude profiles, ask separately with `quota claude-code --profile default --json` and `--profile <name>`. Give the remaining percentage and local reset time for each relevant window. Name the CLI profile and any stale or missing figures. Desktop sign-ins can differ. Do not infer an account is blocked from a percentage.
+Use `quota [host] --json` on request. For two Claude profiles, ask separately with `quota claude-code --profile default --json` and `--profile <name>`. Give the remaining percentage and local reset time for each relevant window. Name the CLI profile and any stale or missing figures. A `credential` field means that credential signed the host in, not the profile's login. Say so. Desktop sign-ins can differ. Do not infer an account is blocked from a percentage.
 
 ## Continue the same conversation
 

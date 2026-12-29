@@ -8,6 +8,8 @@ This page lists the commands and options of `cross-agent`. If cross-agent is on 
 
 Read the installed hosts' model menus without sending a prompt. Omit the host to ask all three. With `claude-code`, `--profile default` selects `~/.claude`, and `--profile <name>` selects an existing `~/.claude-<name>` profile. Otherwise Claude uses the caller's configuration.
 
+`models` and `quota` start each host without the credentials that belong to another host. A chosen Claude profile answers with its own login: credentials, provider switches and base URLs in the caller's environment are left out. Without `--profile` they still count, as they do when you run `claude -p`. Then `credential` names what signed the host in, such as `ANTHROPIC_API_KEY`, and `profile` is absent. For Codex, `credential` appears when `CODEX_ACCESS_TOKEN` is set. Cloud credentials such as `AWS_*` still reach every host.
+
 JSON includes the query time and a result per host. Each result names its source and state. Claude's `profiles` lists local profile names, including profiles whose sign-in status is unknown. A listed model has an `id`, with a display name, alias target, effort levels and defaults when reported. An omitted field means unknown. The host can list models it will refuse to run. Exit 0 means all installed hosts answered and at least one was installed. Exit 1 means no host was found or an installed host could not list models. Invalid arguments exit 2.
 
 ## quota
