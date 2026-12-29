@@ -13,7 +13,7 @@ const home = mkdtempSync(join(process.platform === "win32" ? tmpdir() : "/tmp", 
 for (const k of ["CLAUDE_CODE_MESSAGING_SOCKET", "CLAUDE_CONFIG_DIR", "CODEX_THREAD_ID", "ANTIGRAVITY_CONVERSATION_ID"]) delete process.env[k];
 Object.assign(process.env, { USERPROFILE: home, HOME: home, CODEX_HOME: join(home, ".codex"), APPDATA: home, LOCALAPPDATA: home, XDG_CONFIG_HOME: join(home, ".config") });
 const { claudeTurn } = await import("../src/claude.ts");
-const { receiptFacts } = await import("../src/receipt-facts.ts");
+const { claudeSummary, receiptFacts } = await import("../src/receipt-facts.ts");
 const { outcome, withdraw } = await import("../src/receipts.ts");
 const store = await import("../src/store.ts");
 const { digest } = await import("../src/turn-result.ts");
@@ -332,4 +332,29 @@ test("a current question, and one the user edited in the queue, stay there", asy
     assert.equal(q.waiting(), 1);
     assert.equal(store.readOutcome(q.id).state, "queued");
   }
+});
+
+test("a resume says where each setting came from, and only a flag was requested", () => {
+  const resume = (requested, effective) => claudeSummary({ route: "resume", requested, effective });
+  assert.equal(resume({ model: { value: "opus", source: "desktop" }, effort: { value: "high", source: "foreground" } }),
+    "Claude background resume, model opus (Desktop choice), effort high (kept from the conversation), effective unknown / unknown");
+  assert.equal(resume({ effort: { value: "low", source: "foreground" } }, { model: "claude-ran" }),
+    "Claude background resume, model left to the host, effort low (kept from the conversation), effective claude-ran / unknown");
+  assert.equal(claudeSummary({ route: "inbox", entrypoint: "claude-desktop", effective: { model: "claude-ran", effort: "max" } }),
+    "Claude inbox (claude-desktop), effective claude-ran / max");
+});
+
+test("a runner that writes its result and exits during a read has not lost it", (t) => {
+  const id = randomUUID(), pid = 2 ** 22 + 1;
+  const launch = { via: "cli", folder: home };
+  store.recordOutcome(id, { state: "started", host: "codex", launch, pid });
+  t.mock.method(process, "kill", () => {
+    store.recordOutcome(id, { state: "done", answer: "ok" });
+    throw Object.assign(new Error("gone"), { code: "ESRCH" });
+  });
+  assert.deepEqual([store.readOutcome(id).state, store.readOutcome(id).answer], ["done", "ok"]);
+  const lost = randomUUID();
+  t.mock.method(process, "kill", () => { throw Object.assign(new Error("gone"), { code: "ESRCH" }); });
+  store.recordOutcome(lost, { state: "started", host: "codex", launch, pid });
+  assert.equal(store.readOutcome(lost).state, "unknown");
 });

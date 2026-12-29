@@ -64,8 +64,7 @@ export type Step = {
     effort?: string;
     profile?: string;
     name?: string;
-    // Which of the two came from the person's saved default.
-    defaults?: ("model" | "effort")[];
+    // What the host recorded for the first turn, never what was asked.
     effective?: { model?: string; effort?: string };
   };
   claude?: {
@@ -469,8 +468,13 @@ export function alive(pid: number): boolean {
 }
 
 export function readOutcome(id: string): Outcome | undefined {
-  const o = stored(id);
-  if (!o?.pid || alive(o.pid)) return o;
+  let o = stored(id), stopped: number | undefined;
+  // A runner can save its result and exit after the read above. Only a record that still names it lost the result.
+  while (o?.pid && o.pid !== stopped && !alive(o.pid)) {
+    stopped = o.pid;
+    o = stored(id);
+  }
+  if (!o?.pid || o.pid !== stopped) return o;
   const { pid, sender, dispatching, ...rest } = o;
   if (dispatching || o.state === "started" || (o.launch && !sender)) return { ...rest, state: "unknown", detail: "the runner stopped during delivery, so the result is unknown" };
   return { ...rest, state: "failed", error: sender ? "the sender stopped before the message was handed off" : `the runner stopped while the message was ${o.state}` };

@@ -62,12 +62,18 @@ export function receiptFacts(o: Known): ReceiptFacts {
   };
 }
 
+// Only a flag on this message is a request. What the host then ran is separate, and unknown until the host records it.
+const origins = { explicit: "requested", desktop: "Desktop choice", foreground: "kept from the conversation" };
+const setting = (name: "model" | "effort", value?: string, origin: keyof typeof origins = "explicit") =>
+  `${name} ${value ? `${value} (${origins[origin]})` : "left to the host"}`;
+const effectiveSummary = (ran?: { model?: string; effort?: string }) => `effective ${ran?.model ?? "unknown"} / ${ran?.effort ?? "unknown"}`;
+
 export function launchSummary(info: Step["launch"]): string | undefined {
   if (!info) return;
   return [
     info.profile && "profile " + info.profile,
-    `requested ${info.model ?? "host model"} / ${info.effort ?? "host effort"}${info.defaults ? ` (saved ${info.defaults.join(" and ")})` : ""}`,
-    `effective ${info.effective?.model ?? "unknown"} / ${info.effective?.effort ?? "unknown"}`,
+    ...(["model", "effort"] as const).map((k) => setting(k, info[k])),
+    effectiveSummary(info.effective),
   ].filter(Boolean).join(", ");
 }
 
@@ -77,7 +83,7 @@ export function claudeSummary(info: Step["claude"]): string | undefined {
   const route = info.route === "resume" ? "Claude background resume" : `Claude inbox (${info.entrypoint ?? "live"})`;
   return [
     route,
-    requested && `requested ${requested.model?.value ?? "host model"} / ${requested.effort?.value ?? "host effort"}`,
-    `effective ${effective?.model ?? "unknown"} / ${effective?.effort ?? "unknown"}`,
+    ...(requested ? (["model", "effort"] as const).map((k) => setting(k, requested[k]?.value, requested[k]?.source)) : []),
+    effectiveSummary(effective),
   ].filter(Boolean).join(", ");
 }

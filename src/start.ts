@@ -1,12 +1,15 @@
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync, realpathSync, statSync } from "node:fs";
+import { open } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { parseArgs } from "node:util";
 import { setTimeout as sleep } from "node:timers/promises";
 import { agyExe } from "./agy.ts";
 import { claudeExe, profileHome, newClaudeObserver } from "./claude.ts";
 import { parseClaudeEffort, parseClaudeModel, streamAssistant } from "./claude-settings.ts";
+import { findThread } from "./codex.ts";
+import { plainPath } from "./codex-queue.ts";
 import { codexCommand } from "./codex-server.ts";
 import { seatEnv } from "./models.ts";
 import { claimOutcome, messageIdPattern, readOutcome, recordOutcome, type Step } from "./store.ts";
@@ -143,6 +146,29 @@ export function firstTurn(host: Host) {
   };
 }
 
+// Codex names no settings on stdout. Its rollout records them as each turn begins, before the model is asked, so they
+// say what ran only once the turn has completed. This turn is the thread's first.
+async function codexFirstTurn(threadId: string) {
+  const thread = findThread(threadId);
+  if (!thread) return;
+  const rollout = await open(plainPath(thread.rollout_path));
+  try {
+    let turn: string | undefined;
+    for await (const line of rollout.readLines({ autoClose: false })) {
+      if (!line.includes('"task_started"') && !line.includes('"turn_context"')) continue;
+      const { type, payload } = JSON.parse(line);
+      if (type === "event_msg" && payload.type === "task_started") {
+        if (turn) return;
+        turn = payload.turn_id;
+      }
+      if (type === "turn_context" && turn && payload.turn_id === turn && typeof payload.model === "string")
+        return { model: payload.model, effort: typeof payload.effort === "string" ? payload.effort : undefined };
+    }
+  } finally {
+    await rollout.close();
+  }
+}
+
 export async function runFirstTurn(job: Job, update: (s: Step & { to?: string }) => void, program = planStart(job)) {
   const { host, launch } = job;
   const turn = firstTurn(host);
@@ -192,9 +218,11 @@ export async function runFirstTurn(job: Job, update: (s: Step & { to?: string })
     const code = exit.value;
     const result = turn.result(code);
     if (host === "claude-code") turn.confirmClaude(profileHome(launch.profile));
+    // The answer stands without this evidence.
+    const effective = host === "codex" && turn.id && result.state === "done" ? await codexFirstTurn(turn.id).catch(() => undefined) : turn.effective;
     const ended = result.state === "done" || result.state === "aborted";
     const times = ended ? { startedAt, endedAt: new Date().toISOString(), ...(result.state === "aborted" && { aborted: true as const }) } : undefined;
-    update({ ...result, to: turn.id ?? "", launch: { ...launch, effective: turn.effective },
+    update({ ...result, to: turn.id ?? "", launch: { ...launch, effective },
       ...(times && { progress: { turn: times } }) });
   } finally {
     release?.();
