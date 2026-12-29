@@ -16,7 +16,7 @@ Use `quota [host] --json` on request. For two Claude profiles, ask separately wi
 
 ## Continue the same conversation
 
-Check `handback <full session id> --json` first. `--open` brings Desktop to the front. Only use it when the check returns `ready` and the user asked to open that conversation. To send a message there, use [`send --open`](messages.md) instead. Use `--via cli` to get the terminal command instead. Keep the original project and profile.
+Check `handback <full session id> --json` first. `--open` brings Desktop to the front. Only use it when the check returns `ready` and the user asked to open that conversation or to [bring it into a discussion](rooms.md). To send a message there, use [`send --open`](messages.md) instead. Use `--via cli` to get the terminal command instead. Keep the original project and profile.
 
 `attached` means Claude Desktop has the conversation open. `requested` only confirms the open request. For `manual` give the suggested route. For `blocked` or `unknown` explain the reason. Do not retry, send a prompt or create a substitute conversation.
 
