@@ -30,6 +30,7 @@ cross-agent room ask <room-id> --following [--to <member-id>] --own "<your view>
 
 - Pick the sessions the user named. Use `--follow` for an ongoing discussion. Omit it for one question. Each speaker receives the user's words in their own chat. The current session stays here.
 - Copy the intended words exactly. Use `-` and stdin for several lines. Attach only the files the user chose with `--file`. Put your own short public view in `--own`, separate from the question. Others answer before seeing this view.
+- A session can be closed in its desktop app. Its reply then reads `failed` with the reason `desktop-app`, and nothing reached it. If the user asked for this round, run `cross-agent handback <full session id> --open --json` for each such session, one after the other. On `attached`, or `requested` for Codex, repeat the question to those sessions alone with `room ask <room-id> --to <id>`. Send no separate message to wake them, because each message costs that session a turn.
 - `--to` selects speakers. Everyone in the audience can read their answers. In unnamed discussions the audience is the entire room.
 - For “just us this time” in a named Mesh, put `--only <full-peer-id>` on `ask` or `note` once per enabled peer. This limits who can read that round and keeps the saved switches. If that fails, keep the words here. Never resend text Mesh already shared.
 - When following a room, pass on only what is clearly meant for that group. Keep asides and uncertain sentences here. If the audience is unclear, tell the user the message stayed here.

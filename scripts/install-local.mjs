@@ -5,7 +5,8 @@ import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync } from "node:f
 import { homedir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
-import { claudeExe } from "../src/claude.ts";
+import { agentEnv } from "../src/agent-env.ts";
+import { claudeEnv, claudeExe } from "../src/claude.ts";
 
 const repo = fileURLToPath(new URL("..", import.meta.url));
 const plugin = "cross-agent@cross-agent";
@@ -24,7 +25,7 @@ let failed = false;
 // The hosts' commands are .cmd files on Windows, which need a shell.
 function run(name, env, ...commands) {
   for (const command of commands) {
-    const r = spawnSync(command, { shell: true, encoding: "utf8", windowsHide: true, env: { ...process.env, ...env } });
+    const r = spawnSync(command, { shell: true, encoding: "utf8", windowsHide: true, env });
     if (r.status === 0) continue;
     failed = true;
     console.log(`${name}: "${command}" failed.\n${(r.stdout + r.stderr).trim()}`);
@@ -39,8 +40,7 @@ for (const profile of readdirSync(homedir()).filter((n) => /^\.claude(-|$)/.test
   const installed = join(dir, "plugins", "installed_plugins.json");
   const entries = existsSync(installed) && JSON.parse(readFileSync(installed, "utf8")).plugins?.[plugin];
   if (!entries?.length) continue;
-  // The default profile keeps part of its settings beside the folder, so it is not named.
-  const env = { CLAUDE_CONFIG_DIR: profile === ".claude" ? undefined : dir };
+  const env = claudeEnv(dir, true);
   if (!run(null, env, `claude plugin marketplace add "${out}"`)) continue;
   for (const { scope, projectPath } of entries) {
     if (!["user", "project", "local"].includes(scope)) continue;
@@ -52,7 +52,7 @@ for (const profile of readdirSync(homedir()).filter((n) => /^\.claude(-|$)/.test
       continue;
     }
     const result = spawnSync(exe, ["plugin", "update", plugin, "--scope", scope], {
-      cwd, windowsHide: true, env: { ...process.env, ...env }, encoding: "utf8",
+      cwd, windowsHide: true, env, encoding: "utf8",
     });
     if (result.status !== 0) {
       failed = true;
@@ -70,8 +70,8 @@ for (const profile of readdirSync(homedir()).filter((n) => /^\.claude(-|$)/.test
 const codex = join(process.env.CODEX_HOME ?? join(homedir(), ".codex"), "config.toml");
 if (existsSync(codex)) {
   const known = readFileSync(codex, "utf8").includes("[marketplaces.cross-agent]");
-  run("Codex", {}, ...(known ? ["codex plugin marketplace remove cross-agent"] : []),
+  run("Codex", agentEnv("codex", false), ...(known ? ["codex plugin marketplace remove cross-agent"] : []),
     `codex plugin marketplace add "${out}"`, `codex plugin add ${plugin}`);
 }
-if (existsSync(join(homedir(), ".gemini"))) run("Antigravity", {}, `agy plugin install "${out}"`);
+if (existsSync(join(homedir(), ".gemini"))) run("Antigravity", agentEnv("agy", false), `agy plugin install "${out}"`);
 process.exitCode = failed ? 1 : 0;

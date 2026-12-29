@@ -11,7 +11,7 @@ To read the text from standard input, give `-` as the text.
 
 When the user wants an existing Claude Desktop window, use `send <id> --desktop --json`. This cannot start a background turn. If `claude-overlap` appears, wait for one writer and verify its context before sending. Never pick a process by its idle state.
 
-A conversation is continued only where its user works in it. When the user asked in this turn for the message to go there, add `--open` to `send`. If the conversation belongs to Claude Desktop or Codex Desktop and is closed, this opens it there and then delivers the message. Do not ask the user to open it. Leave `--open` out of a message nobody is waiting for, such as one from a hook, a timer or a discussion between agents, because it can put a window in front of the user.
+A conversation is continued only where its user works in it. When the user asked in this turn for the message to go there, add `--open` to `send`. If the conversation belongs to Claude Desktop or Codex Desktop and is closed, this opens it there and then delivers the message. Do not ask the user to open it. `--open` works with `--wait` and `--work` too. Leave it out of a message nobody is waiting for, such as one from a hook, a timer or agents talking among themselves, because it can put a window in front of the user. For a discussion the user asked for, see [group discussion](rooms.md).
 
 On `desktop-app`, `desktop-unconfirmed`, `claude-background` or `interface-unknown` nothing was sent or started. Never replace the conversation with `start` or a resume of your own.
 
