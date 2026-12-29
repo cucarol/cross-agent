@@ -5,12 +5,11 @@ import { join } from "node:path";
 import { agentEnv } from "./agent-env.ts";
 import { agyAppRunning } from "./agy.ts";
 import { claudeEnv, profileHome } from "./claude.ts";
-import { allSeats, askHost, hostCommand, printed, readHostArgs, type Seat, seatName, text, unclear, Unanswered } from "./models.ts";
+import { allSeats, askHost, hostCommand, type HostModels, listModels, printed, readHostArgs, type Seat, seatName, text, unclear, Unanswered } from "./models.ts";
 import type { Host } from "./types.ts";
 
 export const setupUsage = `  cross-agent setup [codex|claude-code|agy] [--profile <Claude profile>] [--json]
-      Where the cross-agent plugin is installed, by host and Claude profile, and what would install or update it.
-      Changes nothing.
+      Plugin installation and current model menu for each host and Claude profile. Sends no prompts.
   cross-agent setup <host> [--profile <Claude profile>] --install [--from <published|folder>] [--json]
       Run those commands for one host, once the person agreed. claude-code needs --profile.`;
 
@@ -160,18 +159,23 @@ function runCommands(seat: Seat, commands: string[][], command: typeof hostComma
   }
 }
 
-function print(row: Row, next?: Next) {
-  if (row.state !== "read") return console.log(`${seatName(row)} · ${row.state} · ${row.detail}`);
-  console.log(`${seatName(row)} · ${userWide(row.host, row.installs).length ? "installed" : row.installs.length ? "not installed for every project" : "missing"}`);
-  for (const i of row.installs)
-    console.log("  " + [i.id, i.version ?? "version not stated", i.source ?? "source not stated", i.scope, i.project, i.enabled === false && "turned off"].filter(Boolean).join(" · "));
+function print(row: Row, next?: Next, menu?: HostModels) {
+  if (row.state !== "read") console.log(`${seatName(row)} · ${row.state} · ${row.detail}`);
+  else {
+    const scope = userWide(row.host, row.installs).length ? "installed" : row.installs.length ? "not installed for every project" : "missing";
+    console.log(`${seatName(row)} · ${scope}`);
+    for (const i of row.installs)
+      console.log("  " + [i.id, i.version ?? "version not stated", i.source ?? "source not stated", i.scope, i.project, i.enabled === false && "turned off"].filter(Boolean).join(" · "));
+  }
+  if (menu?.state === "listed") console.log(`  ${menu.models.length} models · ` + menu.models.map(m => m.id).join(", "));
+  else if (menu && menu.state !== "not-installed") console.log("  Models unavailable: " + menu.detail);
   if (!next) return;
   if ("detail" in next) return console.log("  " + next.detail);
   console.log(`  To ${next.action}${next.from ? ` from ${next.from}` : ""}:`);
   for (const c of next.commands) console.log("    " + shown(row, c));
 }
 
-export async function setupCommand(args: string[], command: typeof hostCommand = hostCommand): Promise<number> {
+export async function setupCommand(args: string[], command = hostCommand, models = listModels): Promise<number> {
   const install = args.includes("--install");
   const rest = args.filter((a) => a !== "--install");
   const at = rest.indexOf("--from");
@@ -198,9 +202,12 @@ export async function setupCommand(args: string[], command: typeof hostCommand =
   const planned = rows.map((row) => ({ row, next: row.state === "read" ? nextFor(row, source, from !== undefined) : undefined }));
 
   if (!install) {
-    if (json) console.log(JSON.stringify({ hosts: planned.map(({ row, next }) =>
-      ({ ...row, next: next && "commands" in next ? { ...next, commands: next.commands.map((c) => shown(row, c)) } : next })) }));
-    else for (const { row, next } of planned) print(row, next);
+    const inventory = await Promise.all(planned.map(async ({ row, next }) => ({
+      row, next, menu: row.state === "not-installed" ? undefined : await models(row.host, { profile: row.profile }),
+    })));
+    if (json) console.log(JSON.stringify({ hosts: inventory.map(({ row, next, menu }) =>
+      ({ ...row, menu, next: next && "commands" in next ? { ...next, commands: next.commands.map((c) => shown(row, c)) } : next })) }));
+    else for (const { row, next, menu } of inventory) print(row, next, menu);
     return rows.every((r) => r.state === "read" || r.state === "not-installed") ? 0 : 1;
   }
 

@@ -36,15 +36,15 @@ A background run can have a session of the app open, for example one that an ear
 
 Wait for the background turn to finish before you open the conversation in Desktop. [Claude Code can omit messages when two processes resume one session](https://code.claude.com/docs/en/sessions). Cross-agent cannot combine those histories or stop Desktop from opening. Use [`send --desktop`](commands.md#send) when a message must stay in Desktop.
 
-Cross-agent lists the conversation once and refuses new deliveries while two processes have it open. Messages sent during a cross-agent background run wait their turn. The runner checks the recipient again before launch. If one inbox has taken over, the runner delivers the original message there once. The inbox cannot apply model or effort overrides. The runner reports a refusal if it cannot honor the requested route or settings. If the user moved the conversation to Desktop and closed it, the runner delivers nothing and says so.
+Cross-agent lists the conversation once and refuses new deliveries while two processes have it open. Messages sent during a cross-agent background run wait their turn. The runner checks the recipient again before launch. If one inbox has taken over, the runner delivers the original message there once. The runner reports a refusal if it cannot honor the requested route. If the user moved the conversation to Desktop and closed it, the runner delivers nothing and says so.
 
-For a stopped session, explicit options take priority. Next come the unique Desktop record for that session and then recent foreground replies. Claude chooses any remaining defaults. The [host can limit effort](https://code.claude.com/docs/en/model-config#effort-level). Cross-agent reports the model and effort it observes separately from the request.
+A stopped CLI conversation resumes with its own model and effort when recorded. A unique Desktop record takes priority over recent foreground replies. Claude chooses any remaining defaults. The [host can limit effort](https://code.claude.com/docs/en/model-config#effort-level). Cross-agent reports the model and effort it observes separately from the request.
 
 ## Codex answers agent questions separately
 
 For `send --wait` without `--as`, cross-agent starts an ephemeral thread through the Codex app server in the selected working directory. With `--with-history` it forks the selected thread into memory instead. The fork sees the available history at that moment. There is no automatic second request, transcript tagging, queue insertion or desktop wake. The host must confirm a separate, ephemeral, read-only thread before the question is submitted. The runner returns final text from the matching completed turn. The sender can retrieve the answer from the local message record even after a timeout.
 
-The consultation uses the target's provider and model. On OpenAI, a thread with no recorded model or an Astra model uses GPT-6.2 Sol for these questions. `CROSS_AGENT_CODEX_MODEL` selects an alternate consultation model. Sol consultations use low reasoning effort.
+The consultation uses the target thread’s provider, model and reasoning effort when recorded. Codex chooses any missing settings.
 
 ## Codex runs visible messages in the original thread
 
@@ -90,7 +90,7 @@ If the app doesn't run, cross-agent leaves the message in the conversation's inb
 
 ### An agy terminal conversation runs the message or reads it from its inbox
 
-If no agy terminal has the conversation open, cross-agent runs the message as the conversation's next turn with `agy -p --conversation`. cross-agent's own headless runs into one conversation go one at a time. Set `CROSS_AGENT_AGY_MODEL` to select a model for headless runs. Open conversations keep their own model.
+If no agy terminal has the conversation open, cross-agent runs the message as the conversation's next turn with `agy -p --conversation`. cross-agent's own headless runs into one conversation go one at a time. The conversation keeps its own model.
 
 A second agy process that opens a conversation that a terminal holds makes its own copy of the conversation. The two copies then grow apart. So cross-agent never runs a conversation that a terminal holds. While a terminal has a conversation open, the terminal locks `~/.gemini/antigravity-cli/presence/<id>.lock`, and cross-agent checks that lock.
 

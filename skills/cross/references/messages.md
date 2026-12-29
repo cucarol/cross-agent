@@ -19,7 +19,7 @@ For `desktop-app`, send again with `--open` if the user asked for the message. O
 
 For `claude-background`, a background run has the conversation open. Do not open it or ask the user to. Send again when that run has ended. For `interface-unknown`, ask the user where they use the conversation.
 
-Only a stopped Claude session with `surface` `cli` accepts `--model` and `--effort` on `send`. If the user asks for Extra, request `--effort xhigh`. Check `status <message-id> --json` for `claude.effective`. A requested setting alone cannot establish what ran.
+An existing conversation keeps its own settings. Use `send` without a model or effort. When reporting what Claude actually used, read `claude.effective` in `status <message-id> --json`. Leave missing values unknown.
 
 `send` prints one line that says how the session takes the message. If `send` refuses the message, the line says why, and nothing was sent.
 

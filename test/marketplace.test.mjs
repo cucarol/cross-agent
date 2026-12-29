@@ -25,7 +25,7 @@ test("both marketplaces list cross-agent from the repository root", () => {
 test("the plugin exposes the daily skill and the setup skill, and bundles the guides", () => {
   const dir = join(root, json(".codex-plugin", "plugin.json").skills);
   const skills = readdirSync(dir, { recursive: true }).filter((file) => file.endsWith("SKILL.md"));
-  assert.deepEqual(skills.sort(), [join("cross-agent", "SKILL.md"), join("setup-cross-agent", "SKILL.md")]);
+  assert.deepEqual(skills.sort(), [join("cross", "SKILL.md"), join("setup", "SKILL.md")]);
   const [skill] = skills.map((file) => {
     const text = readFileSync(join(dir, file), "utf8");
     assert.match(text, new RegExp(`^---\\r?\\nname: ${dirname(file)}\\r?\\ndescription: \\S`));
@@ -34,7 +34,7 @@ test("the plugin exposes the daily skill and the setup skill, and bundles the gu
   for (const guide of ["start", "messages", "rooms"]) {
     const path = `references/${guide}.md`;
     assert.ok(skill.includes(`](${path})`));
-    assert.ok(existsSync(join(dir, "cross-agent", path)));
+    assert.ok(existsSync(join(dir, "cross", path)));
   }
 });
 

@@ -221,7 +221,7 @@ test("no way of asking runs a stopped Desktop conversation, and once it is open 
   inDesktop(id);
   const sender = thread("cli", "codex-tui");
   const event = () => run(["send", id, "--as", "build", "--event", "one", "ready"]);
-  for (const args of [["--as", "tester", "--wait", "5"], ["--as", "tester", "--model", "opus"], ["--work"]]) {
+  for (const args of [["--as", "tester", "--wait", "5"], ["--work"]]) {
     const { code, out } = await run(["send", id, ...args, "hello"], { CODEX_THREAD_ID: sender });
     assert.deepEqual([code, out.reason], [1, "desktop-app"], args.join(" "));
   }
@@ -413,7 +413,7 @@ test("--open opens nothing for a conversation that does not need Desktop, or whe
   const editor = conversation(row("claude-vscode"));
   assert.equal((await opens(editor)).reason, "interface-unknown");
   const sleeping = conversation(row("claude-desktop"));
-  assert.equal((await opens(sleeping, "--model", "opus")).reason, "claude-live-settings");
+  assert.equal((await opens(sleeping, "--model", "opus")).reason, "start-only");
   for (const args of [["--event", "one"], ["--desktop"]]) assert.equal((await run(["send", sleeping, "--as", "tester", "--open", ...args, "hello"])).code, 2);
   const background = await running(sleeping, "sdk-cli", "busy");
   try {

@@ -712,7 +712,7 @@ export function claudeLogin(exe: string, configDir: string, timeoutMs: number): 
 }
 
 export async function deliverClaudeHeadless(
-  to: Session, text: string, options: ClaudeRunOptions, status: (s: Step) => void, log: (s: string) => void,
+  to: Session, text: string, status: (s: Step) => void, log: (s: string) => void,
 ): Promise<string | undefined> {
   const exe = claudeExe();
   if (!exe) throw new Error("the Claude CLI is not installed");
@@ -720,7 +720,7 @@ export async function deliverClaudeHeadless(
   const mode = native.permissionMode === "bypassPermissions" ? ["--dangerously-skip-permissions"]
     : native.permissionMode ? ["--permission-mode", native.permissionMode] : [];
   const foreground = readClaudeForegroundOptions(native.transcript, to.id);
-  const requested = resolveClaudeRunOptions(options, foreground, native.desktop);
+  const requested = resolveClaudeRunOptions(foreground, native.desktop);
   const observer = claudeRunObserver(native.transcript, fileSize(native.transcript), to.id);
   const env = claudeEnv(native.configDir);
   delete env.CLAUDE_CODE_EFFORT_LEVEL;

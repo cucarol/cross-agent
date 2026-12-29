@@ -29,6 +29,7 @@ type Row = {
   approval_mode: string;
   model_provider?: string;
   model?: string | null;
+  reasoning_effort?: string | null;
 };
 
 const stateDb = join(codexHome, "state_5.sqlite");
@@ -270,9 +271,10 @@ export async function deliverCodex(job: CodexJob, status: (s: Step) => void, log
   const t = findThread(job.threadId);
   if (!t) throw new Error(`Codex thread ${job.threadId} not found`);
   if (job.question && job.question !== "visible") {
-    const useSol = t.model_provider === "openai" && (!t.model || t.model.endsWith("-astra"));
-    const model = process.env.CROSS_AGENT_CODEX_MODEL || (useSol ? "gpt-6.2-sol" : t.model);
-    return askCodex(job, { cwd: plainPath(t.cwd), model, modelProvider: t.model_provider }, status, permit);
+    return askCodex(job, {
+      cwd: plainPath(t.cwd), model: t.model ?? undefined, modelProvider: t.model_provider,
+      effort: t.reasoning_effort ?? undefined,
+    }, status, permit);
   }
   const from = surface(t.session);
   let app = false, offset = 0;

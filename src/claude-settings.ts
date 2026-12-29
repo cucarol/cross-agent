@@ -4,7 +4,7 @@ import { advanceThroughCompleteLines } from "./answers.ts";
 const efforts = ["low", "medium", "high", "xhigh", "max"] as const;
 export type ClaudeEffort = typeof efforts[number];
 export type ClaudeRunOptions = { model?: string; effort?: ClaudeEffort };
-type RunChoice<T> = { value: T; source: "explicit" | "desktop" | "foreground" };
+type RunChoice<T> = { value: T; source: "desktop" | "foreground" };
 export type ClaudeRunPlan = { model?: RunChoice<string>; effort?: RunChoice<ClaudeEffort> };
 
 export function parseClaudeEffort(value: unknown): ClaudeEffort | undefined {
@@ -12,14 +12,14 @@ export function parseClaudeEffort(value: unknown): ClaudeEffort | undefined {
 }
 
 export function resolveClaudeRunOptions(
-  explicit: ClaudeRunOptions, foreground: ClaudeRunOptions, desktop: ClaudeRunOptions = {},
+  foreground: ClaudeRunOptions, desktop: ClaudeRunOptions = {},
 ): ClaudeRunPlan {
-  const model = explicit.model ?? desktop.model ?? foreground.model;
+  const model = desktop.model ?? foreground.model;
   const foregroundEffort = desktop.model && model !== foreground.model ? undefined : foreground.effort;
-  const effort = explicit.effort ?? desktop.effort ?? foregroundEffort;
+  const effort = desktop.effort ?? foregroundEffort;
   return {
-    ...(model && { model: { value: model, source: explicit.model ? "explicit" : desktop.model ? "desktop" : "foreground" } }),
-    ...(effort && { effort: { value: effort, source: explicit.effort ? "explicit" : desktop.effort ? "desktop" : "foreground" } }),
+    ...(model && { model: { value: model, source: desktop.model ? "desktop" : "foreground" } }),
+    ...(effort && { effort: { value: effort, source: desktop.effort ? "desktop" : "foreground" } }),
   };
 }
 

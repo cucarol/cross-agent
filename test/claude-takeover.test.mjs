@@ -280,7 +280,7 @@ test("a Claude process without a result cannot confirm delivery by starting or d
   }
 });
 
-test("a stopped Claude session distinguishes inherited, explicit, and effective settings", async () => {
+test("a stopped Claude session inherits its own settings and refuses overrides without launching again", async () => {
   const { folder, sessionId, transcript, blocker, run, launches } = scenario();
   const inheritedId = randomUUID();
   const explicitId = randomUUID();
@@ -294,16 +294,14 @@ test("a stopped Claude session distinguishes inherited, explicit, and effective 
     rmSync(blocker);
     const inherited = await send(inheritedId, []);
     const explicit = await send(explicitId, ["--effort", "xhigh", "--model", "claude-opus-5-6"]);
-    const [inheritedFinal, explicitFinal] = await Promise.all([status(inheritedId), status(explicitId)]);
+    const inheritedFinal = await status(inheritedId);
     const option = (args, flag) => args.includes(flag) ? args[args.indexOf(flag) + 1] : undefined;
 
-    assert.deepEqual([inherited, explicit].map(({ code, result }) => [code, result.messageId]), [[0, inheritedId], [0, explicitId]]);
-    assert.deepEqual(launches().map(({ args }) => [option(args, "--model"), option(args, "--effort")]), [["claude-sonnet-test", "high"], ["claude-opus-5-6", "xhigh"]]);
+    assert.deepEqual([inherited, explicit].map(({ code, result }) => [code, result.messageId]), [[0, inheritedId], [1, explicitId]]);
+    assert.deepEqual(launches().map(({ args }) => [option(args, "--model"), option(args, "--effort")]), [["claude-sonnet-test", "high"]]);
     assert.deepEqual(inheritedFinal.claude.requested, { model: { value: "claude-sonnet-test", source: "foreground" }, effort: { value: "high", source: "foreground" } });
-    assert.deepEqual(explicitFinal.claude.requested, { model: { value: "claude-opus-5-6", source: "explicit" }, effort: { value: "xhigh", source: "explicit" } });
-    for (const outcome of [inheritedFinal, explicitFinal]) {
-      assert.deepEqual(outcome.claude.effective, { model: "claude-opus-5-6", effort: "high" });
-    }
+    assert.equal(explicit.result.reason, "start-only");
+    assert.deepEqual(inheritedFinal.claude.effective, { model: "claude-opus-5-6", effort: "high" });
   } finally {
     rmSync(folder, { recursive: true, force: true, maxRetries: 20, retryDelay: 50 });
   }

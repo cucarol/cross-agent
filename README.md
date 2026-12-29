@@ -7,7 +7,7 @@ Use Claude Code, Codex and Antigravity together from the chat you already have o
 
 ## Install cross-agent
 
-The plugin provides two skills. `cross-agent` covers messages and discussions, and `setup-cross-agent` covers installation and default models. The plugin bundles the command-line tool and the hosts’ inbox hooks. You can ask in ordinary language.
+The plugin provides two skills. `cross` finds and contacts sessions, starts new ones and runs discussions. `setup` shows the agents and models on this computer and manages plugin installation. The plugin bundles the command-line tool and the hosts’ inbox hooks. You can ask in ordinary language.
 
 A Claude Code session, a Codex thread, and a conversation in the Antigravity app can receive messages with nothing installed. Install the plugin in the hosts whose agents send, and in Antigravity if you work in the agy terminal.
 
@@ -35,7 +35,7 @@ To hear about new messages during a long Codex turn, open **Settings > Hooks** i
 
 ### Install in Antigravity
 
-The plugin gives Antigravity the same skill and lets an open agy terminal conversation receive messages through hooks.
+The plugin gives Antigravity both skills and lets an open agy terminal conversation receive messages through hooks.
 
 1. Quit the Antigravity app. Closing its window leaves it running in the notification area, so quit it there too.
 2. Install the plugin:
@@ -48,12 +48,9 @@ The plugin gives Antigravity the same skill and lets an open agy terminal conver
 
 ### Set up the other agents
 
-In a host that has the plugin, ask “Set up cross-agent on this computer.” The agent does two things:
+Ask “Which agents and models can I use here?” [Setup](docs/commands.md#setup) shows one row per host and Claude profile, with the installed plugin version and the models that host lists. It checks the machine each time. You can ask to install or update the plugin in the hosts you choose.
 
-1. It shows where the plugin is installed, with each Claude Code profile on its own row. It installs or updates only the rows you choose, with the hosts' own commands. A copy that came from a local folder keeps that folder as its source. You still trust the Codex hooks and quit the Antigravity app yourself.
-2. It shows the models and effort levels that each host and Claude Code profile lists, and asks which to use when cross-agent starts a new conversation there. Your choices are saved on this computer. A host or profile without one keeps its own settings, and a model you name for one task wins.
-
-Ask again at any time to change a choice. [`setup`](docs/commands.md#setup) and [`defaults`](docs/commands.md#defaults) describe the commands.
+A new task uses its host's settings unless you or the agent choose a model or effort for that task. You can say “Start a new Claude Code task with Extra effort.” Your other conversations keep their settings.
 
 ### Put cross-agent on your PATH
 

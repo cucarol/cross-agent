@@ -405,9 +405,7 @@ export async function deliverAgyHeadless(job: AgyJob, status: (s: Step) => void,
     const exe = agyExe();
     if (!exe) throw new Error("the agy CLI is not installed");
     const prompt = job.inboxReply ? job.text + "\n\n" + instruction() : job.text;
-    const model = process.env.CROSS_AGENT_AGY_MODEL;
     const args = ["-p", prompt, "--conversation", job.conversationId, "--output-format", "json"];
-    if (model) args.push("--model", model);
     const child = spawn(exe, args, { cwd, windowsHide: true, stdio: ["ignore", "pipe", "pipe"], env: agentEnv("agy") });
     let out = "";
     let err = "";

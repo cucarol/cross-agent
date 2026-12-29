@@ -7,7 +7,6 @@ import { type AgyJob, agyTranscript, deliverAgyHeadless, findAgy, listAgy, noteA
 import { instruction, receipt, type Receipt } from "./answers.ts";
 import { checkClaudeRoute, claudeTranscript, claudeExe, claudeLogin, deliverClaudeHeadless, findClaude, listClaude, readRecord, sendClaude } from "./claude.ts";
 import { claudeReach, deliveryHint, notOpen, surface } from "./route.ts";
-import { parseClaudeEffort, parseClaudeModel, type ClaudeRunOptions } from "./claude-settings.ts";
 import { hasTurn, takeTurn } from "./turns.ts";
 import { type CodexJob, deliverCodex, findThreads, listCodex } from "./codex.ts";
 import { acknowledge, eventKey, inbox, messageIdPattern, outcome, withdraw } from "./receipts.ts";
@@ -16,7 +15,6 @@ import { claudeSummary, launchSummary, receiptFacts, workResults } from "./recei
 import { roomCommand, roomUsage } from "./room-command.ts";
 import type { Delivery } from "./rooms.ts";
 import { detectSender } from "./sender.ts";
-import { defaultsCommand, defaultsUsage } from "./defaults.ts";
 import { modelsCommand, modelsUsage } from "./models.ts";
 import { quotaCommand, quotaUsage } from "./quota.ts";
 import { handbackCommand, handbackUsage, openForMessage } from "./handback.ts";
@@ -34,7 +32,6 @@ ${modelsUsage}
 ${quotaUsage}
 
 ${startUsage}
-${defaultsUsage}
 ${setupUsage}
 
 ${handbackUsage}
@@ -47,7 +44,7 @@ ${handbackUsage}
       --watch writes one JSON array on each change while standard input stays open.
       --include-archived counts archives separately. Restore them in the host before sending.
 
-  cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply | --work | --wait <seconds> [--with-history]] [--id <uuid> | --event <key>] [--supersedes <message id>] [--open | --desktop | [--model <model>] [--effort <level>]] [--json] <text>
+  cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply | --work | --wait <seconds> [--with-history]] [--id <uuid> | --event <key>] [--supersedes <message id>] [--open | --desktop] [--json] <text>
       Delivers <text> into that one session's conversation; an idle session starts a turn on it.
       Use - as <text> to read it from stdin. A unique id prefix is enough.
       The sender is the session that runs the command; --from-name renames it, --as <name> sends as
@@ -58,7 +55,7 @@ ${handbackUsage}
       --open lets this message open its conversation in Claude Desktop or Codex Desktop if it belongs there and is
       not open. Only for a message its user asked for. It brings a window forward, and opens nothing otherwise.
       --desktop requires a single open Claude Desktop inbox. It never resumes a session.
-      --model <name> and --effort <low|medium|high|xhigh|max> apply only to a stopped Claude session with interface cli.
+      Existing conversations keep their own model and effort.
       Without them, a resume uses the session's Desktop choices or recent foreground settings when known.
       Codex answers agent questions in a temporary read-only project session. --with-history includes the target chat.
       Program sends (--as) remain visible in the receiving chat.
@@ -388,30 +385,10 @@ type ClaudeJob = {
   files: string[];
   reply: string | null;
   wait: boolean;
-  options: ClaudeRunOptions;
   openUntil?: number;
 };
 
-function claudeOptions(flags: Record<string, string[]>, to: Session): ClaudeRunOptions {
-  const desktop = flags["--desktop"], models = flags["--model"], efforts = flags["--effort"];
-  if (!desktop && !models && !efforts) return {};
-  if (to.host !== "claude-code")
-    throw new Refused("--desktop, --model and --effort require a Claude Code session.", "claude-required");
-  if (desktop && (desktop.length !== 1 || models || efforts))
-    throw new Refused("Use --desktop alone, without --model or --effort.", "claude-settings");
-  const model = parseClaudeModel(models?.[0]), effort = parseClaudeEffort(efforts?.[0]);
-  if ((models && (models.length !== 1 || !model)) || (efforts && (efforts.length !== 1 || !effort)))
-    throw new Refused("Use one --model name and one --effort level (low, medium, high, xhigh or max).", "claude-settings");
-  return { model, effort };
-}
-
-function requireLiveSettings(options: ClaudeRunOptions) {
-  if (options.model || options.effort)
-    throw new Refused("Choose the model and effort in the open Claude session. Its inbox cannot change them. Nothing was sent.", "claude-live-settings");
-}
-
 async function toClaudeInbox(to: Session, job: ClaudeJob, msgId: string, dir: string): Promise<Step> {
-  requireLiveSettings(job.options);
   const from = { ...job.from, bypass: () => job.bypass };
   const source = job.wait ? receipt(claudeTranscript(to)) : undefined;
   const body = composeBody(job.text, from, false, job.files, source ? instruction(source) : job.reply);
@@ -452,7 +429,10 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
   const to = resolved ?? lookupTarget(id);
   target(to);
   available(to);
-  const options = claudeOptions(flags, to);
+  if (flags["--model"] || flags["--effort"])
+    throw new Refused("Only start takes --model or --effort. No message was sent.", "start-only");
+  if (flags["--desktop"] && (to.host !== "claude-code" || flags["--desktop"].length !== 1))
+    throw new Refused("Use --desktop once for a Claude Code session.", "claude-required");
   if (flags["--with-history"] && to.host !== "codex")
     throw new Refused("--with-history requires a Codex thread. Nothing was sent.", "wait-unsupported");
   const from: Sender = flags["--as"] ? { name: flags["--as"][0] || "cross-agent", bypass: () => !!detectSender().bypass?.() } : sender ?? detectSender(flags["--from-name"]?.[0]);
@@ -460,7 +440,6 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
   const reach = to.host === "claude-code" ? claudeReach(to, !!flags["--desktop"]) : undefined;
   if (reach instanceof Refused) throw reach;
   if (reach === "open" && !flags["--open"]) throw notOpen(to);
-  if (reach === "open" || reach === "inbox") requireLiveSettings(options);
   const origin = to.host === "codex" && !flags["--wait"] && from.id && from.host ? from.host + ":" + from.id : undefined;
   const supersedes = flags["--supersedes"]?.[0];
   if (supersedes) {
@@ -526,7 +505,7 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
   if (to.host === "claude-code") {
     const { bypass, ...sender } = from;
     const job: ClaudeJob = {
-      sessionId: to.id, configDir, text, from: sender, bypass: !!bypass?.(), files, reply, wait: !!flags["--wait"], options, openUntil: reach === "open" ? openUntil : undefined,
+      sessionId: to.id, configDir, text, from: sender, bypass: !!bypass?.(), files, reply, wait: !!flags["--wait"], openUntil: reach === "open" ? openUntil : undefined,
     };
     if (useRunner) return run("_claude-run", job);
     if (!permit()) return skipped();
@@ -672,7 +651,7 @@ const claudeRun = (dir: string) =>
         return "inbox";
       }
       const body = composeBody(job.text, job.from, true, job.files, job.reply);
-      const answer = await deliverClaudeHeadless(to, body, job.options, status, log);
+      const answer = await deliverClaudeHeadless(to, body, status, log);
       return { answer: job.wait ? answer : undefined };
     } finally {
       release();
@@ -854,7 +833,6 @@ export async function main(argv: string[]): Promise<number> {
     if (cmd === "_start") return await startRunner(args[0]);
     if (cmd === "models") return await modelsCommand(args);
     if (cmd === "quota") return await quotaCommand(args);
-    if (cmd === "defaults") return await defaultsCommand(args);
     if (cmd === "setup") return await setupCommand(args);
     if (cmd === "handback") return await handbackCommand(args, resolveTarget);
     if (cmd === "_codex-run") return await codexRun(args[0]);

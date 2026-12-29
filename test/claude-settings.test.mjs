@@ -59,7 +59,7 @@ test("inheritance accepts provider model identifiers and rejects option-like or 
     foreground({ requestedModel: model }),
     foreground({ requestedModel: "--dangerously-skip-permissions", message: { model: "a second model" } }),
   ]);
-  assert.deepEqual(claudeRunArgs(resolveClaudeRunOptions({}, readClaudeForegroundOptions(file, sessionId))), ["--model", model]);
+  assert.deepEqual(claudeRunArgs(resolveClaudeRunOptions(readClaudeForegroundOptions(file, sessionId))), ["--model", model]);
   assert.equal(parseClaudeModel(model), model);
   for (const invalid of ["--model", "two words", "model\n", "model\u0000", "'model'", "<synthetic>"]) assert.equal(parseClaudeModel(invalid), undefined);
 });
@@ -87,15 +87,8 @@ test("headless-only and out-of-range transcript history leave arguments unset", 
   assert.deepEqual(readClaudeForegroundOptions(`${file}.missing`, sessionId), {});
 });
 
-test("each explicit argument wins and keeps its origin", () => {
-  const foreground = { model: "opus", effort: "xhigh" };
-  const explicitEffort = resolveClaudeRunOptions({ effort: "medium" }, foreground);
-  assert.deepEqual(explicitEffort, {
-    model: { value: "opus", source: "foreground" }, effort: { value: "medium", source: "explicit" },
-  });
-  assert.deepEqual(claudeRunArgs(explicitEffort), ["--model", "opus", "--effort", "medium"]);
-  assert.deepEqual(claudeRunArgs(resolveClaudeRunOptions({ model: "sonnet" }, foreground)), ["--model", "sonnet", "--effort", "xhigh"]);
-  assert.deepEqual(claudeRunArgs(resolveClaudeRunOptions({}, {})), []);
+test("no evidence leaves both model and effort to the host", () => {
+  assert.deepEqual(claudeRunArgs(resolveClaudeRunOptions({})), []);
   assert.deepEqual(["low", "medium", "high", "xhigh", "max", "extra", "XHIGH", null].map(parseClaudeEffort),
     ["low", "medium", "high", "xhigh", "max", undefined, undefined, undefined]);
 });
@@ -103,14 +96,11 @@ test("each explicit argument wins and keeps its origin", () => {
 test("unique Desktop choices take precedence, with historical effort limited to the same model", () => {
   const foreground = { model: "opus", effort: "high" };
   const desktop = { model: "sonnet", effort: "xhigh" };
-  assert.deepEqual(resolveClaudeRunOptions({}, foreground, desktop), {
+  assert.deepEqual(resolveClaudeRunOptions(foreground, desktop), {
     model: { value: "sonnet", source: "desktop" }, effort: { value: "xhigh", source: "desktop" },
   });
-  assert.deepEqual(resolveClaudeRunOptions({ effort: "medium" }, foreground, desktop), {
-    model: { value: "sonnet", source: "desktop" }, effort: { value: "medium", source: "explicit" },
-  });
-  assert.deepEqual(resolveClaudeRunOptions({}, foreground, { model: "sonnet" }), { model: { value: "sonnet", source: "desktop" } });
-  assert.deepEqual(resolveClaudeRunOptions({}, foreground, { model: "opus" }), {
+  assert.deepEqual(resolveClaudeRunOptions(foreground, { model: "sonnet" }), { model: { value: "sonnet", source: "desktop" } });
+  assert.deepEqual(resolveClaudeRunOptions(foreground, { model: "opus" }), {
     model: { value: "opus", source: "desktop" }, effort: { value: "high", source: "foreground" },
   });
 });

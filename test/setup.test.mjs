@@ -68,13 +68,21 @@ function machine(seats, extra = {}) {
   release(folder, "2.0.0");
   writeFileSync(hostsFile, JSON.stringify({ seats, published: "2.0.0", ...extra }));
 }
+const queried = [];
+const menus = async (host, { profile }) => {
+  const name = [host, profile].filter(Boolean).join(":");
+  queried.push(name);
+  if (host === "agy") return { host, source: "test", state: "no-answer", detail: "Offline" };
+  return { host, profile, state: "listed", source: "test", signedIn: true, models: [{ id: name, efforts: ["high"] }], limits: [] };
+};
 async function setup(...args) {
+  queried.length = 0;
   writeFileSync(log, "");
   const out = [], print = console.log, error = console.error;
   console.log = (s) => out.push(s);
   console.error = () => {};
   let code;
-  try { code = await setupCommand([...args, "--json"], command); } finally { Object.assign(console, { log: print, error }); }
+  try { code = await setupCommand([...args, "--json"], command, menus); } finally { Object.assign(console, { log: print, error }); }
   const calls = readFileSync(log, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
   assert.ok(!calls.some((c) => c.secret));
   return { code, answer: out.length ? JSON.parse(out[0]) : undefined, ran: calls.filter((c) => !c.listing) };
@@ -99,6 +107,22 @@ test("a look shows every host and Claude profile on its own and runs nothing", a
   assert.deepEqual(answer.hosts[0].next.commands, ["codex plugin marketplace add cucarol/cucai", "codex plugin marketplace upgrade cucai", "codex plugin add cross-agent@cucai"]);
   assert.deepEqual(answer.hosts[2].next.commands, ["claude plugin marketplace update cucai", "claude plugin update cross-agent@cucai --scope user"].map((c) => `CLAUDE_CONFIG_DIR="${join(home, ".claude-two")}" ${c}`));
   assert.deepEqual(answer.hosts[3].next.commands, ["agy plugin install https://github.com/cucarol/cross-agent"]);
+});
+
+test("inspection shows the native menu per profile even if another menu is offline, without saving anything", async () => {
+  machine({ codex: local(), agy: local(), "claude-code:two": cucai() });
+  const { answer, ran } = await setup();
+  const names = ["codex", "claude-code:default", "claude-code:two", "agy"];
+  assert.deepEqual(queried.toSorted(), names.toSorted());
+  assert.deepEqual(answer.hosts.map(r => r.menu.models?.[0].id ?? r.menu.state), [...names.slice(0,3), "no-answer"]);
+  assert.equal(answer.hosts[2].menu.signedIn, true);
+  assert.deepEqual(answer.hosts[2].menu.models[0].efforts, ["high"]);
+  assert.equal(answer.hosts[3].state, "read");
+  assert.deepEqual(ran, []);
+  await setup("claude-code", "--profile", "two");
+  assert.deepEqual(queried, ["claude-code:two"]);
+  await setup("codex", "--install");
+  assert.deepEqual(queried, []);
 });
 
 test("an install changes only the chosen seat and takes the source the machine already uses", async () => {

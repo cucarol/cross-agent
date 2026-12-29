@@ -122,7 +122,7 @@ type Opened = {
 
 export async function askCodex(
   job: CodexJob,
-  project: { cwd: string; model?: string | null; modelProvider?: string },
+  { effort, ...project }: { cwd: string; model?: string; modelProvider?: string; effort?: string },
   status: (s: Step) => void,
   permit: () => boolean,
 ): Promise<{ answer: string } | "skipped"> {
@@ -143,7 +143,7 @@ export async function askCodex(
     try {
       const started = await call<{ turn: Turn }>("turn/start", {
         threadId: thread.id, clientUserMessageId: job.msgId,
-        ...(project.model?.endsWith("-sol") && { effort: "low" }),
+        effort,
         input: [{ type: "text", text: job.text, text_elements: [] }, ...job.images.map(path => ({ type: "localImage", path }))],
       });
       if (!started.turn?.id) throw new Error("Missing Codex turn id.");

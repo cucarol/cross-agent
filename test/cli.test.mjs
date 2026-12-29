@@ -228,7 +228,7 @@ test("live Claude rejects a model or effort change instead of dispatching it as 
       const r = await run(["send", id, "--json", "--as", "test", ...option, "do not dispatch"]);
       assert.equal(r.code, 1);
       const record = JSON.parse(r.stdout);
-      assert.deepEqual([record.reason, record.to, record.host], ["claude-live-settings", id, "claude-code"]);
+      assert.deepEqual([record.reason, record.to, record.host], ["start-only", id, "claude-code"]);
     }
     assert.equal(got.length, 0);
   } finally {
@@ -1119,11 +1119,11 @@ function fakeCodex() {
   mkdirSync(codexHome, { recursive: true });
   const d = new DatabaseSync(join(codexHome, "state_5.sqlite"));
   d.exec(`create table if not exists threads (id text, name text, title text, cwd text, rollout_path text, updated_at_ms integer,
-    updated_at integer, sandbox_policy text, approval_mode text, archived integer, source text)`);
+    updated_at integer, sandbox_policy text, approval_mode text, archived integer, source text, model_provider text, model text, reasoning_effort text)`);
   const threadId = randomUUID();
   const rollout = join(codexHome, `${threadId}.jsonl`);
   writeFileSync(rollout, "");
-  d.prepare("insert into threads values (?, ?, '', ?, ?, ?, ?, '', '', 0, 'cli')").run(threadId, "Fake thread", home, rollout, Date.now(), Math.floor(Date.now() / 1000));
+  d.prepare("insert into threads values (?, ?, '', ?, ?, ?, ?, '', '', 0, 'cli', NULL, NULL, NULL)").run(threadId, "Fake thread", home, rollout, Date.now(), Math.floor(Date.now() / 1000));
   d.close();
   const q = new DatabaseSync(join(codexHome, "queue_1.sqlite"));
   q.exec(`create table if not exists queued_items (id text primary key not null, thread_id text not null, payload_json text not null,
@@ -2694,6 +2694,10 @@ test("a direct question from another agent never enters the Codex chat or its qu
   const image = join(home, "sample.png");
   writeFileSync(image, "sample");
   for (const history of [false, true]) {
+    const model = history ? "gpt-6.2-sol" : "gpt-6.3-astra";
+    const db = new DatabaseSync(join(env.CODEX_HOME, "state_5.sqlite"));
+    db.prepare("update threads set model_provider='openai', model=?, reasoning_effort='high' where id=?").run(model, threadId);
+    db.close();
     const log = join(home, randomUUID());
     const args = ["send", threadId, "--wait", history ? "0" : "14", "--file", image, "--json", ...(history ? ["--with-history"] : []), "private example"];
     const r = await run(args, { env: { ...env, CODEX_THREAD_ID: sender, PRIVATE_LOG: log, FAKE_CODEX_HELD:"1" } });
@@ -2706,6 +2710,8 @@ test("a direct question from another agent never enters the Codex chat or its qu
     assert.deepEqual(calls.map(c => c.method), [history ? "thread/fork" : "thread/start", "turn/start"]);
     const [start, turn] = calls.map(c => c.params);
     assert.equal(start.threadId, history ? threadId : undefined);
+    assert.equal(start.model, model);
+    assert.equal(turn.effort, "high");
     assert.equal(start.cwd, home);
     assert.equal(start.ephemeral, true);
     assert.equal(start.sandbox, "read-only");
@@ -2834,7 +2840,7 @@ test("including history never displaces a current session for any host", async (
   const project = join(home, "archive-scope");
   fakeCodex();
   const db = new DatabaseSync(join(home, ".codex", "state_5.sqlite"));
-  const insert = db.prepare("insert into threads values (?, 'test', '', ?, '', 0, ?, '', '', ?, 'cli')");
+  const insert = db.prepare("insert into threads values (?, 'test', '', ?, '', 0, ?, '', '', ?, 'cli', NULL, NULL, NULL)");
   for (let n = 0; n < 32; n++) {
     const id = randomUUID(), archived = n >= 16;
     insert.run(randomUUID(), project, n, Number(archived));
