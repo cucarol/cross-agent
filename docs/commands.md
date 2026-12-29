@@ -10,7 +10,7 @@ Read the installed hosts' model menus without sending a prompt. Omit the host to
 
 Every command starts a host without the credentials that belong to another host. A Claude profile that you name, or that holds the conversation you continue, answers with its own login: credentials, provider switches, base URLs and model settings in the caller's environment are left out. They count only in the profile the caller works in when you name none, as they do when you run `claude -p`. Then `credential` in `models` and `quota` names what signed the host in, such as `ANTHROPIC_API_KEY`, and `profile` is absent. For Codex, `credential` appears when `CODEX_ACCESS_TOKEN` is set. Cloud credentials such as `AWS_*` still reach every host.
 
-JSON includes the query time and a result per host. Each result names its source and state. Claude's `profiles` lists local profile names, including profiles whose sign-in status is unknown. A listed model has an `id`, with a display name, alias target, effort levels and defaults when reported. An omitted field means unknown. The host can list models it will refuse to run. Exit 0 means all installed hosts answered and at least one was installed. Exit 1 means no host was found or an installed host could not list models. Invalid arguments exit 2.
+JSON includes the query time and a result per host. Each result names its source and state. A saved [preference](#setup) appears alongside the menu. Claude's `profiles` lists local profile names, including profiles whose sign-in status is unknown. A listed model has an `id`, with a display name, alias target, effort levels and defaults when reported. An omitted field means unknown. The host can list models it will refuse to run. Exit 0 means all installed hosts answered and at least one was installed. Exit 1 means no host was found or an installed host could not list models. Invalid arguments exit 2.
 
 ## quota
 
@@ -52,7 +52,7 @@ cross-agent start <claude-code|codex|agy> --folder <path> --via cli [--model <id
 
 Start a new CLI session in an existing folder. Use `-` to read the brief from stdin. The host receives the brief on stdin and applies its own permissions. The optional model and effort apply to this start. The host chooses any setting you omit. Only Claude takes a profile or a session name. Without `--profile`, Claude starts in the profile the caller works in. Use the same profile for discovery and launch.
 
-The **messageId** tracks the start in `status`. The **to** field names the new session once its host identifies it. Use that id in `send` or a room. The `launch` object gives the request. Only settings observed during the turn appear in `launch.effective`. The first answer appears in `answer` when available. A finished turn alone does not prove work completed.
+The **messageId** tracks the start in `status`. The **to** field names the new session once its host identifies it. Use that id in `send` or a room. The `launch` object gives the request. Only settings observed during the turn appear in `launch.effective`. Codex reports them after the first turn completes. The first answer appears in `answer` when available. A finished turn alone does not prove work completed.
 
 By default, wait up to 20 seconds for the session id. With `--wait`, wait for the first turn to finish instead. Zero returns after handing off the request. Exit 0 means the requested wait condition was met, 1 a failed or aborted start, 2 invalid input or a conflicting id, and 3 still pending or uncertain. Check `status` before doing anything else. For automation, supply a fresh lowercase UUID ahead of time. Repeating the same request with that id during the seven-day receipt window reads the original result. Changing the host, folder, options or brief with the same id is refused.
 
@@ -62,6 +62,8 @@ The CLI never substitutes a background task for a desktop chat. Use a native new
 
 ```text
 cross-agent setup [codex|claude-code|agy] [--profile <Claude profile>] [--json]
+cross-agent setup <host> [--profile <Claude profile>] --prefer <model-id> [--effort <level>] [--json]
+cross-agent setup <host> [--profile <Claude profile>] --clear-preference [--json]
 cross-agent setup <host> [--profile <Claude profile>] --install [--from <published|folder>] [--json]
 ```
 
@@ -73,11 +75,13 @@ The first form asks each host for its installed plugin and [model menu](#models)
 | `none` | The copy matches its folder, is turned off, or came from another marketplace. |
 | `choose-source` | cross-agent cannot tell which source to use. Choose one with `--from`. |
 
-The second form runs those commands for one host, then reads the host's list again. `result` is `done`, `unchanged` or `failed`. The host's messages go to stderr.
+`--prefer` replaces the preference for one host or Claude profile. Use a model and optional effort that appear together in its current menu. For Claude, name the exact profile, including `default`. `--clear-preference` forgets that choice. Both `setup` and `models` report the saved `preference` for the agent to consider. The saved choice stays in place when `preferenceState` changes from `listed` to `unlisted` (the choice is missing) or `unknown` (the menu is unavailable). A start only passes options chosen for that task. The host settings stay untouched.
+
+`--install` runs the listed commands for one host, then reads the host's list again. `result` is `done`, `unchanged` or `failed`. The host's messages go to stderr.
 
 A host keeps the source that it has, and `--from` cannot switch it. A host without the plugin takes the source that the other hosts use, or the published release when no host has the plugin. Antigravity does not record a source, so an older copy there always needs `--from`. In Claude Code, setup installs and updates the copy for all projects. It shows a copy that was installed for one project and leaves it alone. It also leaves a copy alone if it is turned off. It never trusts a hook, closes an app, or removes a plugin. While the Antigravity app runs, it installs nothing there.
 
-Exit 0 means that every installed host listed its plugins, or that the install is `done` or `unchanged`. Exit 1 means that a plugin list was unavailable or the install failed. Model menu availability has its own `menu.state`. Invalid arguments exit 2.
+Exit 0 means that every installed host listed its plugins, or that the install is `done` or `unchanged`. Exit 1 means that a plugin list was unavailable or the install failed. An inspection reports model menu availability under `menu.state`. Saving a preference exits 1 if the current menu cannot confirm the choice. Invalid arguments exit 2.
 
 ## list
 

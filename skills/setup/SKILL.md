@@ -1,15 +1,25 @@
 ---
 name: setup
-description: Inspect this computer's Cross-Agent setup across Codex, Claude Code profiles and Antigravity. Show which agents, models and effort levels are available, or install and update the plugin (本机 Agent 清单、配置 CA、安装或更新 cross-agent).
+description: Configure Cross-Agent on this computer. Show installed agents and models, ask for model preferences, remember or clear them per host and Claude profile, or install and update the plugin (本机 Agent 清单、模型偏好、配置 CA、安装或更新 cross-agent).
 ---
 
 Run `node "<this skill's directory>/../../bin/cross-agent.mjs" <command> <arguments>`. The steps below abbreviate that path as `cross-agent`.
 
 ## Inspect this computer
 
-Run `cross-agent setup --json`. Show one compact row per host and Claude profile with plugin version, reported models and any action needed. Summarize long menus. Keep profile names separate from login status. Report a missing or unreadable host in its own row. An inspection ends here.
+Run `cross-agent setup --json`. Show one compact row per host and Claude profile with plugin version, current preference, available models and any action needed. Summarize long menus. A profile name alone says nothing about login status. Stop here if the person only wanted to look.
 
-The menu comes from that host now. A menu default describes the catalog. It cannot tell you what is running in an open conversation. Leave model selection for a new task to `cross`. This plugin keeps no second model configuration.
+## Remember model preferences
+
+On first setup, show the available choices and ask once which models the person prefers for new tasks. One sentence can cover all agents. They may leave any blank and omit effort. Use choices they already gave. A catalog default or another chat's current model gives no evidence of a preference.
+
+On later runs show the saved choices first and change only the rows named. Flag `preferenceState: unlisted` for a model or effort missing from today's menu. `unknown` means the menu was unavailable. Keep the saved choice in both cases until the person changes it.
+
+- Save a choice with `cross-agent setup <host> [--profile <name>] --prefer <model-id> [--effort <level>] --json`. Use an id from the menu. Each save replaces that one preference.
+- To forget a choice use `cross-agent setup <host> [--profile <name>] --clear-preference --json`.
+- Name the exact profile for Claude Code, including `default`. Keep unmentioned rows unchanged.
+
+Show what was saved. These are suggestions for `cross` when choosing a new task's model. They never change a chat or the host's settings.
 
 ## Install or update
 

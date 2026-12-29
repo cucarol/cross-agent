@@ -7,7 +7,7 @@ Use Claude Code, Codex and Antigravity together from the chat you already have o
 
 ## Install cross-agent
 
-The plugin provides two skills. `cross` finds and contacts sessions, starts new ones and runs discussions. `setup` shows the agents and models on this computer and manages plugin installation. The plugin bundles the command-line tool and the hosts’ inbox hooks. You can ask in ordinary language.
+The plugin provides two skills. `cross` finds and contacts sessions, starts new ones and runs discussions. `setup` lists local agents, remembers model preferences and manages plugin installation. The plugin bundles the command-line tool and the hosts’ inbox hooks. You can ask in ordinary language.
 
 A Claude Code session, a Codex thread, and a conversation in the Antigravity app can receive messages with nothing installed. Install the plugin in the hosts whose agents send, and in Antigravity if you work in the agy terminal.
 
@@ -50,7 +50,7 @@ The plugin gives Antigravity both skills and lets an open agy terminal conversat
 
 Ask “Which agents and models can I use here?” [Setup](docs/commands.md#setup) shows one row per host and Claude profile, with the installed plugin version and the models that host lists. It checks the machine each time. You can ask to install or update the plugin in the hosts you choose.
 
-A new task uses its host's settings unless you or the agent choose a model or effort for that task. You can say “Start a new Claude Code task with Extra effort.” Your other conversations keep their settings.
+Say “I prefer Opus for new Claude Code tasks” to give the agent a preference to consider. You can choose separately for each Claude profile. For a single task, say “Start a new Claude Code task with Extra effort.” The host chooses any settings the agent leaves out. Existing conversations keep their settings.
 
 ### Put cross-agent on your PATH
 

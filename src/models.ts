@@ -1,10 +1,12 @@
 import { spawn, type ChildProcessWithoutNullStreams } from "node:child_process";
 import { homedir } from "node:os";
+import { parseArgs } from "node:util";
 import { createInterface } from "node:readline";
 import { agentEnv } from "./agent-env.ts";
 import { agyExe } from "./agy.ts";
 import { callerProfile, claudeEnv, claudeExe, localProfiles, profileHome } from "./claude.ts";
 import { codexCommand } from "./codex-server.ts";
+import { preferences, preferenceText } from "./preferences.ts";
 import type { Host } from "./types.ts";
 
 export type Model = {
@@ -297,8 +299,9 @@ export const modelsUsage = `  cross-agent models [codex|claude-code|agy] [--prof
       Models and effort levels each installed host lists now. Sends no prompt.
       Exits 0 when every installed host gave its list, 1 when one did not or none is installed, 2 for wrong usage.`;
 
-function print(r: HostModels) {
+function print(r: HostModels & ReturnType<typeof preferences>) {
   const label = hostLabels[r.host];
+  if (r.preference) console.log(label + " · " + preferenceText(r.preference, r.preferenceState));
   if (r.state !== "listed") return console.log(`${label} · ${r.state} · ${r.detail}`);
   const signedIn = r.signedIn === undefined ? "sign-in unknown" : r.signedIn ? "signed in" : "not signed in";
   console.log(`${label} · ${r.models.length} listed · ${signedIn} · from ${r.source}`);
@@ -315,29 +318,34 @@ function print(r: HostModels) {
   for (const limit of r.limits) console.log("  " + limit);
 }
 
-// "[host] [--profile <Claude profile>] [--json]", or the exit code when there is nothing to ask.
-export function readHostArgs(args: string[], usage: string): { asked: Host[]; profile?: string; json: boolean } | number {
+export const hostOptions = { profile: { type: "string" }, json: { type: "boolean" } } as const;
+
+export function selectedHosts(names: string[], profile?: string): Host[] {
+  if (names.length > 1 || (names.length && !Object.hasOwn(hosts, names[0])) ||
+      (profile !== undefined && (!profile || names[0] !== "claude-code"))) throw new Error("Invalid host or profile.");
+  if (profile) profileHome(profile);
+  return names.length ? names as Host[] : allHosts;
+}
+
+export function readHostArgs(args: string[], usage: string) {
   if (args.length === 1 && args[0] === "--help") { console.log(usage); return 0; }
-  const names = args.filter((a) => a !== "--json");
-  const json = names.length < args.length;
-  const index = names.indexOf("--profile");
-  const profile = index < 0 ? undefined : names.splice(index, 2)[1];
-  if (args.filter(a => a === "--json").length > 1 || names.length > 1 || (names.length && !Object.hasOwn(hosts, names[0])) ||
-      (index >= 0 && (!profile || names[0] !== "claude-code"))) {
-    console.error(usage);
-    return 2;
-  }
-  if (profile) {
-    try { profileHome(profile); } catch { console.error("Choose an existing Claude profile, or default."); return 2; }
-  }
-  return { asked: names.length ? (names as Host[]) : allHosts, profile, json };
+  try {
+    const { positionals, values: { profile, json }, tokens } = parseArgs({ args, options: hostOptions, allowPositionals: true, tokens: true });
+    const names = tokens.filter(t => t.kind === "option").map(t => t.name);
+    if (new Set(names).size === names.length) return { asked: selectedHosts(positionals, profile), profile, json };
+  } catch {}
+  console.error(usage);
+  return 2;
 }
 
 export async function modelsCommand(args: string[], list: typeof listModels = listModels): Promise<number> {
   const read = readHostArgs(args, modelsUsage);
   if (typeof read === "number") return read;
   const { asked, profile, json } = read;
-  const results = await Promise.all(asked.map((host) => list(host, { profile })));
+  const results = await Promise.all(asked.map(async (host) => {
+    const menu = await list(host, { profile });
+    return { ...menu, ...preferences({ host, profile: profile ?? menu.profile }, menu) };
+  }));
   if (json) console.log(JSON.stringify({ at: new Date().toISOString(), hosts: results }));
   else results.forEach(print);
   const installed = results.filter((r) => r.state !== "not-installed");
