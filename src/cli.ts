@@ -436,6 +436,7 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
   const sentAt = new Date().toISOString();
   let text = words.join(" ");
   if (text === "-") text = readFileSync(0, "utf8");
+  if (!text.trim() && !flags["--file"]) throw new Refused("The message is empty. Nothing was sent.", "empty-message");
   const to = resolved ?? lookupTarget(id);
   target(to);
   available(to);

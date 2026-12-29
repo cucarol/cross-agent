@@ -51,7 +51,7 @@ function pipeServer(path, lines, onLines) {
   const got = [];
   const server = createServer((sock) => {
     let buf = "";
-    sock.on("data", (c) => {
+    sock.setEncoding("utf8").on("data", (c) => {
       buf += c;
       const parts = buf.split("\n");
       if (parts.length > lines) {
@@ -123,6 +123,54 @@ test("delivers into a Claude Code session's inbox", async () => {
     server.close();
     rmSync(join(sessions, `${process.pid}.json`), { force: true });
     rmSync(join(sessions, keyName), { force: true });
+  }
+});
+
+test("a long message in a file is delivered whole after the program that sent it has gone", async () => {
+  const id = randomUUID(), messageId = randomUUID(), pipe = pipeName("file-input");
+  const cleanup = writeClaudeRecord(id, pipe);
+  const { server, got } = await pipeServer(pipe, 2, claudeAnswers(id, "taken"));
+  const file = join(home, messageId + ".txt"), text = "第一行 é 😀 line\n".repeat(14_000) + "END";
+  writeFileSync(file, text);
+  // On Windows a child that is not detached ends with its parent.
+  const caller = `const { spawn } = require("node:child_process"), { openSync, rmSync } = require("node:fs");
+    const [bin, file, ...args] = process.argv.slice(1);
+    spawn(process.execPath, [bin, ...args], { detached: true, windowsHide: true, stdio: [openSync(file, "r"), "ignore", "ignore"] }).unref();
+    rmSync(file);
+    process.exit(0);`;
+  try {
+    await new Promise((resolve) => execFile(process.execPath, ["-e", caller, bin, file, "send", id, "--as", "tester", "--no-reply", "--id", messageId, "-"], { env: testEnv(), windowsHide: true }, resolve));
+    assert.equal(existsSync(file), false);
+    for (const until = Date.now() + 15_000; !got.length && Date.now() < until; ) await new Promise((r) => setTimeout(r, 50));
+    assert.equal(got.length, 1);
+    assert.equal(got[0][1].msg_id, messageId);
+    assert.ok(got[0][1].message.content.includes(text), "the message arrived changed or cut short");
+  } finally {
+    server.close();
+    cleanup();
+  }
+});
+
+test("empty input is refused, and its record says that nothing was sent", async () => {
+  const id = randomUUID(), pipe = pipeName("empty-input");
+  const cleanup = writeClaudeRecord(id, pipe);
+  const { server, got } = await pipeServer(pipe, 2, claudeAnswers(id, "taken"));
+  const attached = join(home, "only-a-file.txt");
+  writeFileSync(attached, "content");
+  try {
+    for (const input of ["", " \n"]) {
+      const messageId = randomUUID();
+      const r = await run(["send", id, "--as", "tester", "--json", "--id", messageId, "-"], { input });
+      assert.equal(r.code, 1);
+      const saved = JSON.parse((await run(["status", messageId, "--json"])).stdout);
+      for (const o of [JSON.parse(r.stdout), saved]) assert.deepEqual([o.state, o.reason, o.receipt.delivery], ["failed", "empty-message", "failed"]);
+    }
+    assert.equal(got.length, 0);
+    assert.equal((await run(["send", id, "--as", "tester", "--file", attached, ""])).code, 0);
+    assert.equal(got.length, 1);
+  } finally {
+    server.close();
+    cleanup();
   }
 });
 

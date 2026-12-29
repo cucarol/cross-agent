@@ -167,7 +167,7 @@ The `state` field has these values:
 | Argument or option | Effect |
 |---|---|
 | `<session id>` | The receiving session. A unique prefix of the id is enough. |
-| `<text>` | The message. `-` reads the message from standard input. |
+| `<text>` | The message. `-` reads the message from standard input. An empty message with no `--file` is refused. |
 | `--file <path>` | Attaches a copy of the file. The message lists the path of the copy. cross-agent deletes the copy after the turn that reads it ends, or after two days. Repeat the option for more files. |
 | `--from-name <name>` | Shows `<name>` as the sender's name. |
 | `--as <name>` | Sends as a program called `<name>`, with no session. |
@@ -454,4 +454,4 @@ A program runs cross-agent as `node <cross-agent folder>/bin/cross-agent.mjs <co
 
 A program carries its own copy of cross-agent: the folders `src` and `bin`, and the files `package.json` and `LICENSE`. The copy runs as it is, with no install step. To update it, copy the folders again from a newer cross-agent.
 
-A program learns the result from the exit code and from `--json`. `self` exits with code 0 in a session and with code 1 outside one. `send` exits with code 0, 1, or 3, as the table under [send](#send) shows. After code 3, the program asks `cross-agent status <message id>` later for the outcome. A program that must not lose track of a message stores an id first and passes it with `--id`.
+A program learns the result from the exit code and from `--json`. `self` exits with code 0 in a session and with code 1 outside one. `send` exits with code 0, 1, or 3, as the table under [send](#send) shows. After code 3, the program asks `cross-agent status <message id>` later for the outcome. A program that must not lose track of a message stores an id first and passes it with `--id`. A program that may end before `send` does passes the text in a file opened as standard input, positioned at its start. If the program writes to a pipe and stops early, `send` cannot tell that the text is cut short. On Windows it also starts `send` detached, because a child that is not detached ends with its parent.
