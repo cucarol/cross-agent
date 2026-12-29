@@ -29,7 +29,7 @@ const env = {
   PATH: programs, HOME: home, USERPROFILE: home, APPDATA: join(home, "AppData", "Roaming"), LOCALAPPDATA: join(home, "AppData", "Local"),
   XDG_CONFIG_HOME: join(home, ".config"), CODEX_HOME: codexHome, TEMP: home, TMP: home, FAKE_LOG: logFile, FAKE_PROJECT: project,
   ...(windows && { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR }),
-  ANTHROPIC_API_KEY: "SECRET", OPENAI_API_KEY: "SECRET", GEMINI_API_KEY: "SECRET", CLAUDE_CODE_USER_EMAIL: "SECRET",
+  ANTHROPIC_API_KEY: "SECRET", OPENAI_API_KEY: "SECRET", GEMINI_API_KEY: "SECRET", CLAUDE_CODE_USER_EMAIL: "SECRET", CLAUDE_CODE_CHILD_SESSION: "SECRET",
 };
 
 const logging = `import { appendFileSync } from "node:fs";
@@ -42,6 +42,8 @@ if (args[0] === "auth") {
   log({ did: "login" });
   // The second profile has no login of its own.
   console.log(JSON.stringify({ loggedIn: !process.env.CLAUDE_CONFIG_DIR || secrets.includes("ANTHROPIC_API_KEY") }));
+} else if (args[0] === "--desktop") {
+  log({ did: process.stdin.isTTY ? "open" : "no terminal", id: args[args.indexOf("--resume") + 1] });
 } else {
   const id = args[args.indexOf("--resume") + 1];
   log({ did: "resume", id });
@@ -321,6 +323,35 @@ test("a stopped Desktop conversation can still be handed back to Desktop", async
   assert.equal((await run(["handback", id])).out.state, "ready");
 });
 
+test("a message to a sleeping Desktop conversation follows once Desktop has it open again, with one program on it throughout", { skip: !windows }, async () => {
+  const id = conversation(row("claude-desktop"), row("sdk-cli"));
+  inDesktop(id);
+  // Opening needs the machine's own shell, which the other tests replace.
+  const only = join(home, "claude-only");
+  mkdirSync(only, { recursive: true });
+  fakeProgram(only, "claude", claude);
+  const real = { PATH: [only, join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0")].join(";") };
+  const send = () => run(["send", id, "--as", "build", "--event", "wake", "ready"], real);
+  assert.equal((await send()).out.reason, "desktop-app");
+  const opening = run(["handback", id, "--open"], real);
+  for (const until = Date.now() + 20_000; !did(id).length && Date.now() < until; ) await sleep(50);
+  // Claude has asked, and Desktop has yet to start the conversation.
+  const [early, again] = await Promise.all([send(), run(["handback", id, "--open"], real)]);
+  assert.deepEqual([early.out.reason, again.out.reason], ["desktop-app", "active"]);
+  const desktop = await running(id, "claude-desktop");
+  try {
+    assert.equal((await opening).out.state, "attached");
+    const delivered = await Promise.all([send(), send()]);
+    assert.equal(new Set(delivered.map(({ out }) => out.messageId)).size, 1);
+    assert.deepEqual(desktop.got, [delivered[0].out.messageId]);
+    assert.equal((await run(["status", desktop.got[0]], real)).out.receipt.delivery, "confirmed");
+  } finally {
+    await desktop.close();
+  }
+  assert.equal((await send()).out.messageId, desktop.got[0], "asleep again, the event it took is not sent twice");
+  assert.deepEqual(did(id), ["open"]);
+});
+
 function thread(source, originator) {
   const id = randomUUID();
   const rollout = join(codexHome, `${id}.jsonl`);
@@ -401,8 +432,8 @@ test("a conversation in another profile answers with that profile's own login, n
 });
 
 test("no program was given another host's credentials or the caller's account", () => {
-  const own = { login: "ANTHROPIC_API_KEY", resume: "ANTHROPIC_API_KEY", exec: "OPENAI_API_KEY", queue: "OPENAI_API_KEY", private: "OPENAI_API_KEY", wake: "OPENAI_API_KEY" };
+  const own = { open: undefined, login: "ANTHROPIC_API_KEY", resume: "ANTHROPIC_API_KEY", exec: "OPENAI_API_KEY", queue: "OPENAI_API_KEY", private: "OPENAI_API_KEY", wake: "OPENAI_API_KEY" };
   const rows = readFileSync(logFile, "utf8").trim().split("\n").map((l) => JSON.parse(l));
-  assert.deepEqual(new Set(rows.map((r) => r.did)), new Set(Object.keys(own).filter((k) => k !== "wake" || appCanRun)));
+  assert.deepEqual(new Set(rows.map((r) => r.did)), new Set(Object.keys(own).filter((k) => (k !== "wake" || appCanRun) && (k !== "open" || windows))));
   for (const r of rows) assert.ok(r.secrets.every((k) => k === own[r.did]), JSON.stringify(r));
 });
