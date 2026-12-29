@@ -109,7 +109,7 @@ function scenario() {
     ...(windows && { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR }),
   };
   const run = (...args) => new Promise((resolve, reject) => {
-    execFile(process.execPath, [bin, ...args], { cwd: folder, env, windowsHide: true, timeout: 26_000 }, (err, stdout, stderr) => {
+    execFile(process.execPath, [bin, ...args], { cwd: folder, env, windowsHide: true, timeout: 70_000 }, (err, stdout, stderr) => {
       try {
         resolve({ code: err ? err.code : 0, result: JSON.parse(stdout) });
       } catch {
@@ -159,7 +159,8 @@ test("a queued Claude resume moves to Desktop without rerunning the first send",
   const firstId = randomUUID();
   const secondId = randomUUID();
   const overlapId = randomUUID();
-  const send = (id, note) => run("send", sessionId, "--id", id, "--as", "fixture sender", "--wait", "20", "--json", note);
+  // Each sender waits while the test starts some ten programs, which takes over 20 seconds on a busy machine.
+  const send = (id, note) => run("send", sessionId, "--id", id, "--as", "fixture sender", "--wait", "60", "--json", note);
   const status = async (id) => (await run("status", id, "--json")).result;
   const callers = [];
   let foreground;
