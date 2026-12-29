@@ -80,8 +80,9 @@ export function notOpen(s: Session): Refused {
 // A message goes to the process that has the conversation open, if that is the interface it belongs to. Only a
 // conversation from a terminal or the background may run without one. A sender can accept Desktop's inbox alone.
 // That changes no other answer, so a Desktop conversation gets the same one either way.
-export function claudeReach(s: Session, desktopOnly = false): "inbox" | "resume" | Refused {
-  const cli = surface(s) === "cli", stopped = s.state === "stopped";
+export function claudeReach(s: Session, desktopOnly = false): "inbox" | "open" | "resume" | Refused {
+  const via = surface(s), cli = via === "cli", stopped = s.state === "stopped";
+  if (stopped && via === "gui" && !desktopOnly) return "open";
   if (stopped && !cli) return notOpen(s);
   if (cli || !background(s.native.entrypoint)) {
     if (desktopOnly && (stopped || s.native.entrypoint !== "claude-desktop"))
@@ -96,7 +97,7 @@ export function deliveryHint(s: Session): string {
   if (s.host === "claude-code") {
     const reach = claudeReach(s);
     if (reach instanceof Refused) return "blocked";
-    if (reach === "resume") return reach;
+    if (reach !== "inbox") return reach;
     if (s.native.entrypoint === "sdk-cli") return "check";
     return s.native.messagingSocketPath ? "inbox" : "blocked";
   }

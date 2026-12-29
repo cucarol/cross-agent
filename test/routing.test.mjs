@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { appendFileSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { createServer } from "node:net";
@@ -180,6 +180,15 @@ const stopped = {
   "only ever in the background": { make: () => conversation(row("sdk-cli")), surface: "cli", runs: true },
 };
 
+test("a sleeping Desktop conversation is available to open, even though a plain send is blocked", async () => {
+  const id = conversation(row("claude-desktop"));
+  const seen = (await run(["list", "--via", "gui"])).out.find(s => s.id === id);
+  assert.equal(seen.deliveryHint, "open");
+  const human = execFileSync(process.execPath, [bin, "list"], { cwd: home, env, windowsHide: true, encoding: "utf8" });
+  assert.match(human.split("\n").find(line => line.startsWith(id)), /send --open/);
+  assert.deepEqual(did(id), []);
+});
+
 test("a stopped Claude conversation runs in the background only if its user left it in a terminal or the background", async (t) => {
   const ids = Object.fromEntries(Object.entries(stopped).map(([name, c]) => [name, c.make()]));
   const listed = (await run(["list", "--all"])).out;
@@ -202,7 +211,7 @@ test("a stopped Claude conversation runs in the background only if its user left
       assert.equal(sent.receipt.delivery, "failed");
       assert.match(sent.detail, /Nothing was sent or started\./);
       assert.match(sent.detail, reason === "desktop-app" ? /send it again with --open, which opens the conversation there first\.$/ : /then send again\.$/);
-      assert.deepEqual([seen.surface, seen.deliveryHint], [surface, "blocked"]);
+      assert.deepEqual([seen.surface, seen.deliveryHint], [surface, reason === "desktop-app" ? "open" : "blocked"]);
     });
   }
 });

@@ -144,7 +144,7 @@ Each object in the `--json` output has these fields:
 | `folder` | The session's working folder. |
 | `state` | See the state table below. |
 | `attention` | `input`, `approval`, `sandbox`, `dialog`, `worker` or `unspecified`. A null means no confirmed wait. |
-| `deliveryHint` | Likely route at listing time. `inbox`, `queue`, `resume`, `blocked` or `check` for an inconclusive record. Only a send receipt reports actual delivery. |
+| `deliveryHint` | Likely route at listing time. `open` means a message the user asked for can use `send --open` to wake the original Desktop conversation. Other values are `inbox`, `queue`, `resume`, `blocked` and `check` for an inconclusive record. Only a send receipt reports actual delivery. |
 | `archived` | `true` or `false` when known. An absent field means unknown. |
 | `lastActive` | The time of the session's last activity, in ISO 8601. |
 | `native` | Host details. No inbox is selected when more than one process has the same conversation open. |

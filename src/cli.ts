@@ -458,9 +458,9 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
   const from: Sender = flags["--as"] ? { name: flags["--as"][0] || "cross-agent", bypass: () => !!detectSender().bypass?.() } : sender ?? detectSender(flags["--from-name"]?.[0]);
   if (from.id === to.id) throw new Error("That is this session; pick another one.");
   const reach = to.host === "claude-code" ? claudeReach(to, !!flags["--desktop"]) : undefined;
-  const asleep = reach instanceof Refused && reach.reason === "desktop-app";
-  if (reach instanceof Refused && !(asleep && flags["--open"])) throw reach;
-  if (asleep || reach === "inbox") requireLiveSettings(options);
+  if (reach instanceof Refused) throw reach;
+  if (reach === "open" && !flags["--open"]) throw notOpen(to);
+  if (reach === "open" || reach === "inbox") requireLiveSettings(options);
   const origin = to.host === "codex" && !flags["--wait"] && from.id && from.host ? from.host + ":" + from.id : undefined;
   const supersedes = flags["--supersedes"]?.[0];
   if (supersedes) {
@@ -475,8 +475,8 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
   // A temporary inbox can close after accepting bytes but before Claude takes another prompt.
   // Ends early enough for send to report an opening that failed.
   const openUntil = flags["--open"] ? deadline - 5000 : undefined;
-  const headless = asleep || reach === "resume" || (to.host === "claude-code" && to.native.entrypoint === "sdk-cli" && hasTurn(to.id));
-  const configDir = headless ? (to.native as { configDir: string }).configDir : "";
+  const useRunner = reach === "open" || reach === "resume" || (to.host === "claude-code" && to.native.entrypoint === "sdk-cli" && hasTurn(to.id));
+  const configDir = useRunner ? (to.native as { configDir: string }).configDir : "";
   if (reach === "resume") {
     const exe = claudeExe();
     const timeout = Math.min(30_000, Math.max(1000, deadline - Date.now()));
@@ -488,8 +488,7 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
     if (login === "out") throw new Refused(`${stopped}, and the Claude CLI is not logged in to its account (${configDir}), so the message was not delivered.`, "claude-signed-out");
   }
   const attach = flags["--file"] ?? [];
-  // Only attachments and headless runs need the store; a sandboxed sender may not be able to write it.
-  const dir = attach.length || to.host === "codex" || to.host === "agy" || headless ? messageDir(msgId) : "";
+  const dir = attach.length || to.host === "codex" || to.host === "agy" || useRunner ? messageDir(msgId) : "";
   const files = copyAttachments(dir, attach);
   const question = to.host !== "codex" || !flags["--wait"] ? undefined
     : flags["--as"] ? "visible" : flags["--with-history"] ? "history" : "project";
@@ -504,7 +503,7 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
     : flags["--reply"]?.[0] ??
       (!from.id ? null : `To reply: ${command} send ${from.id} "<text>"\nAfter finishing work it asks for: ${command} ack ${msgId} --result <${workResults.join("|")}>`);
   const stamp = origin ? ` at ${sentAt}` + (supersedes ? ` (supersedes ${supersedes})` : "") : undefined;
-  const o: Outgoing = { to, from, body: composeBody(text, from, to.host !== "claude-code" || headless, files, reply, stamp), files, msgId };
+  const o: Outgoing = { to, from, body: composeBody(text, from, to.host !== "claude-code" || useRunner, files, reply, stamp), files, msgId };
   const log = join(dir, "log.txt");
   const permit = () => (!recording && !flags["--event"] && !flags["--id"] && !flags["--wait"]) || beginHandoff(msgId);
   const skipped = (): Step => {
@@ -527,9 +526,9 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
   if (to.host === "claude-code") {
     const { bypass, ...sender } = from;
     const job: ClaudeJob = {
-      sessionId: to.id, configDir, text, from: sender, bypass: !!bypass?.(), files, reply, wait: !!flags["--wait"], options, openUntil: asleep ? openUntil : undefined,
+      sessionId: to.id, configDir, text, from: sender, bypass: !!bypass?.(), files, reply, wait: !!flags["--wait"], options, openUntil: reach === "open" ? openUntil : undefined,
     };
-    if (headless) return run("_claude-run", job);
+    if (useRunner) return run("_claude-run", job);
     if (!permit()) return skipped();
     return toClaudeInbox(to, job, msgId, dir);
   }
@@ -642,8 +641,7 @@ async function runJob<J>(
 // Opens the conversation for a message that may. That holds only while send itself waits, because a window that came
 // later would take the screen from whatever its user does by then.
 async function openFor(s: Session, openUntil: number | undefined, status: (s: Step) => void) {
-  const refusal = notOpen(s);
-  if (refusal.reason !== "desktop-app" || !openUntil) throw refusal;
+  if (!openUntil || surface(s) !== "gui") throw notOpen(s);
   if (Date.now() >= openUntil) throw new Refused("There was no time left to open the conversation in its desktop app. Nothing was sent.", "desktop-unconfirmed");
   status({ state: "pending", detail: "The conversation is being opened in its desktop app. The message goes there next." });
   await openForMessage(s, openUntil);
@@ -662,14 +660,14 @@ const claudeRun = (dir: string) =>
         return to;
       };
       let to = find(), reach = claudeReach(to);
-      if (reach instanceof Refused && reach.reason === "desktop-app") {
+      if (reach === "open") {
         await openFor(to, job.openUntil, status);
         to = find();
         reach = claudeReach(to, true);
       }
       if (reach instanceof Refused) throw reach;
       if (!permit()) return "skipped";
-      if (reach === "inbox") {
+      if (reach !== "resume") {
         await toClaudeInbox(to, job, id, dir);
         return "inbox";
       }
@@ -834,7 +832,7 @@ async function list(args: string[]): Promise<number> {
       }
       if (needsYou && !sessions.length) console.log("No confirmed waits in this list. Some hosts do not report them.");
       for (const s of sessions)
-        console.log(`${s.id}  ${s.host.padEnd(11)}  ${s.surface.padEnd(7)}  ${s.state.padEnd(5)}${s.attention ? " [" + s.attention + "]" : ""}${s.archived ? "  [archived]" : ""}${s.claude ? "  [" + s.claude.route + " · no delivery]" : ""}  ${(s.lastActive ?? "-").slice(0, 16)}  ${s.name ?? "(untitled)"}  [${s.folder}]`);
+        console.log(`${s.id}  ${s.host.padEnd(11)}  ${s.surface.padEnd(7)}  ${s.state.padEnd(5)}${s.attention ? " [" + s.attention + "]" : ""}${s.archived ? "  [archived]" : ""}${s.claude ? "  [" + s.claude.route + " · no delivery]" : ""}${s.deliveryHint === "open" ? "  [send --open]" : ""}  ${(s.lastActive ?? "-").slice(0, 16)}  ${s.name ?? "(untitled)"}  [${s.folder}]`);
     }
   } finally {
     if (live) process.stdin.pause();
