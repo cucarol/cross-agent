@@ -38,48 +38,48 @@ function start(host, ...flags) {
   return { ...JSON.parse(readFileSync(argsFile, "utf8")), launch: JSON.parse(result.stdout).launch };
 }
 
-test("setup saves a per-profile suggestion that both menus see and no launch applies", async () => {
+test("one verbatim preference note is visible with fresh menus but never becomes launch arguments", async () => {
   const { setupCommand } = await import("../src/setup.ts");
   const { modelsCommand } = await import("../src/models.ts");
-  let menu = async (host, { profile }) => ({ host, profile, state: "listed",
-    models: [{ id: "small", efforts: ["high"] }, { id: "big", efforts: ["max"] }], limits: [] });
+  const file = join(home, ".cross-agent", "model-preferences.md");
+  const words = "Astra 和 Sol 都可以。\nClaude 用 Opus，cuca1 也可以用 Sonnet。";
+  const save = (args, input) => spawnSync(process.execPath, [bin, "setup", "--json", ...args],
+    { windowsHide: true, encoding: "utf8", input, timeout: 15000 });
+  const saved = save(["--prefer", "-"], words);
+  assert.equal(saved.status, 0, saved.stderr);
+  assert.equal(JSON.parse(saved.stdout).preferences, words);
+  assert.equal(readFileSync(file, "utf8"), words);
   const command = () => [process.execPath, ["-e", "console.log('[]')"]];
-  async function call(args, models = false, code = 0) {
-    let out;
-    const log = console.log, error = console.error;
-    console.log = (s) => { out = s; };
-    console.error = () => {};
-    try {
-      const flags = [...args, "--json"];
-      assert.equal(await (models ? modelsCommand(flags, menu) : setupCommand(flags, command, menu)), code, args.join(" "));
-      return out && JSON.parse(out);
-    } finally { console.log = log; console.error = error; }
-  }
-  const seat = ["claude-code", "--profile", "two"];
-  const selected = { model: "small", effort: "high" };
-  assert.deepEqual((await call([...seat, "--prefer", "small", "--effort", "high"])).preference, selected);
-  assert.deepEqual((await call(seat)).hosts[0].preference, selected);
-  assert.deepEqual((await call(seat, true)).hosts[0].preference, selected);
-  assert.equal((await call(["claude-code", "--profile", "default"], true)).hosts[0].preference, undefined);
-  assert.equal((await call(["claude-code"], true)).hosts[0].preference, undefined);
+  let current = "first";
+  const menu = async host => ({ host, state: "listed", models: [{ id: current }], limits: [] });
+  const offline = async host => ({ host, state: "no-answer", detail: "offline" });
+  const menuArgs = ["claude-code", "--profile", "two", "--json"];
+  const out = [], log = console.log;
+  console.log = line => out.push(line);
+  try {
+    assert.equal(await setupCommand(menuArgs, command, menu), 0);
+    current = "next";
+    assert.equal(await modelsCommand(menuArgs, menu), 0);
+    assert.equal(await modelsCommand(["codex", "--json"], offline), 1);
+    assert.equal(await modelsCommand(["agy"], menu), 0);
+  } finally { console.log = log; }
+  const [setup, models, missing] = out.slice(0, 3).map(line => JSON.parse(line));
+  for (const result of [setup, models, missing]) assert.equal(result.preferences, words);
+  assert.equal(setup.hosts[0].menu.models[0].id, "first");
+  assert.equal(models.hosts[0].models[0].id, "next");
+  assert.equal(missing.hosts[0].state, "no-answer");
+  assert.ok(out.slice(3).join("\n").includes(words));
   const native = start("claude-code", "--profile", "two");
   assert.equal(native.args.includes("--model") || native.args.includes("--effort"), false);
   const one = start("claude-code", "--profile", "two", "--model", "big");
   assert.deepEqual([one.launch.model, one.launch.effort], ["big", undefined]);
-  await call([...seat, "--prefer", "small", "--effort", "max"], false, 1);
-  await call([...seat, "--prefer", "missing"], false, 1);
-  await call([...seat, "--prefer", "small", "--install"], false, 2);
-  await call(["claude-code", "--prefer", "small"], false, 2);
-  assert.deepEqual((await call(seat, true)).hosts[0].preference, selected);
-  assert.equal((await call(seat, true)).hosts[0].preferenceState, "listed");
-  menu = async host => ({ host, state: "listed", models: [{ id: "big" }] });
-  const stale = (await call(seat)).hosts[0];
-  assert.equal(stale.preferenceState, "unlisted");
-  assert.deepEqual(stale.preference, selected);
-  menu = async host => ({ host, state: "no-answer" });
-  assert.equal((await call(seat, true, 1)).hosts[0].preferenceState, "unknown");
-  await call([...seat, "--clear-preference"]);
-  assert.equal((await call(seat, true, 1)).hosts[0].preference, undefined);
+  for (const args of [["--prefer", "   "], ["--prefer", "x", "--install"], ["--prefer", "x", "--clear-preference"], ["codex", "--prefer", "x"]])
+    assert.equal(save(args).status, 2);
+  assert.equal(readFileSync(file, "utf8"), words);
+  assert.equal(save(["--prefer", "Astra & Sol"]).status, 0);
+  assert.equal(readFileSync(file, "utf8"), "Astra & Sol");
+  assert.equal(save(["--clear-preference"]).status, 0);
+  assert.throws(() => readFileSync(file), { code: "ENOENT" });
 });
 
 test("new tasks only name what was chosen for this start, including in another Claude profile", () => {

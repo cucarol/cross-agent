@@ -50,7 +50,7 @@ The plugin gives Antigravity both skills and lets an open agy terminal conversat
 
 Ask “Which agents and models can I use here?” [Setup](docs/commands.md#setup) shows one row per host and Claude profile, with the installed plugin version and the models that host lists. It checks the machine each time. You can ask to install or update the plugin in the hosts you choose.
 
-Say “I prefer Opus for new Claude Code tasks” to give the agent a preference to consider. You can choose separately for each Claude profile. For a single task, say “Start a new Claude Code task with Extra effort.” The host chooses any settings the agent leaves out. Existing conversations keep their settings.
+Describe your preferences in your own words, for example “I like Astra and Sol. Use Opus for Claude and pick the effort yourself.” Setup keeps that note on this computer. The agent can read it next to the current menu when starting new work. Your choice for a single task takes priority and leaves the note alone. Existing conversations keep their settings.
 
 ### Put cross-agent on your PATH
 

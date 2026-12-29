@@ -7,14 +7,14 @@ import { agentEnv } from "./agent-env.ts";
 import { agyAppRunning } from "./agy.ts";
 import { claudeEnv, profileHome } from "./claude.ts";
 import { allSeats, askHost, hostCommand, type HostModels, listModels, printed, hostOptions, selectedHosts, type Seat, seatName, text, unclear, Unanswered } from "./models.ts";
-import { preferences, preferenceState, preferenceText, setPreference } from "./preferences.ts";
+import { readPreferences, writePreferences } from "./preferences.ts";
 import type { Host } from "./types.ts";
 
 export const setupUsage = `  cross-agent setup [codex|claude-code|agy] [--profile <Claude profile>] [--json]
-      Plugin installation, current model menu and preferences by host and Claude profile.
-  cross-agent setup <host> [--profile <Claude profile>] --prefer <model> [--effort <level>] [--json]
-  cross-agent setup <host> [--profile <Claude profile>] --clear-preference [--json]
-      Save or clear a suggestion for new tasks. Nothing is passed to a session.
+      List this machine's agents and models, plus the person's preference note.
+  cross-agent setup --prefer <text|-> [--json]
+  cross-agent setup --clear-preference [--json]
+      Save the complete note or clear it. Use - for text from stdin.
   cross-agent setup <host> [--profile <Claude profile>] --install [--from <published|folder>] [--json]
       Run those commands for one host, once the person agreed. claude-code needs --profile.`;
 
@@ -164,7 +164,7 @@ function runCommands(seat: Seat, commands: string[][], command: typeof hostComma
   }
 }
 
-function print(row: Row, next?: Next, menu?: HostModels, saved?: ReturnType<typeof preferences>) {
+function print(row: Row, next?: Next, menu?: HostModels) {
   if (row.state !== "read") console.log(`${seatName(row)} · ${row.state} · ${row.detail}`);
   else {
     const scope = userWide(row.host, row.installs).length ? "installed" : row.installs.length ? "not installed for every project" : "missing";
@@ -172,7 +172,6 @@ function print(row: Row, next?: Next, menu?: HostModels, saved?: ReturnType<type
     for (const i of row.installs)
       console.log("  " + [i.id, i.version ?? "version not stated", i.source ?? "source not stated", i.scope, i.project, i.enabled === false && "turned off"].filter(Boolean).join(" · "));
   }
-  if (saved?.preference) console.log("  " + preferenceText(saved.preference, saved.preferenceState));
   if (menu?.state === "listed") console.log(`  ${menu.models.length} models · ` + menu.models.map(m => m.id).join(", "));
   else if (menu && menu.state !== "not-installed") console.log("  Models unavailable: " + menu.detail);
   if (!next) return;
@@ -184,10 +183,14 @@ function print(row: Row, next?: Next, menu?: HostModels, saved?: ReturnType<type
 function parseSetup(args: string[]) {
   const str = { type: "string" } as const, flag = { type: "boolean" } as const;
   const { positionals, values, tokens } = parseArgs({ args, allowPositionals: true, tokens: true, options: {
-    ...hostOptions, install: flag, from: str, prefer: str, effort: str, "clear-preference": flag,
+    ...hostOptions, install: flag, from: str, prefer: str, "clear-preference": flag,
   } });
   const keys = tokens.filter(t => t.kind === "option").map(t => t.name);
   if (new Set(keys).size !== keys.length) throw new Error(setupUsage);
+  if (values["clear-preference"] || values.prefer !== undefined) {
+    if (positionals.length || values.install || (values["clear-preference"] && values.prefer !== undefined))
+      throw new Error(setupUsage);
+  }
   return { asked: selectedHosts(positionals, values.profile), ...values };
 }
 
@@ -195,28 +198,18 @@ export async function setupCommand(args: string[], command = hostCommand, models
   if (args.length === 1 && args[0] === "--help") { console.log(setupUsage); return 0; }
   let parsed;
   try { parsed = parseSetup(args); } catch { console.error(setupUsage); return 2; }
-  const { install, prefer, effort, "clear-preference": clear, json, asked, profile } = parsed;
+  const { install, prefer, "clear-preference": clear, json, asked, profile } = parsed;
   let { from } = parsed;
-  const choosing = clear || prefer !== undefined;
-  if ((from !== undefined && (!from || !install)) || (install && choosing) || (clear && prefer !== undefined) ||
-      (effort !== undefined && (!prefer || !effort)) || (prefer !== undefined && !prefer) ||
-      ((install || choosing) && (asked.length !== 1 || (asked[0] === "claude-code" && !profile)))) {
+  if ((from !== undefined && (!from || !install)) ||
+      (install && (asked.length !== 1 || (asked[0] === "claude-code" && !profile)))) {
     console.error(setupUsage);
     return 2;
   }
-  if (choosing) {
-    const seat = { host: asked[0], profile };
-    const preference = prefer ? { model: prefer, effort } : undefined;
-    if (preference) {
-      const menu = await models(seat.host, { profile });
-      if (preferenceState(preference, menu) !== "listed") {
-        console.error(`${seatName(seat)} could not confirm this model and effort. Nothing was saved.`);
-        return 1;
-      }
-    }
-    setPreference(seat, preference);
-    console.log(json ? JSON.stringify({ ...seat, preference: preference ?? null }) :
-      seatName(seat) + " · " + (preference ? preferenceText(preference) : "preference cleared"));
+  if (clear || prefer !== undefined) {
+    const preferences = prefer === "-" ? readFileSync(0, "utf8") : prefer ?? null;
+    if (preferences !== null && !preferences.trim()) { console.error("Give a preference or use --clear-preference."); return 2; }
+    writePreferences(preferences);
+    console.log(json ? JSON.stringify({ preferences }) : preferences ?? "Model preferences cleared.");
     return 0;
   }
   if (isFolder(from)) {
@@ -234,13 +227,16 @@ export async function setupCommand(args: string[], command = hostCommand, models
   const planned = rows.map((row) => ({ row, next: row.state === "read" ? nextFor(row, source, from !== undefined) : undefined }));
 
   if (!install) {
-    const inventory = await Promise.all(planned.map(async ({ row, next }) => {
-      const menu = row.state === "not-installed" ? undefined : await models(row.host, { profile: row.profile });
-      return { row, next, menu, saved: preferences(row, menu) };
-    }));
-    if (json) console.log(JSON.stringify({ hosts: inventory.map(({ row, next, menu, saved }) =>
-      ({ ...row, menu, ...saved, next: next && "commands" in next ? { ...next, commands: next.commands.map((c) => shown(row, c)) } : next })) }));
-    else for (const { row, next, menu, saved } of inventory) print(row, next, menu, saved);
+    const inventory = await Promise.all(planned.map(async ({ row, next }) => ({
+      row, next, menu: row.state === "not-installed" ? undefined : await models(row.host, { profile: row.profile }),
+    })));
+    const preferences = readPreferences();
+    if (json) console.log(JSON.stringify({ preferences, hosts: inventory.map(({ row, next, menu }) =>
+      ({ ...row, menu, next: next && "commands" in next ? { ...next, commands: next.commands.map((c) => shown(row, c)) } : next })) }));
+    else {
+      for (const { row, next, menu } of inventory) print(row, next, menu);
+      if (preferences) console.log("Model preferences\n" + preferences);
+    }
     return rows.every((r) => r.state === "read" || r.state === "not-installed") ? 0 : 1;
   }
 

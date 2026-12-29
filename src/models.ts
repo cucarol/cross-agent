@@ -6,7 +6,7 @@ import { agentEnv } from "./agent-env.ts";
 import { agyExe } from "./agy.ts";
 import { callerProfile, claudeEnv, claudeExe, localProfiles, profileHome } from "./claude.ts";
 import { codexCommand } from "./codex-server.ts";
-import { preferences, preferenceText } from "./preferences.ts";
+import { readPreferences } from "./preferences.ts";
 import type { Host } from "./types.ts";
 
 export type Model = {
@@ -299,9 +299,8 @@ export const modelsUsage = `  cross-agent models [codex|claude-code|agy] [--prof
       Models and effort levels each installed host lists now. Sends no prompt.
       Exits 0 when every installed host gave its list, 1 when one did not or none is installed, 2 for wrong usage.`;
 
-function print(r: HostModels & ReturnType<typeof preferences>) {
+function print(r: HostModels) {
   const label = hostLabels[r.host];
-  if (r.preference) console.log(label + " · " + preferenceText(r.preference, r.preferenceState));
   if (r.state !== "listed") return console.log(`${label} · ${r.state} · ${r.detail}`);
   const signedIn = r.signedIn === undefined ? "sign-in unknown" : r.signedIn ? "signed in" : "not signed in";
   console.log(`${label} · ${r.models.length} listed · ${signedIn} · from ${r.source}`);
@@ -342,12 +341,13 @@ export async function modelsCommand(args: string[], list: typeof listModels = li
   const read = readHostArgs(args, modelsUsage);
   if (typeof read === "number") return read;
   const { asked, profile, json } = read;
-  const results = await Promise.all(asked.map(async (host) => {
-    const menu = await list(host, { profile });
-    return { ...menu, ...preferences({ host, profile: profile ?? menu.profile }, menu) };
-  }));
-  if (json) console.log(JSON.stringify({ at: new Date().toISOString(), hosts: results }));
-  else results.forEach(print);
+  const results = await Promise.all(asked.map((host) => list(host, { profile })));
+  const preferences = readPreferences();
+  if (json) console.log(JSON.stringify({ at: new Date().toISOString(), hosts: results, preferences }));
+  else {
+    results.forEach(print);
+    if (preferences) console.log("Model preferences\n" + preferences);
+  }
   const installed = results.filter((r) => r.state !== "not-installed");
   return installed.length && installed.every((r) => r.state === "listed") ? 0 : 1;
 }

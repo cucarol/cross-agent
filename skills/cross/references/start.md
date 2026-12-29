@@ -4,7 +4,7 @@ For an existing conversation use [messages](messages.md). For a host's own subag
 
 ## Choose a host
 
-For a new conversation, read `cross-agent models <host> --json`. Honor an explicit choice for this task. Otherwise consider a listed `preference` alongside the task. Flag a missing preferred model before substituting another. Use the host's own settings when they fit. Pass only the options you deliberately choose. Save or change a lasting preference only through `setup` at the person's request.
+For a new conversation, run `cross-agent models <host> --json`. Check today's menu. The optional `preferences` text is the person's guidance on model choice alone. Honor their choice for this task first. Otherwise choose what fits, leaving any setting that already fits to the host. If a requested model or effort is unavailable, say so before substituting another. Use `setup` only for changes the person wants remembered.
 
 For Claude, Extra is `--effort xhigh`.
 
