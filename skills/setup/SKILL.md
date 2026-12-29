@@ -1,6 +1,6 @@
 ---
 name: setup
-description: Configure Cross-Agent on this computer. Show installed agents and models, remember the person's own words about preferred models, or install and update the plugin (本机 Agent 清单、模型偏好、配置 CA、安装或更新 cross-agent).
+description: Configure Cross-Agent on this computer. Show installed agents and models, remember model preferences, or install and update the plugin (本机 Agent 清单、模型偏好、配置 CA、安装或更新 cross-agent).
 ---
 
 Run `node "<this skill's directory>/../../bin/cross-agent.mjs" <command> <arguments>`. The steps below abbreviate that path as `cross-agent`.
@@ -18,7 +18,9 @@ Use the live menus for the first two columns and `preferences` for the last two.
 
 Keep “at least” and “only” visible in the cells they qualify. A blank cell means unrestricted. Never copy a session preference into a blank subagent cell. Show any conditions such as asking first below the table. For inspection, stop here.
 
-During setup, ask once about preferences unless already given. Save their words in the original language in a table of agents or profiles, new sessions and subagents, with conditions underneath. Omit the live catalog. Preserve unrelated choices and ordinary preferences without turning them into limits. Pass the complete note to `cross-agent setup --prefer - --json` on standard input and show the saved text. Use `setup --clear-preference` only when asked to forget it all.
+During setup, ask once about preferences unless already given. Write the saved note in the agreed working language. If none is set, keep the language of the existing note or use the person's language. Save the agent or profile, new session and subagent columns, with conditions underneath. Omit the live catalog.
+
+Preserve unrelated choices and ordinary preferences without turning them into limits. Pass the complete note to `cross-agent setup --prefer - --json` on standard input. Show the returned preferences in the person's language. Use `setup --clear-preference` only when asked to forget it all.
 
 A menu change never rewrites the note. If a named model is missing from a working menu, point it out. Keep task instructions and role settings out of the saved table unless the person explicitly wants a lasting preference.
 
