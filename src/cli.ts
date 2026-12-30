@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { type AgyJob, agyTranscript, deliverAgyHeadless, findAgy, listAgy, noteAgyShell, sendAgy } from "./agy.ts";
 import { instruction, receipt, type Receipt } from "./answers.ts";
 import { checkClaudeRoute, claudeCarries, claudeName, claudeTranscript, claudeExe, claudeLogin, deliverClaudeHeadless, findClaude, listClaude, readRecord, sendClaude } from "./claude.ts";
-import { claudeReach, deliveryHint, notOpen, surface } from "./route.ts";
+import { claudeReach, deliveryHint, surface } from "./route.ts";
 import { hasTurn, takeTurn } from "./turns.ts";
 import { type CodexJob, deliverCodex, findThreads, listCodex } from "./codex.ts";
 import { acknowledge, eventKey, inbox, messageIdPattern, outcome, withdraw } from "./receipts.ts";
@@ -44,17 +44,16 @@ ${handbackUsage}
       --watch writes one JSON array on each change while standard input stays open.
       --include-archived counts archives separately. Restore them in the host before sending.
 
-  cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply | --work | --wait <seconds> [--with-history]] [--id <uuid> | --event <key>] [--supersedes <message id>] [--open | --desktop] [--json] <text>
+  cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply | --work | --wait <seconds> [--with-history]] [--id <uuid> | --event <key>] [--supersedes <message id>] [--desktop] [--json] <text>
       Delivers <text> into that one session's conversation; an idle session starts a turn on it.
+      A conversation of Claude Desktop or Codex Desktop that is not open is opened there first, which brings a window forward.
       Use - as <text> to read it from stdin. A unique id prefix is enough.
       The sender is the session that runs the command; --from-name renames it, --as <name> sends as
       a program of that name instead, with no session.
       The message ends with a line saying how to answer; --reply replaces it, --no-reply leaves it out.
       --wait asks Claude Code, Codex or Antigravity for a direct answer. Wait up to that many seconds (0 to collect later).
       --work asks for a result in the original session. Track these assignments with cross-agent work.
-      --open lets this message open its conversation in Claude Desktop or Codex Desktop if it belongs there and is
-      not open. Only for a message its user asked for. It brings a window forward, and opens nothing otherwise.
-      --desktop requires a single open Claude Desktop inbox. It never resumes a session.
+      --desktop requires a single open Claude Desktop inbox. It never opens or resumes a session.
       Existing conversations keep their own model and effort.
       Without them, a resume uses the session's Desktop choices or recent foreground settings when known.
       Codex answers agent questions in a temporary read-only project session. --with-history includes the target chat.
@@ -224,8 +223,9 @@ async function send(args: string[]): Promise<number> {
     else console.error(detail);
     return 2;
   }
-  if (flags["--open"] && (flags["--event"] || flags["--desktop"])) {
-    const detail = "--open is for a message its user asked for and cannot be combined with --event or --desktop.";
+  // Every send opens a sleeping Desktop conversation, so --open changes nothing. Callers may still give it.
+  if (flags["--open"] && flags["--desktop"]) {
+    const detail = "--desktop takes only a conversation that is already open and cannot be combined with --open.";
     if (json) console.log(JSON.stringify({ state: "failed", detail }));
     else console.error(detail);
     return 2;
@@ -385,7 +385,7 @@ type ClaudeJob = {
   files: string[];
   reply: string | null;
   wait: boolean;
-  openUntil?: number;
+  openUntil: number;
 };
 
 async function toClaudeInbox(to: Session, job: ClaudeJob, msgId: string, dir: string): Promise<Step> {
@@ -450,7 +450,6 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
   if (from.id === to.id) throw new Error("That is this session; pick another one.");
   const reach = to.host === "claude-code" ? claudeReach(to, !!flags["--desktop"]) : undefined;
   if (reach instanceof Refused) throw reach;
-  if (reach === "open" && !flags["--open"]) throw notOpen(to);
   // Claude Code's SendMessage carries plain text. A program's message, a file copy, a result and an answer to collect need this route.
   const plain = !["--as", "--file", "--work", "--wait"].some((f) => flags[f]);
   const name = plain && reach === "inbox" && claudeCarries(from, to) ? claudeName(to) : undefined;
@@ -468,7 +467,7 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
   note(msgId, { state: "pending", detail: "send is checking the session", to: to.id, host: to.host, pid: process.pid, sender: true, origin, progress });
   // A temporary inbox can close after accepting bytes but before Claude takes another prompt.
   // Ends early enough for send to report an opening that failed.
-  const openUntil = flags["--open"] ? deadline - 5000 : undefined;
+  const openUntil = deadline - 5000;
   const useRunner = reach === "open" || reach === "resume" || (to.host === "claude-code" && to.native.entrypoint === "sdk-cli" && hasTurn(to.id));
   const configDir = useRunner ? (to.native as { configDir: string }).configDir : "";
   if (reach === "resume") {
@@ -520,7 +519,7 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
   if (to.host === "claude-code") {
     const { bypass, ...sender } = from;
     const job: ClaudeJob = {
-      sessionId: to.id, configDir, text, from: sender, bypass: !!bypass?.(), files, reply, wait: !!flags["--wait"], openUntil: reach === "open" ? openUntil : undefined,
+      sessionId: to.id, configDir, text, from: sender, bypass: !!bypass?.(), files, reply, wait: !!flags["--wait"], openUntil,
     };
     if (useRunner) return run("_claude-run", job);
     if (!permit()) return skipped();
@@ -632,10 +631,10 @@ async function runJob<J>(
   }
 }
 
-// Opens the conversation for a message that may. That holds only while send itself waits, because a window that came
-// later would take the screen from whatever its user does by then.
-async function openFor(s: Session, openUntil: number | undefined, status: (s: Step) => void) {
-  if (!openUntil || surface(s) !== "gui") throw notOpen(s);
+// Opens the conversation its message goes to, but only while send itself waits. A window that came later would take
+// the screen from whatever its user does by then, and messages that queue for an app that does not come up would
+// each ask for it again.
+async function openFor(s: Session, openUntil: number, status: (s: Step) => void) {
   if (Date.now() >= openUntil) throw new Refused("There was no time left to open the conversation in its desktop app. Nothing was sent.", "desktop-unconfirmed");
   status({ state: "pending", detail: "The conversation is being opened in its desktop app. The message goes there next." });
   await openForMessage(s, openUntil);
@@ -826,7 +825,7 @@ async function list(args: string[]): Promise<number> {
       }
       if (needsYou && !sessions.length) console.log("No confirmed waits in this list. Some hosts do not report them.");
       for (const s of sessions)
-        console.log(`${s.id}  ${s.host.padEnd(11)}  ${s.surface.padEnd(7)}  ${s.state.padEnd(5)}${s.attention ? " [" + s.attention + "]" : ""}${s.archived ? "  [archived]" : ""}${s.claude ? "  [" + s.claude.route + " · no delivery]" : ""}${s.deliveryHint === "open" ? "  [send --open]" : ""}  ${(s.lastActive ?? "-").slice(0, 16)}  ${s.name ?? "(untitled)"}  [${s.folder}]`);
+        console.log(`${s.id}  ${s.host.padEnd(11)}  ${s.surface.padEnd(7)}  ${s.state.padEnd(5)}${s.attention ? " [" + s.attention + "]" : ""}${s.archived ? "  [archived]" : ""}${s.claude ? "  [" + s.claude.route + " · no delivery]" : ""}${s.deliveryHint === "open" ? "  [send opens it]" : ""}  ${(s.lastActive ?? "-").slice(0, 16)}  ${s.name ?? "(untitled)"}  [${s.folder}]`);
     }
   } finally {
     if (live) process.stdin.pause();

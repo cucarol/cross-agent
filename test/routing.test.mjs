@@ -93,11 +93,22 @@ if (args[0] === "exec") {
 before(() => {
   for (const dir of [programs, project, desktopRecords, codexHome, join(claudeHome, "sessions")]) mkdirSync(dir, { recursive: true });
   fakeProgram(programs, "claude", claude);
+  // The hidden terminal that Claude Desktop is asked through. It refuses unless a test says Desktop opens.
+  const ask = `const asleep = /--desktop\\W+--resume\\W+([\\w-]{36})/.exec(args.join(" "))?.[1];
+if (asleep) {
+  log({ did: "ask", id: asleep });
+  if (!process.env.FAKE_OPENS) process.exitCode = 1;
+}
+`;
+  if (!windows) fakeProgram(programs, "script", logging + ask);
   // What the machine says is running, and the request that makes Codex Desktop load a thread.
-  fakeProgram(programs, windows ? "powershell" : "ps", logging + `import { existsSync } from "node:fs";
+  fakeProgram(programs, windows ? "powershell" : "ps", logging + (windows ? ask : "") + `import { existsSync } from "node:fs";
 const { FAKE_APP = "", FAKE_APP_AFTER } = process.env;
 const thread = /codex:\\/\\/threads\\/([\\w-]+)/.exec(args.at(-1))?.[1];
-if (thread) log({ did: "show", id: thread });
+if (thread) {
+  log({ did: "show", id: thread });
+  if (!FAKE_APP) process.exitCode = 1;
+}
 console.log(!FAKE_APP_AFTER || existsSync(FAKE_APP_AFTER) ? FAKE_APP : "");`);
   fakeProgram(programs, windows ? "cmd" : "open", logging + `log({ did: "wake", id: args.at(-1).split("/").at(-1) });`);
   const cli = windows ? join(env.APPDATA, "npm", "node_modules", "@openai", "codex", "bin") : programs;
@@ -184,19 +195,19 @@ const stopped = {
   "only ever in the background": { make: () => conversation(row("sdk-cli")), surface: "cli", runs: true },
 };
 
-test("a sleeping Desktop conversation is available to open, even though a plain send is blocked", async () => {
+test("a sleeping Desktop conversation is listed as one that a send opens", async () => {
   const id = conversation(row("claude-desktop"));
   const seen = (await run(["list", "--via", "gui"])).out.find(s => s.id === id);
   assert.equal(seen.deliveryHint, "open");
   const human = execFileSync(process.execPath, [bin, "list"], { cwd: home, env, windowsHide: true, encoding: "utf8" });
-  assert.match(human.split("\n").find(line => line.startsWith(id)), /send --open/);
+  assert.match(human.split("\n").find(line => line.startsWith(id)), /send opens it/);
   assert.deepEqual(did(id), []);
 });
 
 test("a stopped Claude conversation runs in the background only if its user left it in a terminal or the background", async (t) => {
   const ids = Object.fromEntries(Object.entries(stopped).map(([name, c]) => [name, c.make()]));
   const listed = (await run(["list", "--all"])).out;
-  for (const [name, { surface, runs, reason = "desktop-app" }] of Object.entries(stopped)) {
+  for (const [name, { surface, runs, reason = "desktop-unconfirmed" }] of Object.entries(stopped)) {
     await t.test(name, async () => {
       const id = ids[name];
       const seen = listed.find((s) => s.id === id);
@@ -209,58 +220,113 @@ test("a stopped Claude conversation runs in the background only if its user left
         assert.deepEqual([seen.surface, seen.deliveryHint], [surface, "resume"]);
         return;
       }
-      assert.deepEqual(did(id), []);
+      assert.deepEqual(did(id), surface === "gui" ? ["ask"] : []);
       assert.equal(did().filter((what) => what === "login").length, logins);
       assert.deepEqual([sent.state, sent.reason, sent.to], ["failed", reason, id]);
       assert.equal(sent.receipt.delivery, "failed");
-      assert.match(sent.detail, /Nothing was sent or started\./);
-      assert.match(sent.detail, reason === "desktop-app" ? /send it again with --open, which opens the conversation there first\.$/ : /then send again\.$/);
-      assert.deepEqual([seen.surface, seen.deliveryHint], [surface, reason === "desktop-app" ? "open" : "blocked"]);
+      assert.match(sent.detail, surface === "gui" ? /did not confirm it\. Nothing was sent\.$/ : /Nothing was sent or started\..*then send again\.$/);
+      assert.deepEqual([seen.surface, seen.deliveryHint], [surface, surface === "gui" ? "open" : "blocked"]);
     });
   }
 });
 
-test("no way of asking runs a stopped Desktop conversation, and once it is open the same event arrives once", async () => {
-  const id = conversation(row("claude-desktop"), row("sdk-cli"));
-  inDesktop(id);
-  const sender = thread("cli", "codex-tui");
-  const event = () => run(["send", id, "--as", "build", "--event", "one", "ready"]);
-  for (const args of [["--as", "tester", "--wait", "5"], ["--work"]]) {
-    const { code, out } = await run(["send", id, ...args, "hello"], { CODEX_THREAD_ID: sender });
-    assert.deepEqual([code, out.reason], [1, "desktop-app"], args.join(" "));
+// Desktop opens what it is asked to. The test then runs the conversation there.
+const opens = { FAKE_OPENS: "1" };
+
+test("every way of sending opens a sleeping Desktop conversation and delivers there once", async (t) => {
+  const more = { ...opens, CODEX_THREAD_ID: thread("cli", "codex-tui") };
+  for (const [name, args] of Object.entries({
+    "an ordinary message": (id) => ["send", id, "hello"],
+    "a program's message": (id) => ["send", id, "--as", "build", "hello"],
+    "a question": (id) => ["send", id, "--wait", "0", "hello"],
+    "an assignment": (id) => ["send", id, "--work", "hello"],
+    "an event": (id) => ["send", id, "--as", "build", "--event", "one", "hello"],
+    "a group question": (id) => ["room", "start", "--to", id, "hello"],
+  })) {
+    await t.test(name, async () => {
+      const id = conversation(row("claude-desktop"), row("sdk-cli"));
+      inDesktop(id);
+      const sending = run(args(id), more);
+      await asked(id, "ask");
+      const early = name === "an event" && (await run(args(id), more)).out;
+      const desktop = await running(id, "claude-desktop");
+      try {
+        const { out } = await sending;
+        const messageId = out.messageId ?? out.rounds[0].replies[0].messageId;
+        assert.equal((await settled(messageId)).state, "delivered");
+        assert.deepEqual(desktop.got, [messageId]);
+        if (early) {
+          assert.deepEqual([early.messageId, early.reused], [messageId, true], "the same event while Desktop opens");
+          assert.equal((await run(args(id), more)).out.messageId, messageId);
+          assert.equal(desktop.got.length, 1);
+        }
+      } finally {
+        await desktop.close();
+      }
+      assert.deepEqual(did(id), ["ask"]);
+    });
   }
-  const refused = (await event()).out;
-  assert.equal(refused.reason, "desktop-app");
+});
+
+test("an event that Desktop did not open for can be sent again, and then arrives once", async () => {
+  const id = conversation(row("claude-desktop"));
+  const event = async () => (await run(["send", id, "--as", "build", "--event", "one", "ready"])).out;
+  const refused = await event();
+  assert.deepEqual([refused.state, refused.reason], ["failed", "desktop-unconfirmed"]);
   const desktop = await running(id, "claude-desktop");
   try {
-    const delivered = (await event()).out;
+    const delivered = await event();
     assert.equal(delivered.state, "delivered");
     assert.notEqual(delivered.messageId, refused.messageId);
-    assert.equal((await event()).out.messageId, delivered.messageId);
+    assert.equal((await event()).messageId, delivered.messageId);
     assert.deepEqual(desktop.got, [delivered.messageId]);
   } finally {
     await desktop.close();
   }
-  assert.deepEqual(did(id), []);
+  assert.deepEqual(did(id), ["ask"]);
 });
 
-test("asking for Desktop alone decides as any send does, and never makes a terminal conversation a Desktop one", async () => {
+test("a conversation that comes up elsewhere while Desktop is asked gets nothing there", async () => {
+  const id = conversation(row("claude-desktop")), messageId = randomUUID();
+  const sending = run(["send", id, "--as", "tester", "--id", messageId, "hello"], opens);
+  await asked(id, "ask");
+  const terminal = await running(id, "cli");
+  try {
+    await sleep(1500);
+    assert.equal((await run(["status", messageId])).out.state, "pending");
+  } finally {
+    await terminal.close();
+  }
+  const desktop = await running(id, "claude-desktop");
+  try {
+    assert.equal((await sending).out.state, "delivered");
+    assert.deepEqual([terminal.got, desktop.got], [[], [messageId]]);
+  } finally {
+    await desktop.close();
+  }
+  assert.deepEqual(did(id), ["ask"]);
+});
+
+test("--desktop takes only a conversation that is open in Desktop, and opens nothing", async () => {
   const send = async (id, ...flag) => {
     const { code, out } = await run(["send", id, ...flag, "--as", "tester", "hello"]);
     return [code, out.reason, out.detail];
   };
-  const same = async (id, reason) => {
-    const strict = await send(id, "--desktop");
-    assert.equal(strict[1], reason);
-    assert.deepEqual(strict, await send(id));
-  };
   const quiet = conversation(row("claude-desktop")), continued = conversation(row("claude-desktop"), row("sdk-cli"));
-  await same(quiet, "desktop-app");
-  await same(continued, "desktop-app");
+  for (const id of [quiet, continued]) {
+    const [code, reason, detail] = await send(id, "--desktop");
+    assert.deepEqual([code, reason], [1, "desktop-app"]);
+    assert.match(detail, /Nothing was sent or started\. A send without --desktop opens it there first\.$/);
+  }
+  assert.equal((await run(["send", quiet, "--desktop", "--open", "--as", "tester", "hello"])).code, 2);
   const terminal = conversation(row("cli"));
   assert.equal((await send(terminal, "--desktop"))[1], "claude-desktop-required");
   for (const [id, entrypoint, check] of [
-    [continued, "sdk-cli", () => same(continued, "claude-background")],
+    [continued, "sdk-cli", async () => {
+      const strict = await send(continued, "--desktop");
+      assert.equal(strict[1], "claude-background");
+      assert.deepEqual(strict, await send(continued));
+    }],
     [terminal, "cli", async () => assert.equal((await send(terminal, "--desktop"))[1], "claude-desktop-required")],
     [quiet, "claude-desktop", async () => assert.equal((await send(quiet, "--desktop"))[0], 0)],
   ]) {
@@ -276,13 +342,19 @@ test("a message that waited its turn checks again where the conversation is", as
   mkdirSync(turns, { recursive: true });
   const ticket = join(turns, `000000000000001-${process.pid}`);
   writeFileSync(ticket, "");
-  const sent = (await run(["send", id, "--as", "tester", "after the first"])).out;
+  const sent = (await run(["send", id, "--as", "tester", "after the first"], opens)).out;
   assert.equal(sent.state, "waiting");
   append(id, row("claude-desktop"));
   rmSync(ticket);
-  const final = await settled(sent.messageId);
-  assert.deepEqual([final.state, final.reason, final.to], ["failed", "desktop-app", id]);
-  assert.deepEqual(did(id), []);
+  await asked(id, "ask");
+  const desktop = await running(id, "claude-desktop");
+  try {
+    assert.equal((await settled(sent.messageId)).state, "delivered");
+    assert.deepEqual(desktop.got, [sent.messageId]);
+  } finally {
+    await desktop.close();
+  }
+  assert.deepEqual(did(id), ["ask"]);
 });
 
 test("a background process holding a Desktop conversation takes no message, and nothing waits behind it", async () => {
@@ -319,19 +391,20 @@ test("a background process on its own conversation still takes messages", async 
   }
 });
 
-test("a group question reaches the open conversation and starts nothing for the stopped Desktop one", async () => {
+test("a group question reaches the open conversation, and one that Desktop does not open runs nowhere else", async () => {
   const away = conversation(row("claude-desktop"), row("sdk-cli")), open = conversation(row("claude-desktop"));
   const desktop = await running(open, "claude-desktop");
   try {
     const { out } = await run(["room", "start", "--to", away, "--to", open, "Which color?"], { CODEX_THREAD_ID: thread("cli", "codex-tui") });
     const [first, second] = out.rounds[0].replies;
-    assert.deepEqual([first.state, second.state], ["failed", "delivered"]);
-    assert.equal((await run(["status", first.messageId])).out.reason, "desktop-app");
+    assert.equal(second.state, "delivered");
+    const unopened = await settled(first.messageId);
+    assert.deepEqual([unopened.state, unopened.reason], ["failed", "desktop-unconfirmed"]);
     assert.deepEqual(desktop.got, [second.messageId]);
   } finally {
     await desktop.close();
   }
-  assert.deepEqual([did(away), did(open)], [[], []]);
+  assert.deepEqual([did(away), did(open)], [["ask"], []]);
 });
 
 test("a stopped Desktop conversation can still be handed back to Desktop", async () => {
@@ -349,11 +422,11 @@ function realShell() {
   return { PATH: [only, windowsPowerShell].join(";") };
 }
 // As cue sends: the text in a file opened as standard input, and an id of its own.
-async function pressSend(id, messageId, text, more) {
+async function pressSend(id, messageId, text, more, ...flags) {
   const file = join(home, messageId + ".txt");
   writeFileSync(file, text);
   const input = openSync(file, "r");
-  const child = spawn(process.execPath, [bin, "send", id, "--as", "cue", "--no-reply", "--open", "--json", "--id", messageId, "-"],
+  const child = spawn(process.execPath, [bin, "send", id, "--as", "cue", "--no-reply", ...flags, "--json", "--id", messageId, "-"],
     { cwd: home, env: { ...env, ...more }, windowsHide: true, detached: true, stdio: [input, "pipe", "ignore"] });
   closeSync(input);
   let out = "";
@@ -365,15 +438,16 @@ const asked = async (id, what, times = 1) => {
   for (const until = Date.now() + 20_000; did(id).filter((d) => d === what).length < times; await sleep(50)) assert.ok(Date.now() < until, `no ${what}`);
 };
 
-test("two messages sent with --open reach a sleeping Desktop conversation once each, through one opening", { skip: !windows }, async () => {
+test("two messages reach a sleeping Desktop conversation once each, through one opening", { skip: !windows }, async () => {
   const id = conversation(row("claude-desktop"), row("sdk-cli")), real = realShell();
   inDesktop(id);
   const [first, second] = [randomUUID(), randomUUID()];
   const sends = [pressSend(id, first, "第一条 😀", real)];
   await asked(id, "open");
   // Claude has asked, and Desktop has yet to start the conversation.
-  sends.push(pressSend(id, second, "second", real));
-  const plain = await run(["send", id, "--as", "tester", "no permission"], real);
+  // A caller that still gives --open gets the same.
+  sends.push(pressSend(id, second, "second", real, "--open"));
+  const plain = await run(["send", id, "--as", "tester", "--desktop", "only if it is open"], real);
   const other = await run(["handback", id, "--open"], real);
   assert.deepEqual([plain.out.reason, other.out.reason], ["desktop-app", "active"]);
   const { state, to, receipt } = (await run(["status", first], real)).out;
@@ -384,9 +458,9 @@ test("two messages sent with --open reach a sleeping Desktop conversation once e
     assert.deepEqual([one.code, one.out.messageId, one.out.state], [0, first, "delivered"], JSON.stringify(one.out));
     assert.equal((await settled(second)).state, "delivered");
     assert.deepEqual(desktop.got, [first, second]);
-    const again = await run(["send", id, "--as", "cue", "--open", "--id", first, "again"], real);
+    const again = await run(["send", id, "--as", "cue", "--id", first, "again"], real);
     assert.match(again.out.detail, /already taken/);
-    assert.equal((await run(["send", id, "--as", "cue", "--open", "awake"], real)).out.state, "delivered");
+    assert.equal((await run(["send", id, "--as", "cue", "awake"], real)).out.state, "delivered");
     assert.equal(desktop.got.length, 3);
   } finally {
     await desktop.close();
@@ -394,7 +468,7 @@ test("two messages sent with --open reach a sleeping Desktop conversation once e
   assert.deepEqual(did(id), ["open"]);
 });
 
-test("a message sent with --open fails under its own id when Desktop cannot be opened, and runs nowhere else", { skip: !windows }, async () => {
+test("a message fails under its own id when Desktop cannot be opened, and runs nowhere else", { skip: !windows }, async () => {
   const id = conversation(row("claude-desktop"));
   inDesktop(id);
   const failed = async (reason, more) => {
@@ -409,19 +483,18 @@ test("a message sent with --open fails under its own id when Desktop cannot be o
   assert.deepEqual(did(id), ["open"]);
 });
 
-test("--open opens nothing for a conversation that does not need Desktop, or when the message could not go there", async () => {
-  const opens = async (id, ...args) => (await run(["send", id, "--as", "tester", "--open", ...args, "hello"])).out;
+test("a send opens nothing for a conversation that does not need Desktop, or when the message could not go there", async () => {
+  const sends = async (id, ...args) => (await run(["send", id, "--as", "tester", ...args, "hello"])).out;
   const terminal = conversation(row("cli"));
-  assert.equal((await settled((await opens(terminal)).messageId)).state, "done");
+  assert.equal((await settled((await sends(terminal)).messageId)).state, "done");
   assert.deepEqual(did(terminal), ["resume"]);
   const editor = conversation(row("claude-vscode"));
-  assert.equal((await opens(editor)).reason, "interface-unknown");
+  assert.equal((await sends(editor)).reason, "interface-unknown");
   const sleeping = conversation(row("claude-desktop"));
-  assert.equal((await opens(sleeping, "--model", "opus")).reason, "start-only");
-  for (const args of [["--event", "one"], ["--desktop"]]) assert.equal((await run(["send", sleeping, "--as", "tester", "--open", ...args, "hello"])).code, 2);
+  assert.equal((await sends(sleeping, "--model", "opus")).reason, "start-only");
   const background = await running(sleeping, "sdk-cli", "busy");
   try {
-    assert.equal((await opens(sleeping)).reason, "claude-background");
+    assert.equal((await sends(sleeping)).reason, "claude-background");
     assert.deepEqual(background.got, []);
   } finally {
     await background.close();
@@ -429,7 +502,7 @@ test("--open opens nothing for a conversation that does not need Desktop, or whe
   assert.deepEqual([...did(editor), ...did(sleeping)], []);
 });
 
-test("the permission to open ends with the time send waits", async () => {
+test("a message whose turn comes after send stopped waiting opens nothing", async () => {
   const id = conversation(row("claude-desktop")), dir = join(home, "late", randomUUID());
   mkdirSync(dir, { recursive: true });
   writeFileSync(join(dir, "job.json"), JSON.stringify({ sessionId: id, configDir: claudeHome, text: "late", from: { name: "cue" }, files: [], reply: null, options: {}, openUntil: Date.now() - 1 }));
@@ -475,18 +548,19 @@ const threads = [
   { name: "a terminal thread runs headless while Desktop is closed", from: ["cli", "codex-tui"], does: ["exec"], state: "done" },
   { name: "a busy terminal thread queues the message even with Desktop closed", from: ["cli", "codex-tui"], held: true, does: ["exec", "queue"], state: "queued" },
   { name: "a thread of unknown origin is refused while Desktop is closed", from: ["vscode", null], does: [], state: "failed", reason: "interface-unknown" },
-  { name: "a Desktop thread is refused while Desktop is closed", from: ["vscode", "Codex Desktop"], does: [], state: "failed", reason: "desktop-app" },
+  // On a Mac this asks the system's own open, which these tests cannot replace.
+  { name: "a Desktop thread runs nowhere else when Desktop cannot be opened", from: ["vscode", "Codex Desktop"], skip: process.platform === "darwin", does: windows ? ["show"] : [], state: "failed", reason: "desktop-unconfirmed" },
   { name: "a Desktop thread a terminal has open waits in its queue", from: ["vscode", "Codex Desktop"], lock: true, does: ["queue"], state: "queued" },
 ];
-for (const { name, from, open, held, lock, does, state, reason } of threads) {
-  test(name, { skip: (open && !appCanRun) || (lock && !windows) }, async () => {
+for (const { name, from, open, held, lock, skip, does, state, reason } of threads) {
+  test(name, { skip: skip || (open && !appCanRun) || (lock && !windows) }, async () => {
     const id = thread(...from);
     const release = lock && await holdThread(id);
     try {
       const sent = (await run(["send", id, "--as", "tester", "hello"], { ...(open && { FAKE_APP: app }), ...(held && { FAKE_HELD: "1" }) })).out;
       const final = await settled(sent.messageId);
       assert.deepEqual([did(id), final.state, final.reason, final.to], [does, state, reason, id], JSON.stringify(final));
-      if (reason) assert.match(final.error, /Nothing was sent or started\..*(send it again with --open|then send again)/);
+      if (reason) assert.match(final.error, /Nothing was sent(\.$| or started\..*then send again\.$)/);
     } finally {
       await release?.();
     }
@@ -502,20 +576,19 @@ test("reopening a Desktop thread is reported once Desktop is up, so the message 
   assert.equal((await run(["send", id, "--as", "tester", "hello"], { FAKE_APP: app, FAKE_APP_AFTER: started })).out.state, "queued");
 });
 
-test("two messages sent with --open bring Codex Desktop up once, and each enters the thread's queue once", { skip: !windows }, async () => {
+test("messages to a sleeping Codex Desktop thread bring Desktop up once, and each enters the thread's queue once", { skip: !windows }, async () => {
   const id = thread("vscode", "Codex Desktop"), started = join(home, "desktop-up"), up = { FAKE_APP: app, FAKE_APP_AFTER: started };
   const [first, second] = [randomUUID(), randomUUID()];
   const sends = [pressSend(id, first, "one", up)];
   await asked(id, "show");
-  sends.push(pressSend(id, second, "two", up));
-  const plain = await run(["send", id, "--as", "tester", "no permission"], up);
-  assert.equal(plain.out.reason, "desktop-app");
+  sends.push(pressSend(id, second, "two", up, "--open"));
+  const question = (await run(["send", id, "--as", "tester", "--wait", "0", "three"], up)).out.messageId;
   setTimeout(() => writeFileSync(started, ""), 2000);
   await Promise.all(sends);
-  for (const messageId of [first, second]) assert.equal((await settled(messageId)).state, "queued");
+  for (const messageId of [first, second, question]) assert.equal((await settled(messageId)).state, "queued");
   // The wake follows the record of the queue's yes.
-  await asked(id, "wake", 2);
-  assert.deepEqual(did(id).sort(), ["queue", "queue", "show", "wake", "wake"]);
+  await asked(id, "wake", 3);
+  assert.deepEqual(did(id).sort(), ["queue", "queue", "queue", "show", "wake", "wake", "wake"]);
 });
 
 test("a private question is answered whatever the thread's origin, with nothing open", async () => {
@@ -535,7 +608,7 @@ test("a conversation in another profile answers with that profile's own login, n
 });
 
 test("no program was given another host's credentials or the caller's account", () => {
-  const own = { open: undefined, show: "OPENAI_API_KEY", login: "ANTHROPIC_API_KEY", resume: "ANTHROPIC_API_KEY", exec: "OPENAI_API_KEY", queue: "OPENAI_API_KEY", private: "OPENAI_API_KEY", wake: "OPENAI_API_KEY" };
+  const own = { ask: undefined, open: undefined, show: "OPENAI_API_KEY", login: "ANTHROPIC_API_KEY", resume: "ANTHROPIC_API_KEY", exec: "OPENAI_API_KEY", queue: "OPENAI_API_KEY", private: "OPENAI_API_KEY", wake: "OPENAI_API_KEY" };
   const rows = readFileSync(logFile, "utf8").trim().split("\n").map((l) => JSON.parse(l));
   assert.deepEqual(new Set(rows.map((r) => r.did)), new Set(Object.keys(own).filter((k) => (k !== "wake" || appCanRun) && ((k !== "open" && k !== "show") || windows))));
   for (const r of rows) assert.ok(r.secrets.every((k) => k === own[r.did]), JSON.stringify(r));

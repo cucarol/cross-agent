@@ -2386,7 +2386,7 @@ function signedOutClaude() {
   return { dir, env };
 }
 
-test("a stopped session the CLI cannot run is refused with a reason, and one from the desktop app says where to reach it", async () => {
+test("a stopped session the CLI cannot run is refused with a reason, and one from the desktop app does not need the CLI's login", async () => {
   const { dir, env } = signedOutClaude();
   const desktop = randomUUID();
   writeTranscript("A-project", desktop, [{ type: "user", sessionId: desktop, cwd: home, entrypoint: "claude-desktop", message: { role: "user", content: "hi" } }]);
@@ -2397,8 +2397,8 @@ test("a stopped session the CLI cannot run is refused with a reason, and one fro
   assert.equal(fromApp.code, 1);
   const a = JSON.parse(fromApp.stdout);
   assert.equal(a.state, "failed");
-  assert.equal(a.reason, "desktop-app");
-  assert.match(a.detail, /belongs to Claude Desktop.* send it again with --open/);
+  assert.equal(a.reason, "desktop-unconfirmed");
+  assert.match(a.detail, /Claude Desktop was asked to open the conversation and did not confirm it\. Nothing was sent\.$/);
 
   const fromCli = JSON.parse((await run(["send", cli, "--as", "tester", "--json", "hello"], { env, cwd: dir })).stdout);
   assert.equal(fromCli.reason, "claude-signed-out");
@@ -2406,7 +2406,7 @@ test("a stopped session the CLI cannot run is refused with a reason, and one fro
 
   const text = await run(["send", desktop, "--as", "tester", "hello"], { env, cwd: dir });
   assert.equal(text.code, 1);
-  assert.match(text.stderr, /belongs to Claude Desktop/);
+  assert.match(text.stderr, /Claude Desktop was asked to open/);
 });
 
 test("the record is pending from the start of send, and reads failed if send dies before handing off", async () => {

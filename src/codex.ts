@@ -123,7 +123,7 @@ export type CodexJob = {
   program?: string;
   check?: string;
   question?: "project" | "history" | "visible";
-  openUntil?: number;
+  openUntil: number;
 };
 
 // Codex's own queue (`codex queue`): whichever app-server has the thread loaded runs the item as the thread's next turn.
@@ -263,7 +263,8 @@ function wakeDesktopApp(threadId: string): void {
 }
 
 // Runs detached from the sender. A thread from a terminal or a background run gets a headless
-// `codex exec resume`, and one from the Codex desktop app goes through `codex queue` for the app to run.
+// `codex exec resume`, and one from the Codex desktop app goes through `codex queue` for the app to run, once the
+// app is up.
 // Whichever program holds a thread gets its messages through the queue. A thread that neither its origin
 // nor a holder places is refused, because the app being open or closed says nothing about it.
 // Never both, and never twice: a headless run would also drain a queued copy.
@@ -286,7 +287,7 @@ export async function deliverCodex(job: CodexJob, status: (s: Step) => void, log
       const result = await runHeadless(t, job, status, log, permit);
       if (result !== "held") return result;
     } else if (!reachable()) {
-      if (!job.openUntil) throw notOpen(t.session);
+      if (from !== "gui") throw notOpen(t.session);
       release = await takeTurn(t.id, () => status({ state: "waiting", detail: "An earlier message is opening the thread. This one follows it." }));
       if (!reachable()) {
         await open(t.session);
