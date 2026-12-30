@@ -1,32 +1,36 @@
 ---
 name: cross
-description: Collaborate through Cross-Agent with Claude Code, Codex and Antigravity (Gemini). Find, contact, reopen or start sessions. Check models, quota and who needs input. Use for handoffs, replies, corrections and Mesh groups (本机模型、额度、谁在等我、新开会话、联系其他会话、一起聊).
+description: Find, contact or start sessions across Claude Code, Codex and Antigravity (Gemini). Check local models, quota and requests for input. Use for handoffs, replies, corrections and Mesh discussions (本机模型、额度、谁在等我、新开会话、联系其他会话、一起聊).
 ---
 
-Run `node "<this skill's directory>/../../bin/cross-agent.mjs" <command> <arguments>`. The guides below abbreviate that path as `cross-agent`.
+# Contact another session
 
-An ordinary text message to another open session of your own host goes by the host's own tool, if you have it and it reaches that session:
+Use the host's own tool for an ordinary message when it can reach the other session directly.
 
-| Your host | Tool | Recipient |
+| Host | Tool | Recipient |
 | --- | --- | --- |
-| Claude Code | `SendMessage` | the session's name in `ListAgents`, with the `[ref]` if two share it |
-| Codex | `send_message_to_thread` | the thread id |
-| Antigravity CLI | `send_message` | the conversation id |
+| Claude Code | `SendMessage` | Name from `ListAgents`. Include the `[ref]` for a shared name. |
+| Codex | `send_message_to_thread` | Thread ID |
+| Antigravity CLI | `send_message` | Conversation ID |
 
-Follow that tool's own description. Cross-Agent's `list` shows the ids. If the tool needs a permission you lack, ask the person once for what you need, and do not send by Cross-Agent instead. Do not send a message again another way after it was held or refused, or when its outcome is unclear.
+Use Cross-Agent when the native tool is missing or cannot reach the recipient. This includes sleeping sessions and conversations in another host or account. Also use Cross-Agent for groups, work reports, direct answers, corrections, and file copies.
 
-Use Cross-Agent for everything else: another host or account, a session that is closed or that the tool cannot find, a group, a correction with `--supersedes`, `--work`, `--wait` and `--file`.
+**Send once.** Cross-Agent can reopen a sleeping conversation in Claude Desktop or Codex Desktop. This can bring the app to the front.
 
-Give a file by its path in the text, so that the other session reads the original. Use `--file` only when you mean to hand over a temporary copy that stays the same while the original changes.
+Follow the native tool's permission rules. If you lack permission, ask the user. Never switch routes to bypass a refusal or repeat a message with an uncertain outcome.
 
-Use the return path in the request. A question or Mesh round collects your final answer automatically. When the request asks for `ack --result`, send one with evidence. Neither needs a separate message.
+## Find the recipient
 
-Use `list --folder <project> --json` to find existing sessions in that folder and its subfolders. Add `--all` for older sessions. Use `--include-archived` only to inspect history. A stopped session can be open, archived or unknown. Check the host, title and folder. For untitled Antigravity sessions, check `native.Preview`. Check a parent folder separately if needed. If more than one match is plausible, ask before sending.
+Run `node "<this skill's directory>/../../bin/cross-agent.mjs" <command> <arguments>`. The guides call this command `cross-agent`.
 
-Read only the guide for the task at hand.
+1. Run `cross-agent list --folder <project> --json`. This includes subfolders. Check the parent separately if needed. Add `--all` for older sessions.
+2. Match the host, title and folder. For an untitled Antigravity conversation, check `native.Preview`. If several sessions fit, ask which one to use.
+3. Use `--include-archived` only for history. A stopped process tells you nothing about archive status.
 
-- [Models and sessions](references/start.md) covers limits and resets, waits for input, returning to a desktop chat, profiles and starting work.
-- [One session](references/messages.md) covers handoffs, private questions, replies, queue reminders, corrections, receipts and acknowledgements.
-- [Group discussion](references/rooms.md) covers Mesh, switching groups, questions in the selected chats, follow-ups, comparing answers, late replies and pausing. Check the audience before sharing a reply.
+## Choose a guide
 
-Keep the message or round id. A missing answer is not permission to send again.
+- [One session](references/messages.md) covers messages, questions, assignments, corrections and receipts.
+- [Group discussion](references/rooms.md) covers Mesh, audiences, follow-ups and late replies.
+- [Models and sessions](references/start.md) covers quota, requests for input, opening a chat without sending, and starting a new one.
+
+When you receive a request, use its return path. A direct question or a Mesh round collects your final answer. For an assignment, use `ack --result` with evidence. Neither needs a separate message.

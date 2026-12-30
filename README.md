@@ -112,7 +112,11 @@ A room keeps each round locally for seven days. Only that round's audience can r
 
 ## Send a message
 
-1. List the sessions:
+For ordinary messages within one app, your agent uses the app's own tool when it can reach the recipient. Cross-Agent handles other conversations and requests that need a group, a direct answer, or a work report.
+
+**Sending can bring a window to the front.** If Claude Desktop or Codex Desktop has put the conversation to sleep, Cross-Agent tries to reopen it in the same app. You can use the same command either way.
+
+1. List the sessions.
 
    ```shell
    cross-agent list
@@ -123,6 +127,8 @@ A room keeps each round locally for seven days. Only that round's audience can r
    ```shell
    cross-agent send 3fa9c1 "The build passes on main."
    ```
+
+3. Check the result. If the app fails to confirm readiness, delivery stops. If delivery is uncertain, check the same message ID with `cross-agent status <message-id>`. Sending again risks a duplicate.
 
 For a direct answer from Claude Code, Codex or Antigravity, run `cross-agent send <id> --wait 120 "How does this project run its tests?"`. To collect it later, use `--wait 0 --json` and keep the message id for `cross-agent status <message-id> --json`. The answer stays with the local message record for seven days. [Direct answers](docs/commands.md#direct-answers) explains how busy sessions and timeouts work.
 
@@ -146,7 +152,7 @@ cross-agent has these requirements:
 - Windows, macOS, or Linux.
 - Node 24 or later on your PATH. cross-agent runs its TypeScript source files directly, so it needs no `npm install`.
 - The Codex CLI on your PATH, to send to Codex threads.
-- The Claude CLI, logged in to the session's account, to send to a terminal or background Claude Code session whose process has stopped.
+- The Claude CLI to reopen a sleeping Claude Desktop conversation. To resume a terminal or background session, the CLI needs a login for that account.
 - The agy CLI on your PATH, to send to an agy terminal conversation that no terminal has open.
 
 CI runs the tests on Windows, macOS, and Linux, with Node 24 and Node 25. cross-agent was checked with the real hosts on Windows 11, with these versions:

@@ -45,27 +45,22 @@ ${handbackUsage}
       --include-archived counts archives separately. Restore them in the host before sending.
 
   cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply | --work | --wait <seconds> [--with-history]] [--id <uuid> | --event <key>] [--supersedes <message id>] [--desktop] [--json] <text>
-      Delivers <text> into that one session's conversation; an idle session starts a turn on it.
-      A conversation of Claude Desktop or Codex Desktop that is not open is opened there first, which brings a window forward.
-      Use - as <text> to read it from stdin. A unique id prefix is enough.
-      The sender is the session that runs the command; --from-name renames it, --as <name> sends as
-      a program of that name instead, with no session.
-      The message ends with a line saying how to answer; --reply replaces it, --no-reply leaves it out.
-      --wait asks Claude Code, Codex or Antigravity for a direct answer. Wait up to that many seconds (0 to collect later).
-      --work asks for a result in the original session. Track these assignments with cross-agent work.
-      --desktop requires a single open Claude Desktop inbox. It never opens or resumes a session.
-      Existing conversations keep their own model and effort.
-      Without them, a resume uses the session's Desktop choices or recent foreground settings when known.
-      Codex answers agent questions in a temporary read-only project session. --with-history includes the target chat.
-      Program sends (--as) remain visible in the receiving chat.
-      With --wait, exit 0 includes the answer, 3 means no answer yet. Use status with the same id; do not resend.
-      Ordinary delivery waits up to 90 seconds. Exits 0 for delivery or prior handling, 1 for failure, approval
-      hold or interruption, 3 for a pending or uncertain outcome. --json prints {messageId, state, detail}, and a reason code when the message is refused.
-      --supersedes marks an explicit correction to your own earlier ordinary message to this Codex thread.
-      It does not delete a queue entry or stop work already underway.
-      --id gives the message an id of your own, a lowercase UUID, so you can follow it with status
-      even before send ends.
-      --as <program> --event <key> sends once per recipient for 7 days, reusing the first delivery or early receipt.
+      Send to one existing session. Use a unique ID prefix or the full ID. Use - for text from stdin.
+      If needed, send asks Claude Desktop or Codex Desktop to reopen the conversation.
+      This can bring the app to the front. --desktop requires an already open Claude Desktop inbox.
+      --from-name sets the sender's display name. --as <name> sends as a program without a session.
+      --reply replaces the reply instructions. --no-reply omits them.
+      --work requests a report in the original session. Track assignments with cross-agent work.
+      --wait asks for one answer. Give a time in seconds or 0 to collect the answer later.
+      Codex answers an agent's --wait question in a temporary read-only session. --with-history includes the chat.
+      Program questions with --as stay visible in the original chat.
+      Existing sessions keep their settings. Claude resumes with the recorded model and effort when available.
+      Ordinary delivery waits up to 90 seconds. Exit 0 means delivery or prior handling. With --wait it includes the answer.
+      Exit 1 means a failure, hold or interruption. Exit 3 means the outcome or answer is still pending or uncertain.
+      Check status with the same ID. Do not resend. --json includes the state, message ID and any refusal reason.
+      --supersedes replaces your earlier instruction to the same Codex thread. It cannot cancel work already underway.
+      --id accepts a lowercase UUID so you can check status before send returns.
+      --as <program> --event <key> tracks one notification per recipient for seven days.
 
 ${roomUsage}
 
@@ -843,6 +838,10 @@ function self(args: string[]): number {
 
 export async function main(argv: string[]): Promise<number> {
   const [cmd, ...args] = argv;
+  if (!cmd || (cmd === "--help" && !args.length)) {
+    console.log(usage);
+    return 0;
+  }
   try {
     if (cmd === "_start") return await startRunner(args[0]);
     if (cmd === "models") return await modelsCommand(args);
@@ -866,7 +865,7 @@ export async function main(argv: string[]): Promise<number> {
     if (cmd === "ack") return await acknowledge(parse(args, ["--result", "--note"]));
     if (cmd === "send") return await send(args);
     console.log(usage);
-    return cmd ? 2 : 0;
+    return 2;
   } catch (e) {
     console.error((e as Error).message);
     return 1;

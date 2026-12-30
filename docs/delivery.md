@@ -1,18 +1,18 @@
 # How a message reaches each host
 
-Each host lets a message in at a different place, so cross-agent takes a different route into each one. This page explains each route and the reasons behind it.
+An agent can use its host's own messaging tool for ordinary messages between sessions it can reach. When Cross-Agent delivers a message, it uses the recipient's existing interface. The same rule covers individual sends and group questions.
 
-## A conversation stays where its user works in it
+## How Cross-Agent finds the original conversation
 
-A message continues a conversation in the interface its user last chose. cross-agent reads that from the host's own records and never moves a conversation between a window and the background. If the records don't settle it, or the right interface isn't open, `send` says what to open and delivers nothing.
+Cross-Agent checks the host's records before delivery. A stopped process does not change a conversation's identity. If the records leave the interface uncertain and no client holds the conversation, delivery stops.
 
-| Host | What shows the interface | Without that interface |
-|---|---|---|
-| Claude Code | A running process that isn't a background run. Otherwise the last transcript entry from a client other than `claude -p` or the Agent SDK, or a later look at the conversation in Claude Desktop. A conversation with background entries only belongs to the background. | A stopped terminal or background conversation runs with the Claude CLI. Any other is refused, unless it belongs to Desktop and the message may [open it](commands.md#opening-a-conversation-for-a-message). |
-| Codex | The program that has the thread open, on Windows. Otherwise the thread's origin, which Codex records once. It doesn't show that a user moved on to another interface. | A terminal or `codex exec` thread runs headless. A desktop thread is refused while the app is closed, unless the message may open it. A thread of unknown origin is refused. |
-| Antigravity | The store that holds the conversation. | The terminal and the app never take each other's conversations. |
+| Host | Evidence of the interface | When the conversation stops |
+| --- | --- | --- |
+| Claude Code | A running foreground client, the latest foreground transcript entry, or a later visit in Desktop. A background entry counts only when no foreground record exists. | Cross-Agent asks Desktop to reopen its conversation. Terminal and background sessions resume through the CLI. |
+| Codex | On Windows, the program that holds the thread. Otherwise, the origin Codex recorded at creation. That record can miss a later change of interface. | Cross-Agent requests Desktop for desktop threads. Terminal and `codex exec` threads resume through the CLI. |
+| Antigravity | The conversation store. | The app and terminal each keep their own conversations. |
 
-The list, a send, a runner whose turn has come and a group question all use this rule. A background run is not a choice of interface, even when it wrote the latest entries.
+[Opening a conversation for delivery](commands.md#opening-a-conversation-for-a-message) can bring a window to the front. A request to open the app and a receipt for the message are separate events.
 
 ## A notification belongs to one recipient
 
@@ -26,7 +26,7 @@ cross-agent sends the original name and message to the running session's inbox. 
 
 A peer entry with the matching message id confirms that Claude recorded the message. Busy sessions can record it as a queued command attachment. This receipt alone says nothing about whether Claude acted on it. A hold notice with that id gives `held`. A queue entry or preview with the same words could belong to another send. If the session gives no matching evidence within three seconds, `send` reports `unknown`. Check the same id with `status` to pick up a later receipt or answer. Sending again risks a duplicate.
 
-The Claude desktop app stops an idle session's process after a while. A stopped session has no inbox. For a session of the app, `send` delivers nothing unless the message carries `--open`. A window takes the screen from whoever is using it, so only a message its user asked for may open one. With `--open`, the runner takes the session's turn, asks Desktop for the session and waits until its process runs there. Then it delivers the message to that inbox. A background turn would not show in the app, and the app could then continue without knowing about it.
+Claude Desktop can stop an idle session's process. That removes its inbox. Cross-Agent asks Desktop to reopen the same session and waits for the matching process under the original profile. It then checks the inbox and delivers once. Running a background turn instead could leave Desktop unaware of that turn.
 
 For a stopped session from a terminal or the background, cross-agent runs the message as its next turn with `claude -p --resume`. The turn runs in the session's folder, with the permission mode recorded for its latest turn, and under the account whose folder holds the session. This route needs the Claude CLI, logged in to that account. If the CLI is missing or isn't logged in, `send` says so in one line and delivers nothing.
 
@@ -34,9 +34,9 @@ A background run can have a session of the app open, for example one that an ear
 
 ## How Claude resumes
 
-Wait for the background turn to finish before you open the conversation in Desktop. [Claude Code can omit messages when two processes resume one session](https://code.claude.com/docs/en/sessions). Cross-agent cannot combine those histories or stop Desktop from opening. Use [`send --desktop`](commands.md#send) when a message must stay in Desktop.
+[Claude Code can omit messages when two processes resume one session](https://code.claude.com/docs/en/sessions). Cross-Agent cannot combine those histories or prevent Desktop from opening. [`send --desktop`](commands.md#send) restricts delivery to a Claude Desktop inbox that is already open.
 
-Cross-agent lists the conversation once and refuses new deliveries while two processes have it open. Messages sent during a cross-agent background run wait their turn. The runner checks the recipient again before launch. If one inbox has taken over, the runner delivers the original message there once. The runner reports a refusal if it cannot honor the requested route. If the user moved the conversation to Desktop and closed it, the runner delivers nothing and says so.
+Cross-Agent lists the conversation once and refuses delivery while two processes have it open. Messages that wait behind a background run check the session and profile again when their turn comes. If a single inbox took over, the runner delivers there. If the user moved the conversation to Desktop, the runner follows that choice.
 
 A stopped CLI conversation resumes with its own model and effort when recorded. A unique Desktop record takes priority over recent foreground replies. Claude chooses any remaining defaults. The [host can limit effort](https://code.claude.com/docs/en/model-config#effort-level). Cross-agent reports the model and effort it observes separately from the request.
 
@@ -50,7 +50,7 @@ The consultation uses the target thread’s provider, model and reasoning effort
 
 Ordinary sends and program messages (`--as`) use the original conversation. For a program asking with `--wait`, the headless runner reads its own JSON output. A program receives a queued answer only when the question is the only user message in its turn and the id and submitted text both match. Neither needs markers in the chat.
 
-Codex lets one program at a time write a thread. For a thread from Codex desktop, cross-agent puts the message in Codex's queue with `thread/queue/add` and opens `codex://threads/wake/<thread id>`. The app then loads the thread if it hasn't yet and runs its queued messages in order after the active turn finishes. cross-agent finds the app by its app-server process, which names the Codex home it serves. This route was checked on Windows only. While the app is closed, `send` asks for it to be opened and delivers nothing.
+Codex lets one program at a time write a thread. Cross-Agent identifies Codex Desktop by the app server for the matching Codex home. If a desktop thread has no writer and that server is down, Cross-Agent requests the app and waits for its server. It then queues the original message with `thread/queue/add`. For a pending item, `codex://threads/wake/<thread id>` asks the app to load the thread. Codex runs the queue in order after the active turn. We verified this desktop route only on Windows.
 
 For a thread from a terminal or `codex exec`, cross-agent runs the message as the thread's next turn with `codex exec resume`, whether the app is open or not. Pictures go along as images. The turn uses the thread's own sandbox and approval settings. If another program holds the thread, Codex refuses the headless run, and cross-agent puts the message in the queue instead. It doesn't ask the app to load the thread.
 

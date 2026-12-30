@@ -64,10 +64,13 @@ function pipeServer(path, lines, onLines) {
   return new Promise((resolve) => server.listen(path, () => resolve({ server, got })));
 }
 
-test("prints usage with no command", async () => {
-  const r = await run([]);
-  assert.equal(r.code, 0);
-  assert.match(r.stdout, /cross-agent list/);
+test("no command and --help both print usage successfully", async () => {
+  for (const args of [[], ["--help"]]) {
+    const r = await run(args);
+    assert.equal(r.code, 0);
+    assert.match(r.stdout, /cross-agent list/);
+  }
+  assert.equal((await run(["unknown-command"])).code, 2);
 });
 
 test("lists nothing on a machine with no sessions", async () => {

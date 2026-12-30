@@ -1,6 +1,6 @@
 # cross-agent commands
 
-This page lists the commands and options of `cross-agent`. If cross-agent is on your PATH, run a command as `cross-agent <command>`. Otherwise run it as `node <cross-agent folder>/bin/cross-agent.mjs <command>`.
+Run `cross-agent --help` to list commands. If the command is missing from your PATH, use `node <cross-agent folder>/bin/cross-agent.mjs --help`.
 
 ## models
 
@@ -28,7 +28,7 @@ Exit 0 means at least one CLI is installed and each installed CLI returned `read
 
 Checks the original conversation without sending a prompt. The default is a desktop preview. Add `--open` to request the existing Codex thread or resume the finished Claude session in Desktop. Use `--via cli` without `--open` for a command to run in the original project and profile. Antigravity's terminal and app histories are separate.
 
-For Claude, `--open` runs `claude --desktop --resume` with the profile's own login, in a terminal that is not shown because the command requires one. It then waits up to 30 seconds for the session to run in Desktop. For Codex it waits for the app to start. A request that takes longer is left alone and reported as `unknown`. Desktop comes to the front. Apart from [`send --open`](#send), no other command opens it.
+For Claude, `--open` runs `claude --desktop --resume` under the original profile. The command requires a terminal, so Cross-Agent creates a hidden one. It waits up to 30 seconds for the session to run in Desktop. For Codex, it waits for the app server. A timeout returns `unknown`. The window can come to the front. To [deliver a message](#opening-a-conversation-for-a-message), use `send` directly.
 
 An open request takes the same exclusive turn as background work or returns immediately. It never schedules a delayed window or removes queued messages. A running writer, an ambiguous session, a pending Codex queue or a missing end record can prevent handback. A conversation that already belongs to Claude Desktop or Codex Desktop needs no end record, because it returns to its own app.
 
@@ -116,7 +116,7 @@ Exit 0 means that every installed host listed its plugins, or that the install i
 3. The 15 most recently active Codex threads.
 4. The 15 most recently active Antigravity conversations, from the agy terminal and the Antigravity app together.
 
-Claude Code sessions come from every Claude account on the computer: `~/.claude`, the folder in `CLAUDE_CONFIG_DIR`, and each `~/.claude-<name>` folder. A stopped session's `native.configDir` names its account's folder. `send` runs a message to a stopped terminal or background session with the Claude CLI, logged in to that account. A stopped session of the Claude desktop app takes a message only once it is open there again.
+Cross-Agent scans `~/.claude`, `CLAUDE_CONFIG_DIR`, and `~/.claude-<name>` folders. For a stopped Claude session, `native.configDir` identifies the profile. `send` asks Desktop to reopen its own sessions. It resumes terminal and background sessions through the Claude CLI under that profile.
 
 An Antigravity conversation's `native.store` is `cli` for a conversation of the agy terminal and `app` for a conversation of the Antigravity app.
 
@@ -145,7 +145,7 @@ Each object in the `--json` output has these fields:
 | `folder` | The session's working folder. |
 | `state` | See the state table below. |
 | `attention` | `input`, `approval`, `sandbox`, `dialog`, `worker` or `unspecified`. A null means no confirmed wait. |
-| `deliveryHint` | Likely route at listing time. `open` means a message the user asked for can use `send --open` to wake the original Desktop conversation. Other values are `inbox`, `queue`, `resume`, `blocked` and `check` for an inconclusive record. Only a send receipt reports actual delivery. |
+| `deliveryHint` | Likely route at listing time. `open` means `send` will try to reopen the original desktop conversation. Other values are `inbox`, `queue`, `resume`, `blocked`, and `check` for an inconclusive record. Only the receipt reports delivery. |
 | `archived` | `true` or `false` when known. An absent field means unknown. |
 | `lastActive` | The time of the session's last activity, in ISO 8601. |
 | `native` | Host details. No inbox is selected when more than one process has the same conversation open. |
@@ -164,13 +164,13 @@ The `state` field has these values:
 
 ## send
 
-`cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply | --work | --wait <seconds> [--with-history]] [--id <uuid> | --event <key>] [--supersedes <message id>] [--open | --desktop] [--json] <text>`
+`cross-agent send <session id> [--file <path>]... [--from-name <name> | --as <name>] [--reply <line> | --no-reply | --work | --wait <seconds> [--with-history]] [--id <uuid> | --event <key>] [--supersedes <message id>] [--desktop] [--json] <text>`
 
-`send` addresses one session. Ordinary messages appear in the conversation.
+`send` addresses one session. Ordinary messages appear in that conversation. Delivery can [bring the original app to the front](#opening-a-conversation-for-a-message).
 
-An ordinary text message between two open sessions of one host belongs to that host's own tool: `SendMessage` in Claude Code, `send_message_to_thread` in Codex and `send_message` in the Antigravity CLI. The host shows the sender and applies its own permission rules. The last line of a message names that tool for the reply, and `send` for a session without it.
+The [cross skill](../skills/cross/SKILL.md) directs ordinary messages to the host's own tool when it can reach the recipient. The host identifies the sender and applies its permission rules.
 
-For Claude Code, `send` checks this itself. It refuses such a message with the reason `use-host-messaging` when both sessions run under one account and no other running session has the receiver's name. A `claude -p` run takes its inbox along when it ends, so `send` still carries messages from and to one. It also carries any message with `--as`, `--file`, `--work` or `--wait`. For Codex and Antigravity it refuses nothing, because it cannot see which tools the calling session has.
+Claude Code exposes enough information for `send` to check this route. If both foreground sessions share a profile and the recipient has a unique name and inbox, `send` returns `use-host-messaging`. Programs, file copies, work requests, and direct questions still use Cross-Agent. For Codex and Antigravity, the calling agent checks which tools it has.
 
 | Argument or option | Effect |
 |---|---|
@@ -181,8 +181,7 @@ For Claude Code, `send` checks this itself. It refuses such a message with the r
 | `--as <name>` | Sends as a program called `<name>`, with no session. |
 | `--reply <line>` | Ends the message with `<line>` in place of the default reply line. |
 | `--no-reply` | Ends the message with no reply line. |
-| `--open` | Let this message open its conversation first, if that belongs to Claude Desktop or Codex Desktop and is not open. See [Opening a conversation for a message](#opening-a-conversation-for-a-message). Incompatible with `--desktop` and `--event`. |
-| `--desktop` | Send only to a single open Claude Desktop inbox. No background session starts and no window opens. A Desktop conversation gets the same answer as without the option. |
+| `--desktop` | Requires one open Claude Desktop inbox. The command never opens a window or resumes a stopped session. |
 | `--work` | Ask for a [work report](#work) in a visible conversation. Requires a sending session. Incompatible with `--as`, `--event`, `--reply`, `--no-reply` and `--wait`. |
 | `--wait <seconds>` | Ask Claude Code, Codex or Antigravity for a direct answer. Use a non-negative whole number, with 0 for later collection. |
 | `--with-history` | Include the original Codex chat when an agent asks a question with `--wait`. Incompatible with `--as`. |
@@ -252,24 +251,25 @@ A receiver that finished the work before delivery can [acknowledge that key](#in
 | `claude-missing` | The Claude Code session is stopped and the Claude CLI is not installed. |
 | `claude-no-answer` | The Claude Code session is stopped and `claude auth status` did not answer in time. |
 | `claude-signed-out` | The Claude Code session is stopped and the Claude CLI is not logged in to its account. |
-| `desktop-app` | The conversation belongs to Claude Desktop or Codex Desktop, which does not have it open. If the user asked for the message, send it again with [`--open`](#opening-a-conversation-for-a-message). |
-| `interface-unknown` | The host's records do not place the conversation in Desktop, a terminal or the background, and none is seen to have it open. Open it where you use it, then send again. |
-| `claude-background` | A background run has a Claude session open that belongs to Desktop or another client. Opening it now would give it two writers. Wait for the run to end, then send again. |
-
-| `desktop-unconfirmed` | `--open` asked for the conversation, and its app did not show it ready in time. Nothing was sent. Look at the app before you send again. |
-| `missing-cli` | `--open` needs the Claude CLI to ask Claude Desktop for a conversation, and it is not installed. |
+| `desktop-app` | The desktop inbox is closed. Either `--desktop` requires a live inbox or the session closed again before delivery. |
+| `interface-unknown` | The host shows no active writer and no reliable record of the original interface. |
+| `claude-background` | A background process holds a session that belongs to another client. Opening it now would create a second writer. |
+| `desktop-unconfirmed` | The app did not confirm readiness in time. Cross-Agent delivered nothing. |
+| `missing-cli` | Cross-Agent could not find the Claude CLI that requests the original conversation in Claude Desktop. |
 
 ### Opening a conversation for a message
 
-The desktop apps close conversations that nobody uses, and a closed one takes no messages. Add `--open` when the user asked for this message:
+An outgoing message triggers the check. Cross-Agent never schedules a wake-up. For Claude Desktop and Codex Desktop, `send` reuses a live inbox or queue. If needed, it asks the original app to reopen the conversation. The window can come to the front.
 
-```text
-cross-agent send <id> --open --json "Review this build."
-```
+Visible messages, work requests, program notifications, and group questions use this route. An agent's [private Codex question](#direct-answers) leaves the original thread alone.
 
-If the conversation belongs to Claude Desktop or Codex Desktop and is not open, `send` makes the same request as [`handback --open`](#handback). It delivers the message, under the same message id, once Claude Desktop runs the conversation in its own profile or Codex Desktop is up. In every other case the message takes its usual route and nothing opens.
+Claude Desktop must start the matching session under the original profile. Codex Desktop must start its app server before Cross-Agent can queue the message. The request to open a window alone proves neither delivery nor reading.
 
-A window can take the screen from whoever is using it, so leave `--open` out of hooks, timers, notifications and discussions between agents. The permission ends just before the 90 seconds that a `send` has, so no window comes later. A message that comes while another one opens the conversation follows it and opens nothing itself. If the opening fails or another program takes the conversation first, the message is refused. It never runs in the background instead.
+The runner checks again after waiting for its turn. Concurrent messages can share one successful opening. The opening deadline falls five seconds before the 90-second delivery deadline. A delayed message cannot open a window after that deadline.
+
+Cross-Agent keeps the original message ID throughout. If the app never confirms readiness, delivery stops. Cross-Agent never starts a background copy of a desktop conversation.
+
+`send --open` has the same effect as `send`. It conflicts with `--desktop`. To open the conversation without sending anything, use [`handback --open`](#handback).
 
 ## work
 
