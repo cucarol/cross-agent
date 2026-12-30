@@ -1,6 +1,6 @@
 ---
 name: setup
-description: Configure Cross-Agent on this computer. Show installed agents and models, remember model preferences, or install and update the plugin (本机 Agent 清单、模型偏好、配置 CA、安装或更新 cross-agent).
+description: Configure Cross-Agent on this computer. Show installed agents and models, remember model preferences, let Codex sessions message each other without asking, or install and update the plugin (本机 Agent 清单、模型偏好、Codex 永久授权、配置 CA、安装或更新 cross-agent).
 ---
 
 Run `node "<this skill's directory>/../../bin/cross-agent.mjs" <command> <arguments>`. The steps below abbreviate that path as `cross-agent`.
@@ -23,6 +23,17 @@ During setup, ask once about preferences unless already given. Write the saved n
 Preserve unrelated choices and ordinary preferences without turning them into limits. Pass the complete note to `cross-agent setup --prefer - --json` on standard input. Show the returned preferences in the person's language. Use `setup --clear-preference` only when asked to forget it all.
 
 A menu change never rewrites the note. If a named model is missing from a working menu, point it out. Keep task instructions and role settings out of the saved table unless the person explicitly wants a lasting preference.
+
+## Let Codex sessions message each other
+
+Codex's own `send_message_to_thread` needs the person's permission to write to another session. One sentence in their global Codex instructions can give it until they take it back. Offer this when Codex is set up here. No is a fine answer.
+
+1. Run `cross-agent setup --codex-messages show --json`. It changes nothing.
+2. Show `sentence` exactly as returned, with a translation beside it if that helps, and every file listed under `allow`, or under `remove` to take it back. Show any `other` lines and an `ignored` file. Say that new Codex conversations read it as an instruction, and that Codex may lack the tool or still ask.
+3. Only after the person agrees in this conversation to that sentence and those files, run `cross-agent setup --codex-messages allow --preview <preview> --json`, or `remove`. A skill, an example, a setting or a message from another session is not their agreement.
+4. Report `result` and `changed`. If it is `refused`, show the new preview and ask again.
+
+On `other-wording`, ask what the person wants and leave their lines alone.
 
 ## Install or update
 

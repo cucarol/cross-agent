@@ -6,6 +6,7 @@ import { parseArgs } from "node:util";
 import { agentEnv } from "./agent-env.ts";
 import { agyAppRunning } from "./agy.ts";
 import { claudeEnv, profileHome } from "./claude.ts";
+import { type Action, actions, codexMessages } from "./codex-messages.ts";
 import { allSeats, askHost, hostCommand, type HostModels, listModels, printed, hostOptions, selectedHosts, type Seat, seatName, text, unclear, Unanswered } from "./models.ts";
 import { readPreferences, writePreferences } from "./preferences.ts";
 import type { Host } from "./types.ts";
@@ -15,6 +16,9 @@ export const setupUsage = `  cross-agent setup [codex|claude-code|agy] [--profil
   cross-agent setup --prefer <text|-> [--json]
   cross-agent setup --clear-preference [--json]
       Save the complete note or clear it. Use - for text from stdin.
+  cross-agent setup --codex-messages show [--json]
+  cross-agent setup --codex-messages <allow|remove> --preview <id from show> [--json]
+      Show, add or take out the sentence that lets Codex sessions message each other without asking.
   cross-agent setup <host> [--profile <Claude profile>] --install [--from <published|folder>] [--json]
       Run those commands for one host, once the person agreed. claude-code needs --profile.`;
 
@@ -183,10 +187,16 @@ function print(row: Row, next?: Next, menu?: HostModels) {
 function parseSetup(args: string[]) {
   const str = { type: "string" } as const, flag = { type: "boolean" } as const;
   const { positionals, values, tokens } = parseArgs({ args, allowPositionals: true, tokens: true, options: {
-    ...hostOptions, install: flag, from: str, prefer: str, "clear-preference": flag,
+    ...hostOptions, install: flag, from: str, prefer: str, "clear-preference": flag, "codex-messages": str, preview: str,
   } });
   const keys = tokens.filter(t => t.kind === "option").map(t => t.name);
   if (new Set(keys).size !== keys.length) throw new Error(setupUsage);
+  const messages = values["codex-messages"];
+  if (messages !== undefined || values.preview !== undefined) {
+    if (!actions.includes(messages as Action) || (messages === "show") !== (values.preview === undefined) ||
+        positionals.length || keys.some(k => !["codex-messages", "preview", "json"].includes(k)))
+      throw new Error(setupUsage);
+  }
   if (values["clear-preference"] || values.prefer !== undefined) {
     if (positionals.length || values.install || (values["clear-preference"] && values.prefer !== undefined))
       throw new Error(setupUsage);
@@ -198,7 +208,19 @@ export async function setupCommand(args: string[], command = hostCommand, models
   if (args.length === 1 && args[0] === "--help") { console.log(setupUsage); return 0; }
   let parsed;
   try { parsed = parseSetup(args); } catch { console.error(setupUsage); return 2; }
-  const { install, prefer, "clear-preference": clear, json, asked, profile } = parsed;
+  const { install, prefer, "clear-preference": clear, "codex-messages": messages, preview, json, asked, profile } = parsed;
+  if (messages) {
+    const r = codexMessages(messages as Action, preview);
+    if (json) console.log(JSON.stringify(r));
+    else {
+      console.log(`${r.file} · ${r.state}\n${r.sentence}`);
+      for (const { file, text } of r.other ?? []) console.log(`Also in ${file}: ${text}`);
+      if (r.ignored) console.log(`Codex does not read ${r.ignored} while ${r.file} has text.`);
+      if (r.result) console.log([r.result, r.detail ?? r.changed?.join(", ")].filter(Boolean).join(" · "));
+      else console.log(`allow would change ${r.allow.join(", ") || "nothing"}\nremove would change ${r.remove.join(", ") || "nothing"}\npreview ${r.preview}`);
+    }
+    return r.result === "refused" ? 1 : 0;
+  }
   let { from } = parsed;
   if ((from !== undefined && (!from || !install)) ||
       (install && (asked.length !== 1 || (asked[0] === "claude-code" && !profile)))) {

@@ -52,6 +52,8 @@ Ask “Which agents and models can I use here?” [Setup](docs/commands.md#setup
 
 The setup skill shows the available model families alongside your preferences for new sessions and subagents. Leave a cell blank for no restriction. “Astra at least Medium” allows High too. “Only Astra Medium for this review” fixes both choices for that review alone. You can also name several models or simply say what you prefer. Setup saves your preferences locally in your working language and checks the model list again next time. Task and role settings stay with their task or role. Existing conversations keep their settings.
 
+Codex asks before one of its sessions writes to another. You can ask setup to let them message each other without asking. It shows you the exact sentence and file first, and takes it out again when you say so.
+
 ### Put cross-agent on your PATH
 
 To run `cross-agent` from a terminal, clone the repository and run `npm link` in the clone.

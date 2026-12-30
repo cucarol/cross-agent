@@ -64,6 +64,8 @@ The CLI never substitutes a background task for a desktop chat. Use a native new
 cross-agent setup [codex|claude-code|agy] [--profile <Claude profile>] [--json]
 cross-agent setup --prefer <text|-> [--json]
 cross-agent setup --clear-preference [--json]
+cross-agent setup --codex-messages show [--json]
+cross-agent setup --codex-messages <allow|remove> --preview <id from show> [--json]
 cross-agent setup <host> [--profile <Claude profile>] --install [--from <published|folder>] [--json]
 ```
 
@@ -76,6 +78,24 @@ The first form asks each host for its installed plugin and [model menu](#models)
 | `choose-source` | cross-agent cannot tell which source to use. Choose one with `--from`. |
 
 `--prefer` saves the complete text in `~/.cross-agent/model-preferences.md`. Use `-` to read it from standard input. `--clear-preference` removes the note. Both `setup` and `models` return it once as `preferences`, or `null` when absent. The agent considers those words when choosing a model for new work. Only options chosen for that start are passed to the host.
+
+`--codex-messages` handles one sentence in the instructions that Codex reads for every project. It gives the person's standing permission to use Codex's own `send_message_to_thread` between their Codex sessions. Codex reads it as an instruction when a conversation starts. It does not add the tool to a Codex that lacks it, and a client can still ask. It stands apart from models and installation.
+
+| Action | Effect |
+|---|---|
+| `show` | Changes nothing. Returns the `file` that Codex reads, the exact `sentence`, the `state`, the files that `allow` and `remove` would each change, and a `preview` id. |
+| `allow` | Adds the sentence at the end of `file`. Run it only after the person approved that sentence in that file. |
+| `remove` | Takes out that exact sentence and leaves everything else as it was. |
+
+`allow` and `remove` need the `preview` id. If either instruction file changed since, they change nothing and return `refused`.
+
+| `state` | Meaning |
+|---|---|
+| `absent` | The file does not mention `send_message_to_thread`. |
+| `allowed` | The file has the sentence. |
+| `other-wording` | The file mentions the tool in other words, listed in `other`. `allow` then changes nothing and returns `refused`. |
+
+[Codex reads](https://learn.chatgpt.com/docs/agent-configuration/agents-md) `AGENTS.override.md` in its folder if that has any text, and `AGENTS.md` otherwise. `ignored` names an `AGENTS.md` that an override hides. `remove` takes the sentence out of both, so that it does not come back when the override goes. The folder is `CODEX_HOME`, which must be an absolute path, or `~/.codex`. A file that is a link, has a second hard link or is not UTF-8 is an error, and nothing changes. `result` is `done`, `unchanged` or `refused`, and `changed` lists the files written.
 
 `--install` runs the listed commands for one host, then reads the host's list again. `result` is `done`, `unchanged` or `failed`. The host's messages go to stderr.
 
