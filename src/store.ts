@@ -407,6 +407,17 @@ export function recordOutcome(id: string, step: Initial): Outcome {
   });
 }
 
+// From here the message lives and dies with its runner, so the record names it, unless the runner has already
+// written a step of its own. While it named the sender, a sender that was gone read as a message that failed.
+export function handToRunner(id: string, pid: number): void {
+  change(() => {
+    const o = stored(id);
+    if (!o?.sender || o.pid !== process.pid) return;
+    const { sender, ...rest } = o;
+    save({ ...rest, pid });
+  });
+}
+
 // What the host shows about the turn that took this message. It changes neither the state nor a receipt,
 // so it can still be added once an answer has settled both. The cursor stays until the turn is over.
 export function recordTurn(id: string, turn: TurnTimes, claudeInbox?: TranscriptCursor, effective?: ClaudeRunOptions): Outcome {

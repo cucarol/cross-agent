@@ -22,7 +22,7 @@ import { setupCommand, setupUsage } from "./setup.ts";
 import { sessionLists } from "./session-list.ts";
 import { startCommand, startRunner, startUsage } from "./start.ts";
 import { collected, requester, showWork } from "./work.ts";
-import { beginHandoff, reserveEvent, claimOutcome, copyAttachments, messageDir, readOutcome, recordOutcome, removeMessage, type Queued, type Step, storeRoot, sweep, writeJson } from "./store.ts";
+import { beginHandoff, handToRunner, reserveEvent, claimOutcome, copyAttachments, messageDir, readOutcome, recordOutcome, removeMessage, type Queued, type Step, storeRoot, sweep, writeJson } from "./store.ts";
 import { type Outgoing, Refused, type SendResult, type Sender, type Session, UnconfirmedDelivery } from "./types.ts";
 
 const usage = `cross-agent: start or reach an Agent session on this machine.
@@ -164,7 +164,7 @@ async function waitForRunner(msgId: string, deadline: number): Promise<Step> {
   }
 }
 
-function detach(args: string[], log: string): void {
+function detach(args: string[], log: string): number | undefined {
   const child = spawn(process.execPath, [binPath, ...args], {
     detached: true,
     windowsHide: true,
@@ -172,6 +172,7 @@ function detach(args: string[], log: string): void {
     env: { ...process.env, CROSS_AGENT_LOG: log },
   });
   child.unref();
+  return child.pid;
 }
 
 // A sandboxed sender may be unable to write the store; the message goes all the same.
@@ -505,9 +506,11 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
   };
   const run = async (kind: string, job: object): Promise<Step> => {
     writeJson(join(dir, "job.json"), job);
-    // send keeps the message until the runner writes its own first step.
     note(msgId, { state: "pending", detail: "the runner is starting the session; it runs the message once the session is up", pid: process.pid, sender: true });
-    detach([kind, dir], log);
+    const runner = detach([kind, dir], log);
+    try {
+      if (runner) handToRunner(msgId, runner);
+    } catch { /* The runner has the message either way and records its own steps. */ }
     return flags["--wait"] ? { state: "pending" } : waitForRunner(msgId, deadline);
   };
 

@@ -7,7 +7,7 @@ import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { after, before, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { DatabaseSync } from "node:sqlite";
 import { fakeProgram } from "./fake-program.mjs";
 
@@ -266,6 +266,17 @@ test("every way of sending opens a sleeping Desktop conversation and delivers th
       assert.deepEqual(did(id), ["ask"]);
     });
   }
+});
+
+test("a message handed to a runner that is slow to start is still on its way, not failed", async () => {
+  const slow = join(home, "slow-runner.mjs");
+  writeFileSync(slow, `if (process.argv[2] === "_claude-run") await new Promise((resolve) => setTimeout(resolve, 2000));`);
+  const id = conversation(row("cli"));
+  const { out } = await run(["send", id, "--as", "tester", "--wait", "0", "hello"], { NODE_OPTIONS: `--import=${pathToFileURL(slow)}` });
+  const early = (await run(["status", out.messageId])).out;
+  assert.deepEqual([early.state, early.error, did(id)], ["pending", undefined, []]);
+  assert.equal((await settled(out.messageId)).state, "done");
+  assert.deepEqual(did(id), ["resume"]);
 });
 
 test("an event that Desktop did not open for can be sent again, and then arrives once", async () => {
