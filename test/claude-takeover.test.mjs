@@ -50,7 +50,7 @@ const first = text.includes("first note");
 const sessions = join(process.env.CLAUDE_CONFIG_DIR, "sessions");
 const record = join(sessions, pid + ".json");
 const transcript = process.env.FIXTURE_TRANSCRIPT;
-const inbox = process.env.FIXTURE_SDK_INBOX;
+const inbox = process.env.FIXTURE_SDK_INBOX + "-" + pid;
 const inboxKey = join(sessions, pid + "." + createHash("sha256").update(inbox.toLowerCase()).digest("hex") + ".key");
 const write = (file, data) => appendFileSync(file, JSON.stringify(data) + "\\n");
 const emit = (event) => console.log(JSON.stringify(event));

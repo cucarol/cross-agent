@@ -469,6 +469,7 @@ const threads = [
   { name: "a thread another app made is refused while Desktop is open", from: ["vscode", "Another app"], open: true, does: [], state: "failed", reason: "interface-unknown" },
   { name: "a thread of unknown origin that a program has open waits in its queue, and Desktop is not asked to load it", from: ["vscode", null], open: true, lock: true, does: ["queue"], state: "queued" },
   { name: "a terminal thread runs headless while Desktop is closed", from: ["cli", "codex-tui"], does: ["exec"], state: "done" },
+  { name: "a busy terminal thread queues the message even with Desktop closed", from: ["cli", "codex-tui"], held: true, does: ["exec", "queue"], state: "queued" },
   { name: "a thread of unknown origin is refused while Desktop is closed", from: ["vscode", null], does: [], state: "failed", reason: "interface-unknown" },
   { name: "a Desktop thread is refused while Desktop is closed", from: ["vscode", "Codex Desktop"], does: [], state: "failed", reason: "desktop-app" },
   { name: "a Desktop thread a terminal has open waits in its queue", from: ["vscode", "Codex Desktop"], lock: true, does: ["queue"], state: "queued" },
