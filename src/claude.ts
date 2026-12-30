@@ -508,6 +508,14 @@ export function claudeCarries(from: Sender, to: Session): boolean {
     !background(own.entrypoint) && !background(peer.entrypoint);
 }
 
+// The name SendMessage finds a running session by. For a name that two sessions share there is none, because
+// Claude Code's list does not say which row has which id.
+export function claudeName(to: Session): string | undefined {
+  const { name, configDir } = to.native as Record;
+  const named = readRecords().filter((r) => r.name === name && samePath(r.configDir) === samePath(configDir));
+  return named.length === 1 ? name : undefined;
+}
+
 export function claudeTranscript(session: Session): string {
   return transcriptFile(session.native as Record);
 }

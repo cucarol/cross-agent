@@ -331,7 +331,8 @@ test("leaves an ordinary message between two running sessions of one Claude acco
   const receiver = randomUUID(), sender = randomUUID(), folder = join(home, "peers");
   const pipe = pipeName("claude-peer"), own = pipeName("claude-peer-sender");
   const { server, got } = await pipeServer(pipe, 2, claudeAnswers(receiver, "taken"));
-  const files = [];
+  const files = [], attached = join(home, "peer notes.txt");
+  writeFileSync(attached, "notes");
   const record = (pid, configDir, r) => {
     const dir = join(home, configDir, "sessions");
     mkdirSync(dir, { recursive: true });
@@ -344,7 +345,7 @@ test("leaves an ordinary message between two running sessions of one Claude acco
   const send = async (from, args = []) => {
     clear();
     record(process.pid, ".claude", { sessionId: receiver, name: "Receiver", messagingSocketPath: pipe });
-    record(process.ppid, from.configDir ?? ".claude", { sessionId: sender, name: "Sender", messagingSocketPath: own, entrypoint: from.entrypoint ?? "cli" });
+    record(process.ppid, from.configDir ?? ".claude", { sessionId: sender, name: from.name ?? "Sender", messagingSocketPath: own, entrypoint: from.entrypoint ?? "cli" });
     const before = got.length;
     const r = await run(["send", receiver, ...args, "--json", "hello"], { env: { CLAUDE_CODE_MESSAGING_SOCKET: own } });
     return { ...JSON.parse(r.stdout), code: r.code, arrived: got.length > before };
@@ -353,7 +354,7 @@ test("leaves an ordinary message between two running sessions of one Claude acco
     for (const args of [[], ["--no-reply"], ["--from-name", "Someone"], ["--desktop"]]) {
       const refused = await send({}, args);
       assert.equal(refused.reason, "use-host-messaging", args.join(" "));
-      assert.match(refused.detail, /SendMessage.*"Receiver"/);
+      assert.match(refused.detail, /SendMessage to "Receiver"/);
       assert.equal(refused.code, 1);
       assert.equal(refused.arrived, false);
     }
@@ -361,12 +362,17 @@ test("leaves an ordinary message between two running sessions of one Claude acco
       ["a program", {}, ["--as", "cue"]],
       ["a result to report", {}, ["--work"]],
       ["an answer to collect", {}, ["--wait", "0"]],
+      ["a copy of a file", {}, ["--file", attached]],
+      ["a name that two sessions share", { name: "Receiver" }],
       ["another account", { configDir: ".claude-other" }],
       ["a sender without a window", { entrypoint: "sdk-cli" }],
     ]) {
       const sent = await send(from, args);
       assert.equal(sent.arrived, true, `${why}: ${sent.detail}`);
       assert.notEqual(sent.state, "failed", why);
+      const reply = /^To reply: .*$/m.exec(got.at(-1)[1].message.content)?.[0];
+      if (why === "a copy of a file" || why === "a name that two sessions share") assert.equal(reply, "To reply: SendMessage to the from address of this message.", why);
+      if (why === "another account") assert.match(reply, new RegExp(`cross-agent\\.mjs" send ${sender} `), why);
     }
   } finally {
     clear();
@@ -857,6 +863,10 @@ test("with the app closed, a message waits for the conversation's hooks, or is r
     const files = readdirSync(agyInbox(id));
     assert.equal(files.length, 1);
     assert.match(readFileSync(join(agyInbox(id), files[0]), "utf8"), /hello later$/);
+    await hook("pre", id);
+    const peer = randomUUID();
+    await run(["send", id, "from a peer"], { env: { ANTIGRAVITY_CONVERSATION_ID: peer } });
+    assert.match((await hook("pre", id)).injectSteps[0].userMessage, new RegExp(`^To reply: .*cross-agent\\.mjs" send ${peer} `, "m"));
   } finally {
     uninstall();
   }
@@ -973,6 +983,9 @@ test("a conversation open in an agy terminal gets the message through its hooks"
       assert.match(r.stdout, /^Queued for .*open in an agy terminal: it reads the message at its next step, or when it next starts a turn/);
       const { injectSteps } = await hook("pre", id);
       assert.deepEqual(injectSteps.map((s) => s.userMessage), ["Message from tester, sent with cross-agent:\n\nhi there"]);
+      const peer = randomUUID();
+      await run(["send", id, "hi from a peer"], { env: { ANTIGRAVITY_CONVERSATION_ID: peer } });
+      assert.match((await hook("pre", id)).injectSteps[0].userMessage, new RegExp(`^To reply: send_message with Recipient ${peer}\\. `, "m"));
     } finally {
       uninstall();
     }
@@ -1440,6 +1453,25 @@ function inspectQueue(env, id) {
       });
   } finally { db.close(); }
 }
+
+test("a message between two sessions of one host names that host's own tool for the reply, with the sender's id", async () => {
+  const { env, threadId } = fakeCodex();
+  const queued = async (sender) => {
+    const r = await run(["send", threadId, "--json", "hello"], { env: { ...env, ...sender, FAKE_CODEX_HELD: "1" } });
+    assert.equal(r.code, 0, r.stderr || r.stdout);
+    const db = new DatabaseSync(join(env.CODEX_HOME, "queue_1.sqlite"), { readOnly: true });
+    try {
+      return db.prepare("select payload_json from queued_items").all().map((q) => JSON.parse(q.payload_json).UserInput.content[0].text).at(-1);
+    } finally {
+      db.close();
+    }
+  };
+  const from = randomUUID(), conversation = randomUUID();
+  const own = await queued({ CODEX_THREAD_ID: from });
+  assert.match(own, new RegExp(`^To reply: send_message_to_thread with threadId ${from}\\. If it needs a permission you lack, ask the user\\.\nOnly if you do not have that tool or it cannot find that session: .* send ${from} "<text>"$`, "m"));
+  const other = await queued({ ANTIGRAVITY_CONVERSATION_ID: conversation });
+  assert.match(other, new RegExp(`^To reply: .*cross-agent\\.mjs" send ${conversation} "<text>"$`, "m"));
+});
 
 test("a correction reaches a busy session before its next turn, with separate queue, fetch, and handling records", async () => {
   const { env, threadId, rollout } = fakeCodex();

@@ -1,6 +1,6 @@
 # Individual messages
 
-Use the session id to send a message.
+Use the session id to send a message that your host's own tool does not carry.
 
 ```text
 cross-agent list [--folder <path>] [--all] [--json]
@@ -29,7 +29,7 @@ For a question to Claude Code, Codex or Antigravity that needs an answer in this
 
 For a direct question to Codex, supply the relevant facts in the question. It runs read-only in the target project without the chat history. If the answer depends on a previous exchange or decision in that particular chat, include `--with-history` on the first request. This can send a long history to the model. Neither mode adds the exchange to the original chat. For work that changes files, an ordinary handoff, or a decision the session must remember, use `send` without `--wait`. Never switch to a visible send just because a background question failed.
 
-For an assignment that needs a result, use `cross-agent send <id> --work --json "<task>"`. Check `cross-agent work --json` from the sending session. Use `work --wait 120 --json` to wait for a change, in a background shell if available. Exit 3 leaves the assignment open. Verify the recipient's report before claiming success. Use ordinary sends for updates that need no result.
+For an assignment that needs a result, use `cross-agent send <id> --work --json "<task>"`. Check `cross-agent work --json` from the sending session. Use `work --wait 120 --json` to wait for a change, in a background shell if available. Exit 3 leaves the assignment open. Verify the recipient's report before claiming success. Use ordinary messages for updates that need no result.
 
 A Codex `queued` receipt means the host accepted the message. Keep its id. If the user explicitly replaces that instruction, send the complete update with `cross-agent send <same-thread> --supersedes <earlier-message-id> --json "<update>"` from the same session. Add `--work` if the replacement needs a result. Use ordinary sends for additions. Check `status` for `fetchedAt` (inbox retrieval), `turn.enteredAt` (entered a turn) and `handledAt` (recipient acknowledgement). A turn ending alone does not establish that work was done.
 

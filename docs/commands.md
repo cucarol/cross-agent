@@ -168,13 +168,15 @@ The `state` field has these values:
 
 `send` addresses one session. Ordinary messages appear in the conversation.
 
-Claude Code carries messages between its own running sessions and states the sender's permission mode with them. So `send` refuses an ordinary message from one running Claude Code session to another in the same account, with the reason `use-host-messaging`. Claude Code's list leaves out other accounts and stopped sessions, and a `claude -p` run takes its inbox along when it ends. `send` still carries those messages, and any message with `--as`, `--work` or `--wait`.
+An ordinary text message between two open sessions of one host belongs to that host's own tool: `SendMessage` in Claude Code, `send_message_to_thread` in Codex and `send_message` in the Antigravity CLI. The host shows the sender and applies its own permission rules. The last line of a message names that tool for the reply, and `send` for a session without it.
+
+For Claude Code, `send` checks this itself. It refuses such a message with the reason `use-host-messaging` when both sessions run under one account and no other running session has the receiver's name. A `claude -p` run takes its inbox along when it ends, so `send` still carries messages from and to one. It also carries any message with `--as`, `--file`, `--work` or `--wait`. For Codex and Antigravity it refuses nothing, because it cannot see which tools the calling session has.
 
 | Argument or option | Effect |
 |---|---|
 | `<session id>` | The receiving session. A unique prefix of the id is enough. |
 | `<text>` | The message. `-` reads the message from standard input. An empty message with no `--file` is refused. |
-| `--file <path>` | Attaches a copy of the file. The message lists the path of the copy. cross-agent deletes the copy after the turn that reads it ends, or after two days. Repeat the option for more files. |
+| `--file <path>` | Attaches a temporary copy of the file, which stays the same if the original changes. For a file that the other session can read, its path in the text is enough. The message lists the path of the copy. cross-agent deletes the copy after the turn that reads it ends, or after two days. Repeat the option for more files. |
 | `--from-name <name>` | Shows `<name>` as the sender's name. |
 | `--as <name>` | Sends as a program called `<name>`, with no session. |
 | `--reply <line>` | Ends the message with `<line>` in place of the default reply line. |

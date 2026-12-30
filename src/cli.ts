@@ -5,7 +5,7 @@ import { basename, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type AgyJob, agyTranscript, deliverAgyHeadless, findAgy, listAgy, noteAgyShell, sendAgy } from "./agy.ts";
 import { instruction, receipt, type Receipt } from "./answers.ts";
-import { checkClaudeRoute, claudeCarries, claudeTranscript, claudeExe, claudeLogin, deliverClaudeHeadless, findClaude, listClaude, readRecord, sendClaude } from "./claude.ts";
+import { checkClaudeRoute, claudeCarries, claudeName, claudeTranscript, claudeExe, claudeLogin, deliverClaudeHeadless, findClaude, listClaude, readRecord, sendClaude } from "./claude.ts";
 import { claudeReach, deliveryHint, notOpen, surface } from "./route.ts";
 import { hasTurn, takeTurn } from "./turns.ts";
 import { type CodexJob, deliverCodex, findThreads, listCodex } from "./codex.ts";
@@ -49,7 +49,7 @@ ${handbackUsage}
       Use - as <text> to read it from stdin. A unique id prefix is enough.
       The sender is the session that runs the command; --from-name renames it, --as <name> sends as
       a program of that name instead, with no session.
-      The message ends with a line saying how to answer through cross-agent; --reply replaces it, --no-reply leaves it out.
+      The message ends with a line saying how to answer; --reply replaces it, --no-reply leaves it out.
       --wait asks Claude Code, Codex or Antigravity for a direct answer. Wait up to that many seconds (0 to collect later).
       --work asks for a result in the original session. Track these assignments with cross-agent work.
       --open lets this message open its conversation in Claude Desktop or Codex Desktop if it belongs there and is
@@ -418,6 +418,17 @@ async function toClaudeInbox(to: Session, job: ClaudeJob, msgId: string, dir: st
   return step;
 }
 
+// Between two sessions of one host its own tool comes first. cross-agent cannot see whether the receiver has that
+// tool, and never stands in for a permission it needs.
+function howToReply(from: Sender, to: Session): string {
+  const send = `${command} send ${from.id} "<text>"`;
+  if (from.host !== to.host) return send;
+  if (to.host === "claude-code") return claudeCarries(from, to) ? "SendMessage to the from address of this message." : send;
+  if (to.host === "agy" && surface(to) !== "cli") return send;
+  const own = to.host === "codex" ? `send_message_to_thread with threadId ${from.id}` : `send_message with Recipient ${from.id}`;
+  return `${own}. If it needs a permission you lack, ask the user.\nOnly if you do not have that tool or it cannot find that session: ${send}`;
+}
+
 // Delivers the message, or hands it to a detached runner and waits for the runner's first step.
 // Throws when the message is refused before anything was sent.
 async function deliver(flags: Record<string, string[]>, id: string, words: string[], msgId: string, deadline: number, target: (to: Session) => void, resolved?: Session, sender?: Sender): Promise<Step> {
@@ -440,9 +451,10 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
   const reach = to.host === "claude-code" ? claudeReach(to, !!flags["--desktop"]) : undefined;
   if (reach instanceof Refused) throw reach;
   if (reach === "open" && !flags["--open"]) throw notOpen(to);
-  // What a host carries itself has one route. A program's message, a result and an answer to collect need this one.
-  if (reach === "inbox" && !flags["--as"] && !flags["--work"] && !flags["--wait"] && claudeCarries(from, to))
-    throw new Refused(`Claude Code carries this message itself. Nothing was sent. Use SendMessage with the name ListAgents shows for this session${to.name ? `, ${JSON.stringify(to.name)}` : ""}.`, "use-host-messaging");
+  // Claude Code's SendMessage carries plain text. A program's message, a file copy, a result and an answer to collect need this route.
+  const plain = !["--as", "--file", "--work", "--wait"].some((f) => flags[f]);
+  const name = plain && reach === "inbox" && claudeCarries(from, to) ? claudeName(to) : undefined;
+  if (name) throw new Refused(`Claude Code carries this message itself. Nothing was sent. Use SendMessage to ${JSON.stringify(name)}, this session's name in ListAgents.`, "use-host-messaging");
   const origin = to.host === "codex" && !flags["--wait"] && from.id && from.host ? from.host + ":" + from.id : undefined;
   const supersedes = flags["--supersedes"]?.[0];
   if (supersedes) {
@@ -483,7 +495,7 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
     : question === "visible" ? null : flags["--wait"] ? instruction(source) : flags["--no-reply"]
     ? null
     : flags["--reply"]?.[0] ??
-      (!from.id ? null : `To reply: ${command} send ${from.id} "<text>"\nAfter finishing work it asks for: ${command} ack ${msgId} --result <${workResults.join("|")}>`);
+      (!from.id ? null : `To reply: ${howToReply(from, to)}\nAfter finishing work it asks for: ${command} ack ${msgId} --result <${workResults.join("|")}>`);
   const stamp = origin ? ` at ${sentAt}` + (supersedes ? ` (supersedes ${supersedes})` : "") : undefined;
   const o: Outgoing = { to, from, body: composeBody(text, from, to.host !== "claude-code" || useRunner, files, reply, stamp), files, msgId };
   const log = join(dir, "log.txt");

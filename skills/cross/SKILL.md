@@ -5,7 +5,19 @@ description: Collaborate through Cross-Agent with Claude Code, Codex and Antigra
 
 Run `node "<this skill's directory>/../../bin/cross-agent.mjs" <command> <arguments>`. The guides below abbreviate that path as `cross-agent`.
 
-A message from one running Claude Code session to another in the same account goes by Claude Code's own SendMessage, and `send` refuses it. Cross-Agent still carries it with `--work` or `--wait`, in a group, or to a stopped session.
+An ordinary text message to another open session of your own host goes by the host's own tool, if you have it and it reaches that session:
+
+| Your host | Tool | Recipient |
+| --- | --- | --- |
+| Claude Code | `SendMessage` | the session's name in `ListAgents`, with the `[ref]` if two share it |
+| Codex | `send_message_to_thread` | the thread id |
+| Antigravity CLI | `send_message` | the conversation id |
+
+Follow that tool's own description. Cross-Agent's `list` shows the ids. If the tool needs a permission you lack, ask the person once for what you need, and do not send by Cross-Agent instead. Do not send a message again another way after it was held or refused, or when its outcome is unclear.
+
+Use Cross-Agent for everything else: another host or account, a session that is closed or that the tool cannot find, a group, a correction with `--supersedes`, `--work`, `--wait` and `--file`.
+
+Give a file by its path in the text, so that the other session reads the original. Use `--file` only when you mean to hand over a temporary copy that stays the same while the original changes.
 
 Use the return path in the request. A question or Mesh round collects your final answer automatically. When the request asks for `ack --result`, send one with evidence. Neither needs a separate message.
 
