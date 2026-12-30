@@ -307,15 +307,20 @@ test("a Claude session says it bypasses prompts throughout a long turn, and only
   writeFileSync(keyFile, JSON.stringify({ peerToken: "token" }));
   const { server, got } = await pipeServer(pipe, 2, claudeAnswers(receiver, "taken"));
   const said = (permissionMode) => ({ type: "user", cwd: home, origin: { kind: "human" }, permissionMode, message: { role: "user", content: "hi" } });
-  const claims = async (...rows) => {
+  const claims = async (rows, stated) => {
     writeTranscript("Long-sender", sender, rows);
-    const r = await run(["send", receiver, "--as", "tester", "hello"], { env: { CLAUDE_CODE_MESSAGING_SOCKET: own } });
+    const r = await run(["send", receiver, "--as", "tester", "hello"], { env: { CLAUDE_CODE_MESSAGING_SOCKET: own, CROSS_AGENT_CLAUDE_MODE: stated } });
     assert.equal(r.code, 0, r.stderr);
     return /^<cross-session-message [^>]*from-mode="bypass"/.test(got.at(-1)[1].message.content);
   };
   try {
-    assert.equal(await claims(said("bypassPermissions"), ...longWork(sender, 1), said("bypassPermissions"), ...longWork(sender, 3)), true);
-    assert.equal(await claims(said("bypassPermissions"), ...longWork(sender, 1), said("default"), ...longWork(sender, 3)), false);
+    assert.equal(await claims([said("bypassPermissions"), ...longWork(sender, 1), said("bypassPermissions"), ...longWork(sender, 3)]), true);
+    assert.equal(await claims([said("bypassPermissions"), ...longWork(sender, 1), said("default"), ...longWork(sender, 3)]), false);
+    const slashCommand = said();
+    assert.equal(await claims([slashCommand]), false);
+    assert.equal(await claims([slashCommand], `${sender} bypassPermissions`), true);
+    assert.equal(await claims([said("bypassPermissions")], `${sender} default`), false, "changed during the turn");
+    assert.equal(await claims([said("default")], `${randomUUID()} bypassPermissions`), false, "another session's mode");
   } finally {
     server.close();
     for (const f of [receiverFile, senderFile, keyFile]) rmSync(f, { force: true });
@@ -1326,8 +1331,9 @@ if (args[0] === "queue") {
 let text = "";
 process.stdin.on("data", (d) => (text += d));
 process.stdin.on("end", () => {
-  if (process.env.ELECTRON_RUN_AS_NODE) {
-    console.error("the turn inherited ELECTRON_RUN_AS_NODE");
+  const inherited = ["ELECTRON_RUN_AS_NODE", "CROSS_AGENT_CLAUDE_MODE"].filter((name) => process.env[name]);
+  if (inherited.length) {
+    console.error("the turn inherited " + inherited);
     process.exit(1);
   }
   if (process.env.FAKE_AFTER_START) console.log(JSON.stringify({type:"turn.started"}));
@@ -2140,9 +2146,9 @@ test("a woken turn: send exits 0 once it starts, and status reads done when it e
   assert.equal(existsSync(join(home, ".cross-agent", "messages", out.messageId)), false);
 });
 
-test("a woken agent does not inherit ELECTRON_RUN_AS_NODE from an Electron host", async () => {
+test("a woken agent does not inherit what belongs to the host or session that woke it", async () => {
   const { threadId, env } = fakeCodex();
-  const r = await run(["send", threadId, "--as", "tester", "--json", "wake up"], { env: { ...env, ELECTRON_RUN_AS_NODE: "1" } });
+  const r = await run(["send", threadId, "--as", "tester", "--json", "wake up"], { env: { ...env, ELECTRON_RUN_AS_NODE: "1", CROSS_AGENT_CLAUDE_MODE: "someone bypassPermissions" } });
   assert.equal(r.code, 0, r.stderr);
   const out = JSON.parse(r.stdout);
   assert.equal((await statusOnce(out.messageId, "done", env)).state, "done");

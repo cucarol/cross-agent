@@ -1,5 +1,6 @@
 import type { EngineInterface, Register } from "claude-code";
 import { authored } from "./authored.ts";
+import { stateMode } from "./mode.ts";
 import { workNotice } from "./work.ts";
 
 type Choice = { name: string; room: string };
@@ -29,6 +30,7 @@ async function host(
   action: "enter" | "leave" | "show" | "say" | "channel",
   data: object,
 ): Promise<Reply> {
+  await stateMode($);
   const ran = await $.process.run(["node", $.plugin.root + "/bin/cross-agent.mjs", "mesh-host", action], {
     stdin: JSON.stringify({ host: "claude-code", ...data }),
     timeoutMs: 5000,
@@ -138,6 +140,11 @@ export const register: Register = (on) => {
       argumentHint: "[name | leave]",
       description: "Share your next messages with a group. /mesh leave stops sharing.",
     });
+    return next(e);
+  });
+
+  on("tool.call", { tool: ["Bash", "PowerShell", "Monitor"] }, async ($, e, next) => {
+    await stateMode($);
     return next(e);
   });
 

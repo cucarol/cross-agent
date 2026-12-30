@@ -13,6 +13,7 @@ for (const surface of ["desktop", "terminal"] as const) {
     ];
     let revision = 0;
     mock.clock(on);
+    on("env.set", () => ({ value: {} }));
     on("session.id", () => ({ value: "example" }));
     on("process.run", (_, e) => {
       const kind = e.argv.at(-1)!;
@@ -96,6 +97,7 @@ for (const surface of ["desktop", "terminal"] as const) {
 
 test("Only accepted composer text travels, and the group shown controls each message", async ($, on) => {
   mock.clock(on);
+  on("env.set", () => ({ value: {} }));
   mock.env(on, { CLAUDE_CODE_ENTRYPOINT: "claude-desktop" });
   const sent: string[] = [];
   const notices: string[] = [];
@@ -173,6 +175,7 @@ test("Only accepted composer text travels, and the group shown controls each mes
 
 test("two Codex recipients with the same session prefix can be told apart", async ($, on) => {
   mock.clock(on);
+  on("env.set", () => ({ value: {} }));
   const channels = [
     { host: "codex", id: "01a289cc-aaaa1111", enabled: true },
     { host: "codex", id: "01a289cc-bbbb2222", enabled: true },
@@ -227,6 +230,7 @@ test("Mesh never collects private work updates or forwards them with the user's 
   const calls: string[] = [];
   const group = { name: "Review", room: "a", revision: 0, channels: [{ id: "co", host: "codex", enabled: true }] };
   mock.clock(on);
+  on("env.set", () => ({ value: {} }));
   on("session.id", () => ({ value: session }));
   on("process.run", (_, e) => {
     const action = String(e.argv.at(-1));

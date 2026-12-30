@@ -1,10 +1,10 @@
 import type { Host } from "./types.ts";
 
-// What belongs to the calling session: its ids, its inbox and its account. With CLAUDE_CODE_CHILD_SESSION a Claude
+// What belongs to the calling session: its ids, its inbox, its permission mode and its account. With CLAUDE_CODE_CHILD_SESSION a Claude
 // counts as part of the caller, which can leave its transcript unsaved. ELECTRON_RUN_AS_NODE comes from a host that
 // runs cross-agent with its own Electron binary. An agent would pass it on, and every Electron app the agent then
 // opens would start as bare Node, with no window.
-const caller = /^(ELECTRON_RUN_AS_NODE|CLAUDECODE|CLAUDE_CODE_(ENTRYPOINT|SESSION_ID|CHILD_SESSION|MESSAGING_\w+|ACCOUNT_\w+|ORGANIZATION_UUID|USER_EMAIL|SDK_HAS_\w+)|CODEX_(THREAD_ID|INTERNAL_ORIGINATOR_OVERRIDE)|ANTIGRAVITY_(CONVERSATION_ID|PROJECT_ID|LS_ADDRESS|CSRF_TOKEN))$/i;
+const caller = /^(ELECTRON_RUN_AS_NODE|CROSS_AGENT_CLAUDE_MODE|CLAUDECODE|CLAUDE_CODE_(ENTRYPOINT|SESSION_ID|CHILD_SESSION|MESSAGING_\w+|ACCOUNT_\w+|ORGANIZATION_UUID|USER_EMAIL|SDK_HAS_\w+)|CODEX_(THREAD_ID|INTERNAL_ORIGINATOR_OVERRIDE)|ANTIGRAVITY_(CONVERSATION_ID|PROJECT_ID|LS_ADDRESS|CSRF_TOKEN))$/i;
 
 // The variables that sign one agent in, send its requests to another account or service, or choose a model there.
 // Cloud credentials such as AWS_* and GOOGLE_APPLICATION_CREDENTIALS serve several agents, so they stay.

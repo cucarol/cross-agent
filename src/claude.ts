@@ -491,8 +491,10 @@ export async function sendClaude(o: Outgoing, bind: (inbox: TranscriptCursor) =>
   };
 }
 
-// The mode of the session's latest turn.
+// Claude Code's own word through hooks/mode.ts, or in a session without the plugin the mode its latest turn opened in.
 export function claudeBypasses(r: Record): boolean {
+  const [id, mode] = process.env.CROSS_AGENT_CLAUDE_MODE?.split(" ") ?? [];
+  if (id === r.sessionId) return mode === "bypassPermissions";
   const file = transcriptFile(r);
   return existsSync(file) && transcriptInfo(file).permissionMode === "bypassPermissions";
 }
