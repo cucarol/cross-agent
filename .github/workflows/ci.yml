@@ -1,26 +1,55 @@
 name: CI
 
-# Run by hand before main is pushed: gh workflow run ci.yml --ref <branch>
 on:
   workflow_dispatch:
+    inputs:
+      suite:
+        description: "Test file name without .test.mjs, or all for the full suite"
+        type: string
+        required: true
+      pattern:
+        description: "Optional Node test name pattern"
+        type: string
+      os:
+        description: "Runner"
+        type: choice
+        options: [ubuntu-latest, windows-latest, macos-latest]
+        default: ubuntu-latest
+      node:
+        description: "Node version"
+        type: choice
+        options: ['24', '25']
+        default: '24'
 
 permissions:
   contents: read
 
 jobs:
   check:
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [windows-latest, macos-latest, ubuntu-latest]
-        node: ['24', '25']
-    runs-on: ${{ matrix.os }}
+    name: ${{ inputs.suite }} (${{ inputs.os }}, Node ${{ inputs.node }})
+    runs-on: ${{ inputs.os }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-node@v6
         with:
-          node-version: ${{ matrix.node }}
+          node-version: ${{ inputs.node }}
       - name: Typecheck
+        if: inputs.suite == 'all' && inputs.pattern == ''
         run: npm run typecheck
       - name: Test
-        run: npm test
+        shell: bash
+        env:
+          SUITE: ${{ inputs.suite }}
+          PATTERN: ${{ inputs.pattern }}
+        run: |
+          if [[ "$SUITE" == all ]]; then
+            [[ -z "$PATTERN" ]] || { echo "::error::Choose a file to filter by name"; exit 2; }
+            npm test
+          else
+            [[ "$SUITE" =~ ^[a-zA-Z0-9_-]+$ && -f "test/$SUITE.test.mjs" ]] || exit 2
+            node --test --test-reporter=tap --test-name-pattern="${PATTERN:-.*}" "test/$SUITE.test.mjs" | tee "$RUNNER_TEMP/results.tap"
+            if grep -qx '1\.\.0' "$RUNNER_TEMP/results.tap"; then
+              echo "::error::No tests matched"
+              exit 1
+            fi
+          fi

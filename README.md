@@ -168,7 +168,21 @@ cross-agent reads files that the hosts don't document, so a host update can brea
 
 ## Development
 
-`npm test` runs the Node tests. `claude plugin test .` checks the Claude Code module's controls and input handling with the host's test kit. `npm run typecheck` installs TypeScript and Node's types into `node_modules` without adding them to `package.json`, then checks the source files. CI runs both on Windows, macOS, and Linux when you start it with `gh workflow run ci.yml`.
+Start with the behavior you changed. Run one file locally with `node --test test/routing.test.mjs`. To narrow the run to one case, put `--test-name-pattern` before the file name.
+
+```shell
+node --test --test-name-pattern="a group question reaches" test/routing.test.mjs
+```
+
+For a different platform or Node version, run the same check on GitHub. CI runs only on request. Choose the file, runner, and Node version. Omit `pattern` for the whole file.
+
+```shell
+gh workflow run ci.yml -f suite=routing -f os=ubuntu-latest -f node=24 -f pattern="a group question reaches"
+```
+
+Use `npm run typecheck` to check TypeScript. It installs the compiler and Node types locally without changing `package.json`. Use `claude plugin test .` for Claude Code controls and input handling.
+
+For a full local run, use `npm test`. On GitHub, `suite=all` runs the type check and all tests on the chosen runner and Node version.
 
 ## License
 
