@@ -25,10 +25,14 @@ const desktopRecords = join(
   windows ? join(home, "AppData", "Local", "Claude-Data", "claude_test")
     : process.platform === "darwin" ? join(home, "Library", "Application Support", "Claude") : join(home, ".config", "Claude"),
   "claude-code-sessions", "account", "org");
+const windowsPowerShell = windows && join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0");
 const env = {
   PATH: programs, HOME: home, USERPROFILE: home, APPDATA: join(home, "AppData", "Roaming"), LOCALAPPDATA: join(home, "AppData", "Local"),
   XDG_CONFIG_HOME: join(home, ".config"), CODEX_HOME: codexHome, TEMP: home, TMP: home, FAKE_LOG: logFile, FAKE_PROJECT: project,
-  ...(windows && { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR }),
+  // With no module cache in this home, PowerShell reads each module on its path until it finds Start-Process, so
+  // Windows' own come first. PowerShell itself puts Program Files before them if the path leaves it out.
+  ...(windows && { SystemRoot: process.env.SystemRoot, WINDIR: process.env.WINDIR,
+    PSModulePath: [windowsPowerShell, join(process.env.ProgramFiles, "WindowsPowerShell")].map((dir) => join(dir, "Modules")).join(";") }),
   ANTHROPIC_API_KEY: "SECRET", OPENAI_API_KEY: "SECRET", GEMINI_API_KEY: "SECRET", CLAUDE_CODE_USER_EMAIL: "SECRET", CLAUDE_CODE_CHILD_SESSION: "SECRET",
 };
 
@@ -342,7 +346,7 @@ function realShell() {
     mkdirSync(only);
     fakeProgram(only, "claude", claude);
   }
-  return { PATH: [only, join(process.env.SystemRoot, "System32", "WindowsPowerShell", "v1.0")].join(";") };
+  return { PATH: [only, windowsPowerShell].join(";") };
 }
 // As cue sends: the text in a file opened as standard input, and an id of its own.
 async function pressSend(id, messageId, text, more) {
