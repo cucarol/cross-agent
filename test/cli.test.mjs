@@ -309,7 +309,7 @@ test("a Claude session says it bypasses prompts throughout a long turn, and only
   const said = (permissionMode) => ({ type: "user", cwd: home, origin: { kind: "human" }, permissionMode, message: { role: "user", content: "hi" } });
   const claims = async (...rows) => {
     writeTranscript("Long-sender", sender, rows);
-    const r = await run(["send", receiver, "hello"], { env: { CLAUDE_CODE_MESSAGING_SOCKET: own } });
+    const r = await run(["send", receiver, "--as", "tester", "hello"], { env: { CLAUDE_CODE_MESSAGING_SOCKET: own } });
     assert.equal(r.code, 0, r.stderr);
     return /^<cross-session-message [^>]*from-mode="bypass"/.test(got.at(-1)[1].message.content);
   };
@@ -319,6 +319,54 @@ test("a Claude session says it bypasses prompts throughout a long turn, and only
   } finally {
     server.close();
     for (const f of [receiverFile, senderFile, keyFile]) rmSync(f, { force: true });
+  }
+});
+
+test("leaves an ordinary message between two running sessions of one Claude account to Claude Code", async () => {
+  const receiver = randomUUID(), sender = randomUUID(), folder = join(home, "peers");
+  const pipe = pipeName("claude-peer"), own = pipeName("claude-peer-sender");
+  const { server, got } = await pipeServer(pipe, 2, claudeAnswers(receiver, "taken"));
+  const files = [];
+  const record = (pid, configDir, r) => {
+    const dir = join(home, configDir, "sessions");
+    mkdirSync(dir, { recursive: true });
+    const inbox = r.messagingSocketPath;
+    files.push(join(dir, `${pid}.json`), join(dir, `${pid}.${createHash("sha256").update(inbox.toLowerCase()).digest("hex")}.key`));
+    writeFileSync(files.at(-2), JSON.stringify({ pid, cwd: folder, status: "idle", entrypoint: "claude-desktop", ...r }));
+    writeFileSync(files.at(-1), JSON.stringify({ peerToken: "token" }));
+  };
+  const clear = () => files.splice(0).forEach((f) => rmSync(f, { force: true }));
+  const send = async (from, args = []) => {
+    clear();
+    record(process.pid, ".claude", { sessionId: receiver, name: "Receiver", messagingSocketPath: pipe });
+    record(process.ppid, from.configDir ?? ".claude", { sessionId: sender, name: "Sender", messagingSocketPath: own, entrypoint: from.entrypoint ?? "cli" });
+    const before = got.length;
+    const r = await run(["send", receiver, ...args, "--json", "hello"], { env: { CLAUDE_CODE_MESSAGING_SOCKET: own } });
+    return { ...JSON.parse(r.stdout), code: r.code, arrived: got.length > before };
+  };
+  try {
+    for (const args of [[], ["--no-reply"], ["--from-name", "Someone"], ["--desktop"]]) {
+      const refused = await send({}, args);
+      assert.equal(refused.reason, "use-host-messaging", args.join(" "));
+      assert.match(refused.detail, /SendMessage.*"Receiver"/);
+      assert.equal(refused.code, 1);
+      assert.equal(refused.arrived, false);
+    }
+    for (const [why, from, args] of [
+      ["a program", {}, ["--as", "cue"]],
+      ["a result to report", {}, ["--work"]],
+      ["an answer to collect", {}, ["--wait", "0"]],
+      ["another account", { configDir: ".claude-other" }],
+      ["a sender without a window", { entrypoint: "sdk-cli" }],
+    ]) {
+      const sent = await send(from, args);
+      assert.equal(sent.arrived, true, `${why}: ${sent.detail}`);
+      assert.notEqual(sent.state, "failed", why);
+    }
+  } finally {
+    clear();
+    server.close();
+    rmSync(join(home, ".claude-other"), { recursive: true, force: true });
   }
 });
 

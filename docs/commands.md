@@ -148,6 +148,8 @@ The `state` field has these values:
 
 `send` addresses one session. Ordinary messages appear in the conversation.
 
+Claude Code carries messages between its own running sessions and states the sender's permission mode with them. So `send` refuses an ordinary message from one running Claude Code session to another in the same account, with the reason `use-host-messaging`. Claude Code's list leaves out other accounts and stopped sessions, and a `claude -p` run takes its inbox along when it ends. `send` still carries those messages, and any message with `--as`, `--work` or `--wait`.
+
 | Argument or option | Effect |
 |---|---|
 | `<session id>` | The receiving session. A unique prefix of the id is enough. |
@@ -200,6 +202,7 @@ cross-agent send <id> --desktop --json "Review this build."
 | `ambiguous-session` | The id matches different sessions or profiles. Verify the recipient before sending. |
 | `claude-desktop-required` | `--desktop` was given for a conversation that is not in Claude Desktop. |
 | `start-only` | Only a new conversation accepts `--model` and `--effort`. |
+| `use-host-messaging` | Both sessions run in Claude Code under one account. Use its SendMessage tool. |
 | `claude-opened` | A process opened the session during the final launch check. Check the current receiver. |
 
 These refusals occur before delivery. A refused send retains the full `to` and `host` when cross-agent resolved a unique receiver. An unresolved id alone cannot establish the host. A confirmed refusal keeps its failed receipt and releases the program event key. Only a new explicit send can try that event again.

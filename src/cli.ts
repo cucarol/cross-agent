@@ -5,7 +5,7 @@ import { basename, join, resolve, sep } from "node:path";
 import { fileURLToPath } from "node:url";
 import { type AgyJob, agyTranscript, deliverAgyHeadless, findAgy, listAgy, noteAgyShell, sendAgy } from "./agy.ts";
 import { instruction, receipt, type Receipt } from "./answers.ts";
-import { checkClaudeRoute, claudeTranscript, claudeExe, claudeLogin, deliverClaudeHeadless, findClaude, listClaude, readRecord, sendClaude } from "./claude.ts";
+import { checkClaudeRoute, claudeCarries, claudeTranscript, claudeExe, claudeLogin, deliverClaudeHeadless, findClaude, listClaude, readRecord, sendClaude } from "./claude.ts";
 import { claudeReach, deliveryHint, notOpen, surface } from "./route.ts";
 import { hasTurn, takeTurn } from "./turns.ts";
 import { type CodexJob, deliverCodex, findThreads, listCodex } from "./codex.ts";
@@ -440,6 +440,9 @@ async function deliver(flags: Record<string, string[]>, id: string, words: strin
   const reach = to.host === "claude-code" ? claudeReach(to, !!flags["--desktop"]) : undefined;
   if (reach instanceof Refused) throw reach;
   if (reach === "open" && !flags["--open"]) throw notOpen(to);
+  // What a host carries itself has one route. A program's message, a result and an answer to collect need this one.
+  if (reach === "inbox" && !flags["--as"] && !flags["--work"] && !flags["--wait"] && claudeCarries(from, to))
+    throw new Refused(`Claude Code carries this message itself. Nothing was sent. Use SendMessage with the name ListAgents shows for this session${to.name ? `, ${JSON.stringify(to.name)}` : ""}.`, "use-host-messaging");
   const origin = to.host === "codex" && !flags["--wait"] && from.id && from.host ? from.host + ":" + from.id : undefined;
   const supersedes = flags["--supersedes"]?.[0];
   if (supersedes) {

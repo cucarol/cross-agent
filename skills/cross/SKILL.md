@@ -5,6 +5,8 @@ description: Collaborate through Cross-Agent with Claude Code, Codex and Antigra
 
 Run `node "<this skill's directory>/../../bin/cross-agent.mjs" <command> <arguments>`. The guides below abbreviate that path as `cross-agent`.
 
+A message from one running Claude Code session to another in the same account goes by Claude Code's own SendMessage, and `send` refuses it. Cross-Agent still carries it with `--work` or `--wait`, in a group, or to a stopped session.
+
 Use the return path in the request. A question or Mesh round collects your final answer automatically. When the request asks for `ack --result`, send one with evidence. Neither needs a separate message.
 
 Use `list --folder <project> --json` to find existing sessions in that folder and its subfolders. Add `--all` for older sessions. Use `--include-archived` only to inspect history. A stopped session can be open, archived or unknown. Check the host, title and folder. For untitled Antigravity sessions, check `native.Preview`. Check a parent folder separately if needed. If more than one match is plausible, ask before sending.

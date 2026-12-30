@@ -12,7 +12,7 @@ import { background, claudeInterface, lastUse, surface, type Use } from "./route
 import { sessionList, type Observe } from "./session-list.ts";
 import type { TurnTimes } from "./turn-result.ts";
 import { claudeRunArgs, claudeRunObserver, readClaudeForegroundOptions, resolveClaudeRunOptions, type ClaudeRunOptions } from "./claude-settings.ts";
-import { type Outgoing, Refused, type SendResult, type Session, UnconfirmedDelivery } from "./types.ts";
+import { type Outgoing, Refused, type Sender, type SendResult, type Session, UnconfirmedDelivery } from "./types.ts";
 import { replaceFile, type Step } from "./store.ts";
 
 const defaultHome = join(homedir(), ".claude");
@@ -495,6 +495,15 @@ export async function sendClaude(o: Outgoing, bind: (inbox: TranscriptCursor) =>
 export function claudeBypasses(r: Record): boolean {
   const file = transcriptFile(r);
   return existsSync(file) && transcriptInfo(file).permissionMode === "bypassPermissions";
+}
+
+// Claude Code carries a message itself between two sessions that one account has running, and states the sender's
+// mode with it. Its list leaves other accounts out, and a run without a window takes its inbox along when it ends.
+export function claudeCarries(from: Sender, to: Session): boolean {
+  const own = readRecords().find((r) => r.pid === from.claudePid && r.sessionId === from.id);
+  const peer = to.native as Partial<Record>;
+  return !!own && !!peer.messagingSocketPath && samePath(own.configDir) === samePath(peer.configDir!) &&
+    !background(own.entrypoint) && !background(peer.entrypoint);
 }
 
 export function claudeTranscript(session: Session): string {
