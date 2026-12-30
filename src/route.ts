@@ -1,4 +1,4 @@
-import { readSync } from "node:fs";
+import { blocksFromEnd } from "./answers.ts";
 import { Refused, type Session } from "./types.ts";
 
 // Where a conversation belongs is where its user works in it. That does not change when its process ends, when a
@@ -11,27 +11,13 @@ export type Use = { entrypoint: string; at: number };
 export const background = (entrypoint: unknown) => typeof entrypoint === "string" && entrypoint.startsWith("sdk-");
 
 const anyRow = /"entrypoint":"/, foregroundRow = /"entrypoint":"(?!sdk-)/;
-const blockBytes = 1024 * 1024;
 
 // The client whose user wrote last in a Claude transcript. Background runs can add any amount after that, so the
 // search goes back as far as it must. Without such a client it is the background one, which nobody chose, so any
 // look at the conversation in Desktop comes after it.
 export function lastUse(fd: number, size: number): Use | null {
   let run: Use | null = null;
-  let rest: Buffer[] = [];
-  for (let end = size; end > 0; ) {
-    const start = Math.max(0, end - blockBytes);
-    const block = Buffer.allocUnsafe(end - start);
-    readSync(fd, block, 0, block.length, start);
-    end = start;
-    // The block's first line can begin in the block before it.
-    const whole = start === 0 ? 0 : block.indexOf(10) + 1;
-    if (start > 0 && whole === 0) {
-      rest.unshift(block);
-      continue;
-    }
-    const text = Buffer.concat([block.subarray(whole), ...rest]).toString("utf8");
-    rest = [block.subarray(0, whole)];
+  for (const text of blocksFromEnd(fd, size)) {
     if (!(run ? foregroundRow : anyRow).test(text)) continue;
     for (const line of text.split("\n").reverse()) {
       if (!(run ? foregroundRow : anyRow).test(line)) continue;

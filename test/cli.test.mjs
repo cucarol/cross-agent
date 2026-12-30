@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes, randomUUID } from "node:crypto";
-import { appendFileSync, copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, cpSync, existsSync, linkSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
 import { createServer as createHttpServer } from "node:http";
 import { createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -295,6 +295,33 @@ test("tells Claude Code that the sender bypasses prompts only when the sender do
   }
 });
 
+test("a Claude session says it bypasses prompts throughout a long turn, and only for a turn that does", async () => {
+  const receiver = randomUUID(), sender = randomUUID();
+  const pipe = pipeName("claude-long-turn"), own = pipeName("claude-long-turn-sender");
+  const sessions = join(home, ".claude", "sessions");
+  mkdirSync(sessions, { recursive: true });
+  const receiverFile = join(sessions, `${process.pid}.json`), senderFile = join(sessions, `${process.ppid}.json`);
+  const keyFile = join(sessions, `${process.pid}.${createHash("sha256").update(pipe.toLowerCase()).digest("hex")}.key`);
+  writeFileSync(receiverFile, JSON.stringify({ pid: process.pid, sessionId: receiver, cwd: home, name: "Receiver", status: "idle", messagingSocketPath: pipe }));
+  writeFileSync(senderFile, JSON.stringify({ pid: process.ppid, sessionId: sender, cwd: home, name: "Sender", status: "busy", messagingSocketPath: own }));
+  writeFileSync(keyFile, JSON.stringify({ peerToken: "token" }));
+  const { server, got } = await pipeServer(pipe, 2, claudeAnswers(receiver, "taken"));
+  const said = (permissionMode) => ({ type: "user", cwd: home, origin: { kind: "human" }, permissionMode, message: { role: "user", content: "hi" } });
+  const claims = async (...rows) => {
+    writeTranscript("Long-sender", sender, rows);
+    const r = await run(["send", receiver, "hello"], { env: { CLAUDE_CODE_MESSAGING_SOCKET: own } });
+    assert.equal(r.code, 0, r.stderr);
+    return /^<cross-session-message [^>]*from-mode="bypass"/.test(got.at(-1)[1].message.content);
+  };
+  try {
+    assert.equal(await claims(said("bypassPermissions"), ...longWork(sender, 1), said("bypassPermissions"), ...longWork(sender, 3)), true);
+    assert.equal(await claims(said("bypassPermissions"), ...longWork(sender, 1), said("default"), ...longWork(sender, 3)), false);
+  } finally {
+    server.close();
+    for (const f of [receiverFile, senderFile, keyFile]) rmSync(f, { force: true });
+  }
+});
+
 test("an agy conversation bypasses prompts by its terminal's flag, or in the app by the Turbo preset", async () => {
   const sessionId = randomUUID();
   const id = randomUUID();
@@ -374,6 +401,36 @@ test("lists a stopped Claude Code session from its transcript, once", async () =
 
   const inOther = JSON.parse((await run(["list", "--json", "--folder", join(home, "elsewhere")])).stdout);
   assert.equal(inOther.some((x) => x.id === sessionId), false);
+});
+
+// What Claude Code writes while it works in one turn, about `mb` megabytes of it. No row says the turn's mode again.
+const longWork = (sessionId, mb) => Array.from({ length: mb * 4 }, () => (
+  { type: "assistant", sessionId, message: { role: "assistant", content: [{ type: "text", text: "x".repeat(256 * 1024) }] } }));
+
+test("reads the mode, title and folder of the latest turn however much was written in it", async () => {
+  const said = (permissionMode, folder = "project") => (
+    { type: "user", cwd: join(home, folder), origin: { kind: "human" }, ...(permissionMode && { permissionMode }), message: { role: "user", content: "hi" } });
+  const title = (customTitle) => ({ type: "custom-title", customTitle });
+  const cases = {
+    bypasses: ["bypassPermissions", [said("default", "old"), title("Old"), ...longWork("a", 2), title("New"), said("bypassPermissions"), ...longWork("a", 3)]],
+    "no longer bypasses": ["default", [said("bypassPermissions", "old"), title("Old"), ...longWork("a", 2), title("New"), said("default"), ...longWork("a", 3)]],
+    "opened by a slash command": [undefined, [said("bypassPermissions", "old"), title("Old"), title("New"), said(), ...longWork("a", 3)]],
+  };
+  const ids = {};
+  for (const [name, [, rows]] of Object.entries(cases)) writeTranscript("Long-turns", ids[name] = randomUUID(), rows);
+  // What an earlier version read from a file that has not changed since is not used.
+  const file = join(home, ".claude", "projects", "Long-turns", `${ids["no longer bypasses"]}.jsonl`);
+  const { size, mtimeMs } = statSync(file);
+  mkdirSync(join(home, ".cross-agent"), { recursive: true });
+  const cacheFile = join(home, ".cross-agent", "transcripts.json");
+  writeFileSync(cacheFile, JSON.stringify({ [file]: { size, mtime: mtimeMs, info: { title: "Old", permissionMode: "bypassPermissions", lastUse: null } } }));
+  const list = JSON.parse((await run(["list", "--json"])).stdout);
+  for (const [name, [mode]] of Object.entries(cases)) {
+    const found = list.find((x) => x.id === ids[name]);
+    assert.equal(found.native.permissionMode, mode, name);
+    assert.equal(found.name, "New", name);
+    assert.equal(found.folder, join(home, "project"), name);
+  }
 });
 
 test("lists a stopped Claude Code session kept under another Claude account", async () => {

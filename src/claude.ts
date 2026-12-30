@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import { basename, delimiter, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { agentEnv, callerSignsInToClaude } from "./agent-env.ts";
-import { advanceThroughCompleteLines, answerFromEntry, type ClaudeOwner, type Receipt, type TranscriptCursor } from "./answers.ts";
+import { advanceThroughCompleteLines, answerFromEntry, blocksFromEnd, type ClaudeOwner, type Receipt, type TranscriptCursor } from "./answers.ts";
 import { desktopSessions, type DesktopSessions } from "./claude-desktop.ts";
 import { background, claudeInterface, lastUse, surface, type Use } from "./route.ts";
 import { sessionList, type Observe } from "./session-list.ts";
@@ -120,7 +120,9 @@ type TranscriptInfo = { title?: string; cwd?: string; permissionMode?: string; l
 
 // Listing reads every recent transcript, so what each one holds is kept until the file changes.
 const cacheFile = join(homedir(), ".cross-agent", "transcripts.json");
-let cache: { [file: string]: { size: number; mtime: number; info: TranscriptInfo } } | undefined;
+// Raised when a field is read differently, so that files which have not changed are read again.
+const reading = 2;
+let cache: { [file: string]: { size: number; mtime: number; reading?: number; info: TranscriptInfo } } | undefined;
 let cacheChanged = false;
 
 function transcriptInfo(file: string, { size, mtimeMs }: { size: number; mtimeMs: number } = statSync(file)): TranscriptInfo {
@@ -132,9 +134,9 @@ function transcriptInfo(file: string, { size, mtimeMs }: { size: number; mtimeMs
     process.once("exit", saveCache);
   }
   const hit = cache[file];
-  if (hit && hit.size === size && hit.mtime === mtimeMs && "lastUse" in hit.info) return hit.info;
+  if (hit && hit.size === size && hit.mtime === mtimeMs && hit.reading === reading) return hit.info;
   const info = readTranscriptInfo(file, size);
-  cache[file] = { size, mtime: mtimeMs, info };
+  cache[file] = { size, mtime: mtimeMs, reading, info };
   cacheChanged = true;
   return info;
 }
@@ -150,39 +152,54 @@ function saveCache() {
   } catch {}
 }
 
-// Transcripts grow to gigabytes, so all but the last use comes from their first 256 KB and last 1 MB.
+const openingRow = /"permissionMode":"|"origin":\{/;
+
+// Transcripts grow to gigabytes, so one is read from its end, back to the row that opened the latest turn. That row
+// alone has the turn's permission mode. A slash command's row has none, and an older turn's mode is no answer for it.
+// A title or folder not met on the way comes from the first 256 KB.
 function readTranscriptInfo(file: string, size: number): TranscriptInfo {
   const fd = openSync(file, "r");
-  const read = (start: number, len: number) => {
-    const buf = Buffer.alloc(len);
-    readSync(fd, buf, 0, len, start);
-    return buf.toString("utf8").split("\n");
-  };
-  const headLen = Math.min(size, 256 * 1024);
-  const tailLen = Math.min(size - headLen, 1024 * 1024);
-  const lines = [...read(0, headLen), ...(tailLen > 0 ? read(size - tailLen, tailLen) : [])];
-  const info: TranscriptInfo = { lastUse: lastUse(fd, size) };
-  closeSync(fd);
-  // Parsing every line took a second and a half over a hundred transcripts, so lines are parsed from the end, and only while a field is still missing.
-  for (let i = lines.length - 1; i >= 0 && !(info.title && info.cwd && info.permissionMode); i--) {
-    const line = lines[i];
-    if (!line.startsWith("{")) continue;
-    const wants =
-      (!info.title && line.includes('"custom-title"')) ||
-      (!info.cwd && line.includes('"cwd"')) ||
-      (!info.permissionMode && line.includes('"permissionMode"'));
-    if (!wants) continue;
-    let j: any;
-    try {
-      j = JSON.parse(line);
-    } catch {
-      continue;
+  try {
+    const info: TranscriptInfo = { lastUse: lastUse(fd, size) };
+    let opened = false;
+    // Parsing every line took a second and a half over a hundred transcripts, so only a line that can have a missing field is parsed.
+    const take = (text: string) => {
+      const lines = text.split("\n");
+      for (let i = lines.length - 1; i >= 0 && !(info.title && info.cwd && opened); i--) {
+        const line = lines[i];
+        if (!line.startsWith("{")) continue;
+        const wants =
+          (!info.title && line.includes('"custom-title"')) ||
+          (!info.cwd && line.includes('"cwd"')) ||
+          (!opened && openingRow.test(line));
+        if (!wants) continue;
+        let j: any;
+        try {
+          j = JSON.parse(line);
+        } catch {
+          continue;
+        }
+        if (!info.title && j.type === "custom-title" && j.customTitle) info.title = j.customTitle;
+        if (!info.cwd && typeof j.cwd === "string") info.cwd = j.cwd;
+        if (!opened && j.type === "user" && !j.isSidechain && (j.origin || j.permissionMode)) {
+          opened = true;
+          info.permissionMode = j.permissionMode;
+        }
+      }
+    };
+    for (const text of blocksFromEnd(fd, size)) {
+      take(text);
+      if (opened) break;
     }
-    if (!info.title && j.type === "custom-title" && j.customTitle) info.title = j.customTitle;
-    if (!info.cwd && typeof j.cwd === "string") info.cwd = j.cwd;
-    if (!info.permissionMode && j.type === "user" && typeof j.permissionMode === "string") info.permissionMode = j.permissionMode;
+    if (opened && !(info.title && info.cwd)) {
+      const head = Buffer.alloc(Math.min(size, 256 * 1024));
+      readSync(fd, head, 0, head.length, 0);
+      take(head.toString("utf8"));
+    }
+    return info;
+  } finally {
+    closeSync(fd);
   }
-  return info;
 }
 
 // copied: another account's config folder has a session with the same id.

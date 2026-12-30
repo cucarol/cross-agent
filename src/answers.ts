@@ -91,3 +91,24 @@ export function advanceThroughCompleteLines<T>(r: TranscriptCursor, match: (line
     closeSync(fd);
   }
 }
+
+const blockBytes = 1024 * 1024;
+
+// A file's whole lines a block at a time from its end, for a search that goes back as far as it must.
+export function* blocksFromEnd(fd: number, size: number): Generator<string> {
+  let rest: Buffer[] = [];
+  for (let end = size; end > 0; ) {
+    const start = Math.max(0, end - blockBytes);
+    const block = Buffer.allocUnsafe(end - start);
+    readSync(fd, block, 0, block.length, start);
+    end = start;
+    // The block's first line can begin in the block before it.
+    const whole = start === 0 ? 0 : block.indexOf(10) + 1;
+    if (start > 0 && whole === 0) {
+      rest.unshift(block);
+      continue;
+    }
+    yield Buffer.concat([block.subarray(whole), ...rest]).toString("utf8");
+    rest = [block.subarray(0, whole)];
+  }
+}
